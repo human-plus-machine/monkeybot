@@ -309,7 +309,6 @@ async def test_applied_omits_unhandled_rebuild_keys(
         "DB_URL",
         "SANDBOX_ENABLED",
         "PENDING_RESPONSE_TIMEOUT_SEC",
-        "MONKEYBOT_SCHEDULER_ENABLED",
     ):
         monkeypatch.delenv(key, raising=False)
     yaml_path = _boot_fake(
@@ -330,10 +329,10 @@ async def test_applied_omits_unhandled_rebuild_keys(
     )
     assert "SANDBOX_ENABLED" in report.changed
     assert "PENDING_RESPONSE_TIMEOUT_SEC" in report.changed
-    assert "MONKEYBOT_SCHEDULER_ENABLED" in report.changed
+    assert "scheduler.enabled" in report.changed
     assert "SANDBOX_ENABLED" not in report.applied
     assert "PENDING_RESPONSE_TIMEOUT_SEC" not in report.applied
-    assert "MONKEYBOT_SCHEDULER_ENABLED" not in report.applied
+    assert "scheduler.enabled" not in report.applied
 
 
 @pytest.mark.asyncio

@@ -84,7 +84,7 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("sandbox", "await_default_wait_seconds"): "SANDBOX_AWAIT_DEFAULT_WAIT_SECONDS",
     ("sandbox", "await_max_wait_seconds"): "SANDBOX_AWAIT_MAX_WAIT_SECONDS",
     ("sandbox", "prewarm"): "SANDBOX_PREWARM",
-    ("scheduler", "enabled"): "MONKEYBOT_SCHEDULER_ENABLED",
+    # scheduler.enabled is YAML-only (see SCHEDULER_ENABLED_DIFF_KEY). No env override.
     ("fake_provider", "events_json"): "MONKEYBOT_FAKE_PROVIDER_EVENTS",
     ("emission", "style"): "MONKEYBOT_EMISSION_STYLE",
     ("harness", "mode"): "MONKEYBOT_HARNESS_MODE",
@@ -120,6 +120,7 @@ _yaml_only_model_env_warned = False
 _memory_hook_env_warned = False
 _tool_denied_patterns_env_warned = False
 _resume_thinking_budget_env_warned = False
+_scheduler_enabled_env_warned = False
 _web_search_backend_env_warned = False
 _web_search_max_results_env_warned = False
 _todo_list_enabled_env_warned = False
@@ -184,7 +185,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     ),
     "SANDBOX_AWAIT_MAX_WAIT_SECONDS": (ConfigTier.REBUILD, "tools.sandbox_await_max_wait_seconds"),
     "SANDBOX_PREWARM": (ConfigTier.REBUILD, "tools.sandbox_prewarm"),
-    "MONKEYBOT_SCHEDULER_ENABLED": (ConfigTier.REBUILD, "tools.scheduler_enabled"),
     "MONKEYBOT_FAKE_PROVIDER_EVENTS": (ConfigTier.REBUILD, "model.fake_provider_events"),
     # RECONNECT_MCP — diff-based MCP reconnect; path *or* file content.
     "MCP_CONFIG": (ConfigTier.RECONNECT_MCP, "paths.mcp_config"),
@@ -256,6 +256,8 @@ CODING_DIFF_KEY = "coding.*"
 MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
 # Synthetic diff key for YAML ``tools.denied_patterns`` (not in ENV_MAP). Always REBUILD.
 TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
+# Synthetic diff key for YAML ``scheduler.enabled`` (not in ENV_MAP). Always REBUILD.
+SCHEDULER_ENABLED_DIFF_KEY = "scheduler.enabled"
 # Synthetic diff key for YAML ``compression.resume_thinking_budget`` (not in ENV_MAP). Always HOT.
 RESUME_THINKING_BUDGET_DIFF_KEY = "compression.resume_thinking_budget"
 # Synthetic diff keys for YAML ``web_search.backend`` / ``max_results`` (not in ENV_MAP). Always REBUILD.
@@ -424,6 +426,21 @@ def warn_ignored_resume_thinking_budget_env() -> None:
     )
 
 
+def warn_ignored_scheduler_enabled_env() -> None:
+    """Warn once when a leftover scheduler-enabled env var is set.
+
+    ``scheduler.enabled`` is YAML-only. ``MONKEYBOT_SCHEDULER_ENABLED``
+    is not read.
+    """
+    global _scheduler_enabled_env_warned
+    if _scheduler_enabled_env_warned or "MONKEYBOT_SCHEDULER_ENABLED" not in os.environ:
+        return
+    _scheduler_enabled_env_warned = True
+    logger.warning(
+        "MONKEYBOT_SCHEDULER_ENABLED is ignored — set scheduler.enabled in monkeybot.yaml"
+    )
+
+
 def warn_ignored_computer_tools_env() -> None:
     """Warn once when a leftover computer-tools env var is set.
 
@@ -477,7 +494,7 @@ def warn_ignored_todo_list_env() -> None:
 def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
     global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
-    global _resume_thinking_budget_env_warned
+    global _resume_thinking_budget_env_warned, _scheduler_enabled_env_warned
     global _web_search_backend_env_warned, _web_search_max_results_env_warned
     global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
     global _computer_tools_env_warned
@@ -488,6 +505,7 @@ def reset_runtime_env_state_for_tests() -> None:
     _memory_hook_env_warned = False
     _tool_denied_patterns_env_warned = False
     _resume_thinking_budget_env_warned = False
+    _scheduler_enabled_env_warned = False
     _web_search_backend_env_warned = False
     _web_search_max_results_env_warned = False
     _todo_list_enabled_env_warned = False

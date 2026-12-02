@@ -53,6 +53,7 @@ def test_scheduler_enabled_yaml_applies_and_enables_scheduler(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
     from monkeybot.scheduler.engine import scheduler_enabled_from_env
 
     monkeypatch.chdir(tmp_path)
@@ -64,14 +65,18 @@ def test_scheduler_enabled_yaml_applies_and_enables_scheduler(
     )
     monkeypatch.delenv("MONKEYBOT_SCHEDULER_ENABLED", raising=False)
     runtime_env.apply_monkeybot_runtime_env()
-    assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") == "true"
+    assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") is None
+    assert "MONKEYBOT_SCHEDULER_ENABLED" not in get_config_store().current().env_values
+    assert get_config_store().current().tools.scheduler_enabled == "true"
     assert scheduler_enabled_from_env() is True
 
 
-def test_scheduler_enabled_explicit_env_wins_over_yaml(
+def test_scheduler_enabled_leftover_env_is_ignored(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
     from monkeybot.scheduler.engine import scheduler_enabled_from_env
 
     monkeypatch.chdir(tmp_path)
@@ -82,9 +87,48 @@ def test_scheduler_enabled_explicit_env_wins_over_yaml(
         encoding="utf-8",
     )
     monkeypatch.setenv("MONKEYBOT_SCHEDULER_ENABLED", "false")
-    runtime_env.apply_monkeybot_runtime_env()
+    with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+        runtime_env.apply_monkeybot_runtime_env()
+        runtime_env.apply_monkeybot_runtime_env()
     assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") == "false"
-    assert scheduler_enabled_from_env() is False
+    assert get_config_store().current().tools.scheduler_enabled == "true"
+    assert scheduler_enabled_from_env() is True
+    assert caplog.text.count("MONKEYBOT_SCHEDULER_ENABLED is ignored") == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "stored", "enabled"),
+    [
+        ("scheduler:\n  enabled: true\n", "true", True),
+        ("scheduler:\n  enabled: false\n", "false", False),
+        ("scheduler:\n  enabled: yes\n", "true", True),
+        ('scheduler:\n  enabled: "yes"\n', "yes", True),
+        ('scheduler:\n  enabled: "on"\n', "on", True),
+        ("scheduler:\n  enabled: 1\n", "1", True),
+        ("scheduler:\n  enabled: 0\n", "0", False),
+        ('scheduler:\n  enabled: "no"\n', "no", False),
+        ("model:\n  provider: fake\n", None, False),
+    ],
+)
+def test_scheduler_enabled_yaml_tokens(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    stored: str | None,
+    enabled: bool,
+) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+    from monkeybot.scheduler.engine import scheduler_enabled_from_env
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(body, encoding="utf-8")
+    monkeypatch.delenv("MONKEYBOT_SCHEDULER_ENABLED", raising=False)
+    runtime_env.apply_monkeybot_runtime_env()
+    assert get_config_store().current().tools.scheduler_enabled == stored
+    assert scheduler_enabled_from_env() is enabled
+    assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") is None
 
 
 def test_google_cloud_project_wins_over_yaml_gcp_project_id(

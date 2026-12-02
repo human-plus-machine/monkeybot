@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
-from monkeybot.core.config.snapshot import current_env
+from monkeybot.core.config.snapshot import get_config_store
 from monkeybot.core.persistence.backends import ScheduledLoopStore
 from monkeybot.core.persistence.scheduled_loops import ScheduledLoopRow, format_tick_prompt
 from monkeybot.core.types.content_blocks import ContentBlock, Text
@@ -97,9 +97,18 @@ def scheduler_settings() -> SchedulerSettings:
     )
 
 
+_SCHEDULER_ON = frozenset({"1", "true", "yes", "on"})
+
+
 def scheduler_enabled_from_env() -> bool:
-    raw = current_env("MONKEYBOT_SCHEDULER_ENABLED", "").strip().lower()
-    return raw in {"1", "true", "yes", "on"}
+    """In-process scheduler switch from the YAML snapshot.
+
+    ``scheduler.enabled`` is YAML-only. ``MONKEYBOT_SCHEDULER_ENABLED`` is
+    not read. Missing means off.
+    """
+    cfg = get_config_store().current_or_none()
+    raw = "" if cfg is None or cfg.tools.scheduler_enabled is None else cfg.tools.scheduler_enabled
+    return raw.strip().lower() in _SCHEDULER_ON
 
 
 def resolve_scheduler_worker_id() -> str:
