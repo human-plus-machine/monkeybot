@@ -6,7 +6,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Core
+### CLI
+
+### Changed
+
+- New project scaffolds document that the tool deny list, web search, todo list, computer tools, scheduler, and fake provider events are set in `monkeybot.yaml`. The matching environment variables are ignored.
+
+## [core v3.16.0] - 2026-12-02
 
 ### Changed
 
@@ -21,12 +27,6 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 ### Fixed
 
 - A finished answer no longer repeats until the turn limit when the verifier nudges about a file written without a read. Creating a new file is not treated as an unread write, and the nudge names the paths that still need a read.
-
-### CLI
-
-### Changed
-
-- New project scaffolds document that the tool deny list, web search, todo list, computer tools, scheduler, and fake provider events are set in `monkeybot.yaml`. The matching environment variables are ignored.
 
 ## [cli v0.13.3] - 2026-11-19
 
