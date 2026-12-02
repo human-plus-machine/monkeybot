@@ -6,6 +6,10 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `tools.denied_patterns` is read only from `monkeybot.yaml`. `MONKEYBOT_TOOL_DENIED_PATTERNS` is ignored.
+
 ## [cli v0.13.3] - 2026-11-19
 
 ### Fixed

@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` (`subagents`, `verifier`, `coding`, and `memory.enabled`) are rebuild. `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, and `tools.denied_patterns`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -200,7 +200,7 @@ Persona fields:
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `tools.denied_patterns` | list of strings, or one string | none | `MONKEYBOT_TOOL_DENIED_PATTERNS` (comma-separated) | rebuild | Substrings blocked in tool arguments, for example `rm -rf`. Pair with `command_allowlist.yaml` for shell safety. |
+| `tools.denied_patterns` | list of strings, or one comma-separated string | omitted, which applies `rm -rf`, `/etc/passwd`, and `DROP TABLE`. An empty list or empty string disables the check | YAML only. `MONKEYBOT_TOOL_DENIED_PATTERNS` is ignored | rebuild | Substrings blocked in tool arguments. A list entry is one pattern, even if it contains a comma. Pair with `command_allowlist.yaml` for shell safety. |
 | `tools.read_max_lines` | integer | `5000` | YAML only | none | Largest `limit` `read_file` will honor. |
 
 `read_file` returns at most 2000 lines when `limit` is omitted. That 2000 is not configurable. Spill and read character budgets come from `model.context_window`. Context-pressure ratios are fixed in code.

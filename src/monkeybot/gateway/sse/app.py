@@ -32,6 +32,7 @@ from monkeybot.core.config.runtime_env import (
     CODING_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
+    TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
     ConfigTier,
 )
@@ -54,6 +55,7 @@ from monkeybot.core.config.snapshot import (
     env_flag,
     env_value,
     get_config_store,
+    resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import LoopsToolRegistry, TurnContext, build_context
 from monkeybot.core.context.common import text_from_blocks
@@ -559,7 +561,7 @@ class GatewayRuntime:
         inspector_keys = {
             "COMMAND_ALLOWLIST_CONFIG",
             "PERMISSION_CONFIG",
-            "MONKEYBOT_TOOL_DENIED_PATTERNS",
+            TOOLS_DENIED_PATTERNS_DIFF_KEY,
             "MONKEYBOT_COMPUTER_TOOLS",
             "MONKEYBOT_APPROVALS_CONFIG",
         }
@@ -1579,15 +1581,10 @@ def _cors_allow_origins() -> list[str]:
 
 
 def _tool_denied_patterns(cfg: RuntimeConfig | None = None) -> list[str]:
-    """Substring deny list for :class:`RulesInspector`. Empty ``MONKEYBOT_TOOL_DENIED_PATTERNS`` disables."""
-    raw: str | None
-    if cfg is not None:
-        raw = cfg.env_values.get("MONKEYBOT_TOOL_DENIED_PATTERNS")
-    else:
-        raw = current_env_or_none("MONKEYBOT_TOOL_DENIED_PATTERNS")
-    if raw is None:
-        return ["rm -rf", "/etc/passwd", "DROP TABLE"]
-    return [p.strip() for p in raw.split(",") if p.strip()]
+    """Substring deny list for :class:`RulesInspector`. An empty YAML list disables it."""
+    if cfg is None:
+        cfg = get_config_store().current_or_none()
+    return resolve_tool_denied_patterns(cfg)
 
 
 async def _startup(fastapi_app: FastAPI) -> None:

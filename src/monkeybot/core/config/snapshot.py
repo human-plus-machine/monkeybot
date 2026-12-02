@@ -41,6 +41,7 @@ from monkeybot.core.config.runtime_env import (
     ENV_TIERS,
     MEMORY_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
+    TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
     YAML_ONLY_ENV_KEYS,
     ConfigTier,
@@ -50,6 +51,7 @@ from monkeybot.core.config.runtime_env import (
     _resolve_config_path,
     check_yaml_only_model_env,
     warn_ignored_memory_hook_env,
+    warn_ignored_tool_denied_patterns_env,
     warn_retired_sections,
     warn_retired_tools_keys,
 )
@@ -182,7 +184,7 @@ class GatewayConfig:
 
 @dataclass(frozen=True, slots=True)
 class ToolsConfig:
-    denied_patterns: str | None = None
+    denied_patterns: tuple[str, ...] | None = None
     resume_thinking_budget: str | None = None
     web_search_backend: str | None = None
     web_search_max_results: str | None = None
@@ -615,6 +617,7 @@ def build_runtime_config(
     warn_retired_sections(merged)
     check_yaml_only_model_env(merged)
     warn_ignored_memory_hook_env()
+    warn_ignored_tool_denied_patterns_env()
     anchor = agent_root or resolve_agent_root(config_path=source_path)
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
     content = _content_digests(env_values, anchor)
@@ -631,7 +634,10 @@ def build_runtime_config(
         model=_model_from_env(env_values),
         paths=_paths_from_env(env_values, content),
         gateway=_gateway_from_env(env_values),
-        tools=_tools_from_env(env_values),
+        tools=_tools_from_env(
+            env_values,
+            denied_patterns=_denied_patterns_from_doc(merged),
+        ),
         memory=_memory_from_env(
             env_values,
             enabled="true" if _memory_enabled(merged) else "false",
@@ -705,6 +711,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.memory.enabled != new.memory.enabled:
         changed_content.add("memory")
         changed_env.add(MEMORY_ENABLED_DIFF_KEY)
+    if old.tools.denied_patterns != new.tools.denied_patterns:
+        changed_content.add("denied_patterns")
+        changed_env.add(TOOLS_DENIED_PATTERNS_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -713,6 +722,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if CODING_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if MEMORY_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if TOOLS_DENIED_PATTERNS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     return ConfigDiff(
         noop=False,
@@ -912,7 +923,10 @@ def _snapshot_with_env(
         model=_model_from_env(merged),
         paths=_paths_from_env(merged, _paths_content(cfg.paths)),
         gateway=_gateway_from_env(merged),
-        tools=_tools_from_env(merged),
+        tools=_tools_from_env(
+            merged,
+            denied_patterns=cfg.tools.denied_patterns,
+        ),
         memory=_memory_from_env(merged, enabled=cfg.memory.enabled),
     )
 
@@ -992,9 +1006,39 @@ def _gateway_from_env(env: Mapping[str, str]) -> GatewayConfig:
     )
 
 
-def _tools_from_env(env: Mapping[str, str]) -> ToolsConfig:
+_DEFAULT_DENIED_PATTERNS: tuple[str, ...] = ("rm -rf", "/etc/passwd", "DROP TABLE")
+
+
+def resolve_tool_denied_patterns(cfg: RuntimeConfig | None) -> list[str]:
+    """Substring deny list. An omitted key uses the built-in list; ``()`` disables it."""
+    if cfg is None or cfg.tools.denied_patterns is None:
+        return list(_DEFAULT_DENIED_PATTERNS)
+    return list(cfg.tools.denied_patterns)
+
+
+def _denied_patterns_from_doc(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Parse ``tools.denied_patterns``. ``None`` means the key was omitted."""
+    tools = doc.get("tools")
+    if not isinstance(tools, dict) or "denied_patterns" not in tools:
+        return None
+    raw = tools.get("denied_patterns")
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return tuple(part.strip() for part in raw.split(",") if part.strip())
+    if isinstance(raw, list):
+        parts = [str(item).strip() for item in raw]
+        return tuple(part for part in parts if part)
+    return None
+
+
+def _tools_from_env(
+    env: Mapping[str, str],
+    *,
+    denied_patterns: tuple[str, ...] | None = None,
+) -> ToolsConfig:
     return ToolsConfig(
-        denied_patterns=env.get("MONKEYBOT_TOOL_DENIED_PATTERNS"),
+        denied_patterns=denied_patterns,
         resume_thinking_budget=env.get("MONKEYBOT_RESUME_THINKING_BUDGET"),
         web_search_backend=env.get("WEB_SEARCH_BACKEND"),
         web_search_max_results=env.get("WEB_SEARCH_MAX_RESULTS"),
