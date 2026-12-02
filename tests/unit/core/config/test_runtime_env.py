@@ -476,6 +476,28 @@ def test_denied_patterns_list_stays_in_yaml(
     assert get_config_store().current().tools.denied_patterns == ("one", "two")
 
 
+def test_todo_list_stays_in_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(
+        "todo_list:\n  enabled: true\n  mirror_to_disk: false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", "false")
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", "true")
+    runtime_env.apply_monkeybot_runtime_env()
+    cfg = get_config_store().current()
+    assert os.environ.get("MONKEYBOT_TODO_LIST_ENABLED") == "false"
+    assert os.environ.get("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK") == "true"
+    assert cfg.tools.todo_list_enabled == "true"
+    assert cfg.tools.todo_list_mirror_to_disk == "false"
+    assert "MONKEYBOT_TODO_LIST_ENABLED" not in cfg.env_values
+    assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in cfg.env_values
+
+
 def test_resume_thinking_budget_stays_in_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

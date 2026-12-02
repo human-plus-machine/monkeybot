@@ -70,8 +70,7 @@ ENV_MAP: dict[tuple[str, str], str] = {
     # web_search.backend / max_results are YAML-only (see WEB_SEARCH_*_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
-    ("todo_list", "enabled"): "MONKEYBOT_TODO_LIST_ENABLED",
-    ("todo_list", "mirror_to_disk"): "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK",
+    # todo_list.enabled / mirror_to_disk are YAML-only (see TODO_LIST_*_DIFF_KEY).
     ("computer", "enabled"): "MONKEYBOT_COMPUTER_TOOLS",
     ("paths", "approvals_config"): "MONKEYBOT_APPROVALS_CONFIG",
     ("sandbox", "enabled"): "SANDBOX_ENABLED",
@@ -123,6 +122,8 @@ _tool_denied_patterns_env_warned = False
 _resume_thinking_budget_env_warned = False
 _web_search_backend_env_warned = False
 _web_search_max_results_env_warned = False
+_todo_list_enabled_env_warned = False
+_todo_list_mirror_env_warned = False
 _retired_sections_warned: set[str] = set()
 
 # Backward-compatible alias for internal/tests.
@@ -149,8 +150,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "MODEL_MAX_REQUEST_BYTES": (ConfigTier.HOT, "model.max_request_bytes"),
     "MODEL_CONTEXT_WINDOW": (ConfigTier.HOT, "model.context_window"),
     "MODEL_CACHE_RETENTION": (ConfigTier.HOT, "model.cache_retention"),
-    "MONKEYBOT_TODO_LIST_ENABLED": (ConfigTier.HOT, "tools.todo_list_enabled"),
-    "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK": (ConfigTier.HOT, "tools.todo_list_mirror_to_disk"),
     "MONKEYBOT_EMISSION_STYLE": (ConfigTier.HOT, "gateway.emission_style"),
     "LOG_LEVEL": (ConfigTier.HOT, "gateway.log_level"),
     "AGENT_MD": (ConfigTier.HOT, "paths.agent_md"),
@@ -262,6 +261,10 @@ RESUME_THINKING_BUDGET_DIFF_KEY = "compression.resume_thinking_budget"
 # Synthetic diff keys for YAML ``web_search.backend`` / ``max_results`` (not in ENV_MAP). Always REBUILD.
 WEB_SEARCH_BACKEND_DIFF_KEY = "web_search.backend"
 WEB_SEARCH_MAX_RESULTS_DIFF_KEY = "web_search.max_results"
+# Synthetic diff key for YAML ``todo_list.enabled`` (not in ENV_MAP). Always HOT.
+TODO_LIST_ENABLED_DIFF_KEY = "todo_list.enabled"
+# Synthetic diff key for YAML ``todo_list.mirror_to_disk`` (not in ENV_MAP). Always HOT.
+TODO_LIST_MIRROR_DIFF_KEY = "todo_list.mirror_to_disk"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.
@@ -436,11 +439,33 @@ def warn_ignored_web_search_env() -> None:
         )
 
 
+def warn_ignored_todo_list_env() -> None:
+    """Warn once per leftover todo-list env var.
+
+    ``todo_list.enabled`` and ``todo_list.mirror_to_disk`` are YAML-only.
+    ``MONKEYBOT_TODO_LIST_ENABLED`` and ``MONKEYBOT_TODO_LIST_MIRROR_TO_DISK``
+    are not read.
+    """
+    global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
+    if not _todo_list_enabled_env_warned and "MONKEYBOT_TODO_LIST_ENABLED" in os.environ:
+        _todo_list_enabled_env_warned = True
+        logger.warning(
+            "MONKEYBOT_TODO_LIST_ENABLED is ignored — set todo_list.enabled in monkeybot.yaml"
+        )
+    if not _todo_list_mirror_env_warned and "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" in os.environ:
+        _todo_list_mirror_env_warned = True
+        logger.warning(
+            "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK is ignored — "
+            "set todo_list.mirror_to_disk in monkeybot.yaml"
+        )
+
+
 def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
     global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
     global _resume_thinking_budget_env_warned
     global _web_search_backend_env_warned, _web_search_max_results_env_warned
+    global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
     from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
@@ -450,6 +475,8 @@ def reset_runtime_env_state_for_tests() -> None:
     _resume_thinking_budget_env_warned = False
     _web_search_backend_env_warned = False
     _web_search_max_results_env_warned = False
+    _todo_list_enabled_env_warned = False
+    _todo_list_mirror_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
     reset_transcript_enabled_cache_for_tests()
