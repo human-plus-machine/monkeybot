@@ -6,6 +6,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Core
+
 ### Changed
 
 - `tools.denied_patterns` is read only from `monkeybot.yaml`. `MONKEYBOT_TOOL_DENIED_PATTERNS` is ignored.
@@ -15,6 +17,16 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - `computer.enabled` is read only from `monkeybot.yaml`. `MONKEYBOT_COMPUTER_TOOLS` is ignored.
 - `web_search.backend` and `web_search.max_results` are read only from `monkeybot.yaml`. `WEB_SEARCH_BACKEND` and `WEB_SEARCH_MAX_RESULTS` are ignored.
 - `fake_provider.events_json` is read only from `monkeybot.yaml`. `MONKEYBOT_FAKE_PROVIDER_EVENTS` is ignored.
+
+### Fixed
+
+- A finished answer no longer repeats until the turn limit when the verifier nudges about a file written without a read. Creating a new file is not treated as an unread write, and the nudge names the paths that still need a read.
+
+### CLI
+
+### Changed
+
+- New project scaffolds document that the tool deny list, web search, todo list, computer tools, scheduler, and fake provider events are set in `monkeybot.yaml`. The matching environment variables are ignored.
 
 ## [cli v0.13.3] - 2026-11-19
 
