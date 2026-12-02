@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import io
-import json
 import os
 import sys
 from collections.abc import AsyncIterator
@@ -261,13 +260,12 @@ async def test_integrated_run_task_subagent_shares_parent_trace_id(
         cfg = tmp_path / "monkeybot_config"
         cfg.mkdir(exist_ok=True)
         (cfg / "monkeybot.yaml").write_text(
-            "model:\n  provider: fake\n  name: fake\n", encoding="utf-8"
+            "model:\n  provider: fake\n  name: fake\n"
+            "fake_provider:\n"
+            '  events_json: \'[[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]\'\n',
+            encoding="utf-8",
         )
         monkeypatch.setenv("MONKEYBOT_AGENT_ROOT", str(tmp_path))
-        monkeypatch.setenv(
-            "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-            json.dumps([[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]),
-        )
         monkeypatch.setenv("MONKEYBOT_OTEL_ENABLED", "true")
         monkeypatch.setenv("OTEL_TRACES_EXPORTER", "console")
         monkeypatch.setattr(sys, "stdin", io.StringIO(envelope.to_json()))

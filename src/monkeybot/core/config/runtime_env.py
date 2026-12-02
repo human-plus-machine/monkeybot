@@ -66,6 +66,7 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("gateway", "cors_allow_origins"): "MONKEYBOT_CORS_ALLOW_ORIGINS",
     # memory.enabled is YAML-only (see MEMORY_ENABLED_DIFF_KEY). No env override.
     # tools.denied_patterns is YAML-only (see TOOLS_DENIED_PATTERNS_DIFF_KEY).
+    # fake_provider.events_json is YAML-only (see FAKE_PROVIDER_EVENTS_DIFF_KEY).
     # compression.resume_thinking_budget is YAML-only (see RESUME_THINKING_BUDGET_DIFF_KEY).
     # web_search.backend / max_results are YAML-only (see WEB_SEARCH_*_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
@@ -85,7 +86,6 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("sandbox", "await_max_wait_seconds"): "SANDBOX_AWAIT_MAX_WAIT_SECONDS",
     ("sandbox", "prewarm"): "SANDBOX_PREWARM",
     # scheduler.enabled is YAML-only (see SCHEDULER_ENABLED_DIFF_KEY). No env override.
-    ("fake_provider", "events_json"): "MONKEYBOT_FAKE_PROVIDER_EVENTS",
     ("emission", "style"): "MONKEYBOT_EMISSION_STYLE",
     ("harness", "mode"): "MONKEYBOT_HARNESS_MODE",
     ("realtime", "websocket.enabled"): "MONKEYBOT_REALTIME_WS_ENABLED",
@@ -119,6 +119,7 @@ YAML_ONLY_ENV_KEYS: frozenset[str] = frozenset(
 _yaml_only_model_env_warned = False
 _memory_hook_env_warned = False
 _tool_denied_patterns_env_warned = False
+_fake_provider_events_env_warned = False
 _resume_thinking_budget_env_warned = False
 _scheduler_enabled_env_warned = False
 _web_search_backend_env_warned = False
@@ -185,7 +186,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     ),
     "SANDBOX_AWAIT_MAX_WAIT_SECONDS": (ConfigTier.REBUILD, "tools.sandbox_await_max_wait_seconds"),
     "SANDBOX_PREWARM": (ConfigTier.REBUILD, "tools.sandbox_prewarm"),
-    "MONKEYBOT_FAKE_PROVIDER_EVENTS": (ConfigTier.REBUILD, "model.fake_provider_events"),
     # RECONNECT_MCP — diff-based MCP reconnect; path *or* file content.
     "MCP_CONFIG": (ConfigTier.RECONNECT_MCP, "paths.mcp_config"),
     # RESTART — do not attempt in-process (identity, bind, storage, realtime).
@@ -256,6 +256,8 @@ CODING_DIFF_KEY = "coding.*"
 MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
 # Synthetic diff key for YAML ``tools.denied_patterns`` (not in ENV_MAP). Always REBUILD.
 TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
+# Synthetic diff key for YAML ``fake_provider.events_json`` (not in ENV_MAP). Always REBUILD.
+FAKE_PROVIDER_EVENTS_DIFF_KEY = "fake_provider.events_json"
 # Synthetic diff key for YAML ``scheduler.enabled`` (not in ENV_MAP). Always REBUILD.
 SCHEDULER_ENABLED_DIFF_KEY = "scheduler.enabled"
 # Synthetic diff key for YAML ``compression.resume_thinking_budget`` (not in ENV_MAP). Always HOT.
@@ -453,6 +455,22 @@ def warn_ignored_computer_tools_env() -> None:
     logger.warning("MONKEYBOT_COMPUTER_TOOLS is ignored — set computer.enabled in monkeybot.yaml")
 
 
+def warn_ignored_fake_provider_events_env() -> None:
+    """Warn once when a leftover fake-provider events env var is set.
+
+    ``fake_provider.events_json`` is YAML-only. ``MONKEYBOT_FAKE_PROVIDER_EVENTS``
+    is not read.
+    """
+    global _fake_provider_events_env_warned
+    if _fake_provider_events_env_warned or "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in os.environ:
+        return
+    _fake_provider_events_env_warned = True
+    logger.warning(
+        "MONKEYBOT_FAKE_PROVIDER_EVENTS is ignored — "
+        "set fake_provider.events_json in monkeybot.yaml"
+    )
+
+
 def warn_ignored_web_search_env() -> None:
     """Warn once per leftover web-search env var.
 
@@ -495,6 +513,7 @@ def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
     global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
     global _resume_thinking_budget_env_warned, _scheduler_enabled_env_warned
+    global _fake_provider_events_env_warned
     global _web_search_backend_env_warned, _web_search_max_results_env_warned
     global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
     global _computer_tools_env_warned
@@ -506,6 +525,7 @@ def reset_runtime_env_state_for_tests() -> None:
     _tool_denied_patterns_env_warned = False
     _resume_thinking_budget_env_warned = False
     _scheduler_enabled_env_warned = False
+    _fake_provider_events_env_warned = False
     _web_search_backend_env_warned = False
     _web_search_max_results_env_warned = False
     _todo_list_enabled_env_warned = False

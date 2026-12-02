@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, and `computer.enabled`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, `computer.enabled`, and `fake_provider.events_json`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -328,7 +328,7 @@ pricing:
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `fake_provider.events_json` | JSON string | unset | `MONKEYBOT_FAKE_PROVIDER_EVENTS` | rebuild | Scripted events for `model.provider: fake`. Tests only. |
+| `fake_provider.events_json` | JSON string | unset | YAML only. `MONKEYBOT_FAKE_PROVIDER_EVENTS` is ignored | rebuild | Scripted events for `model.provider: fake`. Tests only. |
 
 ### `includes`
 

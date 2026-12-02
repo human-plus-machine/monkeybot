@@ -744,7 +744,7 @@ Shared serde for SQLite persistence and provider adapters.
 | Storage backend | `create_storage_backend(db_url)` | New URL scheme |
 | Workspace storage | `create_workspace_storage(uri)` | `WorkspaceStorage` protocol |
 | Web search backend | `web_search.backend` | `web_search/build_backend` |
-| Fake provider | `ScriptedFakeProvider` / `MONKEYBOT_FAKE_PROVIDER_EVENTS` | Deterministic tests |
+| Fake provider | `ScriptedFakeProvider` / `fake_provider.events_json` | Deterministic tests |
 
 ---
 
