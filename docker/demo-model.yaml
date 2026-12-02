@@ -1,5 +1,7 @@
 # Compose overlay: fake provider so `docker compose up` is health-checkable
-# without credentials. Keep WEB_SEARCH_BACKEND=none in compose env.
+# without credentials. Web search stays off in YAML; WEB_SEARCH_BACKEND is ignored.
 model:
   provider: fake
   name: fake
+web_search:
+  backend: none

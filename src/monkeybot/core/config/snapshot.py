@@ -44,16 +44,20 @@ from monkeybot.core.config.runtime_env import (
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
+    WEB_SEARCH_BACKEND_DIFF_KEY,
+    WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
     YAML_ONLY_ENV_KEYS,
     ConfigTier,
     _flatten_config,
     _load_yaml_file,
     _merge_with_includes,
     _resolve_config_path,
+    _scalar_to_env,
     check_yaml_only_model_env,
     warn_ignored_memory_hook_env,
     warn_ignored_resume_thinking_budget_env,
     warn_ignored_tool_denied_patterns_env,
+    warn_ignored_web_search_env,
     warn_retired_sections,
     warn_retired_tools_keys,
 )
@@ -621,6 +625,7 @@ def build_runtime_config(
     warn_ignored_memory_hook_env()
     warn_ignored_tool_denied_patterns_env()
     warn_ignored_resume_thinking_budget_env()
+    warn_ignored_web_search_env()
     anchor = agent_root or resolve_agent_root(config_path=source_path)
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
     content = _content_digests(env_values, anchor)
@@ -641,6 +646,8 @@ def build_runtime_config(
             env_values,
             denied_patterns=_denied_patterns_from_doc(merged),
             resume_thinking_budget=_resume_thinking_budget_from_doc(merged),
+            web_search_backend=_web_search_scalar(merged, "backend"),
+            web_search_max_results=_web_search_scalar(merged, "max_results"),
         ),
         memory=_memory_from_env(
             env_values,
@@ -721,6 +728,12 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
         changed_content.add("resume_thinking_budget")
         changed_env.add(RESUME_THINKING_BUDGET_DIFF_KEY)
+    if old.tools.web_search_backend != new.tools.web_search_backend:
+        changed_content.add("web_search_backend")
+        changed_env.add(WEB_SEARCH_BACKEND_DIFF_KEY)
+    if old.tools.web_search_max_results != new.tools.web_search_max_results:
+        changed_content.add("web_search_max_results")
+        changed_env.add(WEB_SEARCH_MAX_RESULTS_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -734,6 +747,10 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.REBUILD)
     if RESUME_THINKING_BUDGET_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
+    if WEB_SEARCH_BACKEND_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if WEB_SEARCH_MAX_RESULTS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
     return ConfigDiff(
         noop=False,
         changed_env_keys=frozenset(changed_env),
@@ -936,6 +953,8 @@ def _snapshot_with_env(
             merged,
             denied_patterns=cfg.tools.denied_patterns,
             resume_thinking_budget=cfg.tools.resume_thinking_budget,
+            web_search_backend=cfg.tools.web_search_backend,
+            web_search_max_results=cfg.tools.web_search_max_results,
         ),
         memory=_memory_from_env(merged, enabled=cfg.memory.enabled),
     )
@@ -1060,17 +1079,47 @@ def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
     return text
 
 
+def _web_search_scalar(doc: Mapping[str, Any], key: str) -> str | None:
+    """Scalar ``web_search`` value. ``None`` means omitted or not a scalar."""
+    section = doc.get("web_search")
+    if not isinstance(section, dict) or key not in section:
+        return None
+    return _scalar_to_env(section.get(key))
+
+
+_DEFAULT_WEB_SEARCH_BACKEND = "duckduckgo"
+_DEFAULT_WEB_SEARCH_MAX_RESULTS = 5
+
+
+def resolve_web_search_backend(cfg: RuntimeConfig | None) -> str:
+    """``web_search.backend``. Omitted uses ``duckduckgo``."""
+    raw = None if cfg is None else cfg.tools.web_search_backend
+    if raw is None:
+        return _DEFAULT_WEB_SEARCH_BACKEND
+    return raw.lower().strip()
+
+
+def resolve_web_search_max_results(cfg: RuntimeConfig | None) -> int:
+    """``web_search.max_results``. Omitted uses 5. A non-integer raises."""
+    raw = None if cfg is None else cfg.tools.web_search_max_results
+    if raw is None:
+        return _DEFAULT_WEB_SEARCH_MAX_RESULTS
+    return int(raw)
+
+
 def _tools_from_env(
     env: Mapping[str, str],
     *,
     denied_patterns: tuple[str, ...] | None = None,
     resume_thinking_budget: str | None = None,
+    web_search_backend: str | None = None,
+    web_search_max_results: str | None = None,
 ) -> ToolsConfig:
     return ToolsConfig(
         denied_patterns=denied_patterns,
         resume_thinking_budget=resume_thinking_budget,
-        web_search_backend=env.get("WEB_SEARCH_BACKEND"),
-        web_search_max_results=env.get("WEB_SEARCH_MAX_RESULTS"),
+        web_search_backend=web_search_backend,
+        web_search_max_results=web_search_max_results,
         todo_list_enabled=env.get("MONKEYBOT_TODO_LIST_ENABLED"),
         todo_list_mirror_to_disk=env.get("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK"),
         computer_enabled=env.get("MONKEYBOT_COMPUTER_TOOLS"),

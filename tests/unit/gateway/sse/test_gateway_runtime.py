@@ -872,3 +872,31 @@ async def test_rebuild_hooks_registers_evidence_guard_without_memory(tmp_path: P
     assert turn.inject_text is not None
     assert "Evidence path correction" in turn.inject_text
     assert "src/missing.ts" in turn.inject_text
+
+
+def test_rebuild_live_slices_web_search_uses_yaml_diff_keys() -> None:
+    from monkeybot.core.config.runtime_env import (
+        WEB_SEARCH_BACKEND_DIFF_KEY,
+        WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
+        ConfigTier,
+    )
+    from monkeybot.core.config.snapshot import ConfigDiff
+
+    runtime = GatewayRuntime()
+    seen: list[object] = []
+
+    def _record(cfg: object) -> None:
+        seen.append(cfg)
+
+    runtime.build_web_search = _record  # type: ignore[method-assign]
+    sentinel = type("Cfg", (), {"revision": 1})()
+    diff = ConfigDiff(
+        noop=False,
+        changed_env_keys=frozenset({WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY}),
+        changed_content=frozenset(),
+        tiers=frozenset({ConfigTier.REBUILD}),
+    )
+    applied, error = runtime._rebuild_live_slices(sentinel, diff, None, None)  # type: ignore[arg-type]
+    assert error is None
+    assert seen == [sentinel]
+    assert applied == [WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY]

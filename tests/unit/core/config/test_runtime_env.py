@@ -496,6 +496,28 @@ def test_resume_thinking_budget_stays_in_yaml(
     assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in cfg.env_values
 
 
+def test_web_search_settings_stay_in_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(
+        "web_search:\n  backend: firecrawl\n  max_results: 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WEB_SEARCH_BACKEND", "none")
+    monkeypatch.setenv("WEB_SEARCH_MAX_RESULTS", "9")
+    runtime_env.apply_monkeybot_runtime_env()
+    cfg = get_config_store().current()
+    assert os.environ.get("WEB_SEARCH_BACKEND") == "none"
+    assert os.environ.get("WEB_SEARCH_MAX_RESULTS") == "9"
+    assert cfg.tools.web_search_backend == "firecrawl"
+    assert cfg.tools.web_search_max_results == "2"
+    assert "WEB_SEARCH_BACKEND" not in cfg.env_values
+    assert "WEB_SEARCH_MAX_RESULTS" not in cfg.env_values
+
+
 def test_apply_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     cfg_dir = tmp_path / "monkeybot_config"

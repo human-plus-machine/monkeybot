@@ -10,5 +10,5 @@ Code: `web_search/*`. Browser MCP is a separate package (`integrations/browser-m
 | T2-WEB-01 | `web_search` (migrate, fake backend, real tool) | Result JSON `ok:true`, `query` echoed, results passed through. |
 | T2-WEB-02 | `empty_query` | `ok:false`; backend not called. |
 | T2-WEB-03 | `backend_none_not_advertised` | `WEB_SEARCH_BACKEND=none`: tool absent. |
-| T2-WEB-04 | `max_results` | `WEB_SEARCH_MAX_RESULTS=2`: two results. |
+| T2-WEB-04 | `max_results` | `web_search.max_results: 2`: two results. |
 | T2-WEB-05 | `browser_stop_on_disconnect` | Disconnecting a server named `browser` calls `browser_stop` first (harness side only). |

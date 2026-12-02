@@ -9,6 +9,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from monkeybot.core.config.runtime_env import reset_runtime_env_state_for_tests
+from monkeybot.core.config.settings import SubagentSettings, VerifierConfig
+from monkeybot.core.config.snapshot import (
+    GatewayConfig,
+    MemoryConfig,
+    ModelConfig,
+    PathsConfig,
+    RealtimeConfig,
+    RuntimeConfig,
+    ToolsConfig,
+)
 from monkeybot.core.context import CustomTool, build_context
 from monkeybot.core.llm.provider import ToolCall
 from monkeybot.core.memory.subsystem import MemorySubsystem
@@ -103,32 +114,60 @@ def _ctx_stub() -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _search_cfg(backend: str | None = None, max_results: str | None = None) -> RuntimeConfig:
+    return RuntimeConfig(
+        revision=0,
+        digest="t",
+        source_path=None,
+        loaded_at=0.0,
+        model=ModelConfig(),
+        paths=PathsConfig(),
+        gateway=GatewayConfig(),
+        tools=ToolsConfig(
+            web_search_backend=backend,
+            web_search_max_results=max_results,
+        ),
+        memory=MemoryConfig(),
+        realtime=RealtimeConfig(),
+        subagents={},
+        subagent_settings=SubagentSettings(),
+        verifier=VerifierConfig(),
+        env_values={},
+    )
+
+
 def test_build_backend_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "none")
-    assert build_backend() is None
+    monkeypatch.setenv("WEB_SEARCH_BACKEND", "duckduckgo")
+    assert build_backend(_search_cfg("none")) is None
 
 
-def test_build_backend_unknown_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "unknown_engine")
-    with pytest.raises(ValueError, match="Unknown WEB_SEARCH_BACKEND"):
-        build_backend()
+def test_build_backend_unknown_raises() -> None:
+    with pytest.raises(ValueError, match="Unknown web_search.backend"):
+        build_backend(_search_cfg("unknown_engine"))
 
 
 def test_build_backend_tavily_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "tavily")
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     with pytest.raises(ValueError, match="TAVILY_API_KEY"):
-        build_backend()
+        build_backend(_search_cfg("tavily"))
 
 
 def test_build_backend_firecrawl_missing_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "firecrawl")
     monkeypatch.delenv("FIRECRAWL_API_KEY", raising=False)
     with pytest.raises(ValueError, match="FIRECRAWL_API_KEY"):
-        build_backend()
+        build_backend(_search_cfg("firecrawl"))
+
+
+def test_build_backend_ignores_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    reset_runtime_env_state_for_tests()
+    monkeypatch.setenv("WEB_SEARCH_BACKEND", "none")
+    backend = build_backend()
+    assert backend is not None
+    assert backend.name == "duckduckgo"
 
 
 def test_build_backend_duckduckgo_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    reset_runtime_env_state_for_tests()
     monkeypatch.delenv("WEB_SEARCH_BACKEND", raising=False)
     backend = build_backend()
     assert backend is not None
@@ -136,17 +175,15 @@ def test_build_backend_duckduckgo_default(monkeypatch: pytest.MonkeyPatch) -> No
 
 
 def test_build_backend_tavily_with_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "tavily")
     monkeypatch.setenv("TAVILY_API_KEY", "test-key")
-    backend = build_backend()
+    backend = build_backend(_search_cfg("tavily"))
     assert backend is not None
     assert backend.name == "tavily"
 
 
 def test_build_backend_firecrawl_with_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "firecrawl")
     monkeypatch.setenv("FIRECRAWL_API_KEY", "test-key")
-    backend = build_backend()
+    backend = build_backend(_search_cfg("firecrawl"))
     assert backend is not None
     assert backend.name == "firecrawl"
 
@@ -180,6 +217,23 @@ async def test_web_search_tool_returns_results() -> None:
     assert "score" not in data["results"][1]
 
     fake_backend.search.assert_awaited_once_with("hello world", max_results=2)
+
+
+@pytest.mark.asyncio
+async def test_web_search_tool_uses_snapshot_max_results() -> None:
+    fake_backend = MagicMock()
+    fake_backend.name = "fake"
+    fake_backend.search = AsyncMock(return_value=[])
+    tool = WebSearchTool(fake_backend, cfg=_search_cfg(max_results="2"))
+    await tool.execute({"query": "hello"})
+    fake_backend.search.assert_awaited_once_with("hello", max_results=2)
+
+    await tool.execute({"query": "hello", "max_results": "nope"})
+    fake_backend.search.assert_awaited_with("hello", max_results=2)
+
+    bad = WebSearchTool(fake_backend, cfg=_search_cfg(max_results="nope"))
+    with pytest.raises(ValueError):
+        await bad.execute({"query": "hello"})
 
 
 @pytest.mark.asyncio

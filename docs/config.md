@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, and `tools.denied_patterns`) or hot (`compression.resume_thinking_budget`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `web_search.backend`, and `web_search.max_results`) or hot (`compression.resume_thinking_budget`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -215,8 +215,8 @@ Persona fields:
 
 | Key | Type / choices | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `web_search.backend` | `duckduckgo`, `tavily`, `firecrawl`, `none` | `duckduckgo` | `WEB_SEARCH_BACKEND` | rebuild | `none` removes the tool. `tavily` needs `TAVILY_API_KEY`. `firecrawl` needs `FIRECRAWL_API_KEY`. `duckduckgo` needs the `web-search` extra. |
-| `web_search.max_results` | integer | `5` | `WEB_SEARCH_MAX_RESULTS` | rebuild | Result cap. |
+| `web_search.backend` | `duckduckgo`, `tavily`, `firecrawl`, `none` | `duckduckgo` | YAML only. `WEB_SEARCH_BACKEND` is ignored | rebuild | `none` removes the tool. `tavily` needs `TAVILY_API_KEY`. `firecrawl` needs `FIRECRAWL_API_KEY`. `duckduckgo` needs the `web-search` extra. |
+| `web_search.max_results` | integer | `5` | YAML only. `WEB_SEARCH_MAX_RESULTS` is ignored | rebuild | Result cap. |
 | `web_search.vertex_google_search` | bool | `false` | YAML only | none | Gemini only, and additive to `backend`. Native `google_search` grounding on main-agent turns. Ignored for other providers, and not used for summarization, the memory organizer, or the curator. |
 
 ### `todo_list`
