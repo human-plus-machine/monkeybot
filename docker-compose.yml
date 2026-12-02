@@ -9,6 +9,5 @@ services:
       - ./docker/demo-model.yaml:/app/monkeybot_config/demo-model.yaml:ro
     environment:
       MONKEYBOT_CONFIG: /app/monkeybot_config/demo.yaml
-      WEB_SEARCH_BACKEND: none
     ports:
       - "8080:8080"

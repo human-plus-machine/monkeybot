@@ -441,9 +441,9 @@ async def _async_main() -> None:
         read_ledger = FileReadLedger()
 
         try:
-            _ws_backend = _build_web_search_backend()
+            _ws_backend = _build_web_search_backend(cfg)
             _ws_tool: WebSearchTool | None = (
-                WebSearchTool(_ws_backend) if _ws_backend is not None else None
+                WebSearchTool(_ws_backend, cfg=cfg) if _ws_backend is not None else None
             )
         except Exception:
             logger.debug("web search backend init failed", exc_info=True)

@@ -34,11 +34,11 @@ def _web_search_tool(ctx: RunCtx) -> WebSearchTool | None:
     if not name or name == "none":
         return None
     if name == "fake":
-        return WebSearchTool(FakeWebSearchBackend())
+        return WebSearchTool(FakeWebSearchBackend(), cfg=ctx.cfg)
     backend = build_backend(ctx.cfg)
     if backend is None:
         return None
-    return WebSearchTool(backend)
+    return WebSearchTool(backend, cfg=ctx.cfg)
 
 
 def _plant_huge_trash_tree(workspace: Path) -> Path:

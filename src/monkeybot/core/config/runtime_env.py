@@ -67,10 +67,9 @@ ENV_MAP: dict[tuple[str, str], str] = {
     # memory.enabled is YAML-only (see MEMORY_ENABLED_DIFF_KEY). No env override.
     # tools.denied_patterns is YAML-only (see TOOLS_DENIED_PATTERNS_DIFF_KEY).
     # compression.resume_thinking_budget is YAML-only (see RESUME_THINKING_BUDGET_DIFF_KEY).
+    # web_search.backend / max_results are YAML-only (see WEB_SEARCH_*_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
-    ("web_search", "backend"): "WEB_SEARCH_BACKEND",
-    ("web_search", "max_results"): "WEB_SEARCH_MAX_RESULTS",
     ("todo_list", "enabled"): "MONKEYBOT_TODO_LIST_ENABLED",
     ("todo_list", "mirror_to_disk"): "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK",
     ("computer", "enabled"): "MONKEYBOT_COMPUTER_TOOLS",
@@ -122,6 +121,8 @@ _yaml_only_model_env_warned = False
 _memory_hook_env_warned = False
 _tool_denied_patterns_env_warned = False
 _resume_thinking_budget_env_warned = False
+_web_search_backend_env_warned = False
+_web_search_max_results_env_warned = False
 _retired_sections_warned: set[str] = set()
 
 # Backward-compatible alias for internal/tests.
@@ -162,8 +163,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "MODEL_REASONING_EFFORT": (ConfigTier.REBUILD, "model.reasoning_effort"),
     "COMMAND_ALLOWLIST_CONFIG": (ConfigTier.REBUILD, "paths.command_allowlist_config"),
     "PERMISSION_CONFIG": (ConfigTier.REBUILD, "paths.permission_config"),
-    "WEB_SEARCH_BACKEND": (ConfigTier.REBUILD, "tools.web_search_backend"),
-    "WEB_SEARCH_MAX_RESULTS": (ConfigTier.REBUILD, "tools.web_search_max_results"),
     "VERTEX_AI_PROJECT_ID": (ConfigTier.REBUILD, "model.vertex_project_id"),
     "VERTEX_AI_LOCATION": (ConfigTier.REBUILD, "model.vertex_location"),
     "ANTHROPIC_VERTEX_PROJECT_ID": (ConfigTier.REBUILD, "model.anthropic_vertex_project_id"),
@@ -260,6 +259,9 @@ MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
 TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
 # Synthetic diff key for YAML ``compression.resume_thinking_budget`` (not in ENV_MAP). Always HOT.
 RESUME_THINKING_BUDGET_DIFF_KEY = "compression.resume_thinking_budget"
+# Synthetic diff keys for YAML ``web_search.backend`` / ``max_results`` (not in ENV_MAP). Always REBUILD.
+WEB_SEARCH_BACKEND_DIFF_KEY = "web_search.backend"
+WEB_SEARCH_MAX_RESULTS_DIFF_KEY = "web_search.max_results"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.
@@ -417,10 +419,28 @@ def warn_ignored_resume_thinking_budget_env() -> None:
     )
 
 
+def warn_ignored_web_search_env() -> None:
+    """Warn once per leftover web-search env var.
+
+    ``web_search.backend`` and ``web_search.max_results`` are YAML-only.
+    ``WEB_SEARCH_BACKEND`` and ``WEB_SEARCH_MAX_RESULTS`` are not read.
+    """
+    global _web_search_backend_env_warned, _web_search_max_results_env_warned
+    if not _web_search_backend_env_warned and "WEB_SEARCH_BACKEND" in os.environ:
+        _web_search_backend_env_warned = True
+        logger.warning("WEB_SEARCH_BACKEND is ignored — set web_search.backend in monkeybot.yaml")
+    if not _web_search_max_results_env_warned and "WEB_SEARCH_MAX_RESULTS" in os.environ:
+        _web_search_max_results_env_warned = True
+        logger.warning(
+            "WEB_SEARCH_MAX_RESULTS is ignored — set web_search.max_results in monkeybot.yaml"
+        )
+
+
 def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
     global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
     global _resume_thinking_budget_env_warned
+    global _web_search_backend_env_warned, _web_search_max_results_env_warned
     from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
@@ -428,6 +448,8 @@ def reset_runtime_env_state_for_tests() -> None:
     _memory_hook_env_warned = False
     _tool_denied_patterns_env_warned = False
     _resume_thinking_budget_env_warned = False
+    _web_search_backend_env_warned = False
+    _web_search_max_results_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
     reset_transcript_enabled_cache_for_tests()

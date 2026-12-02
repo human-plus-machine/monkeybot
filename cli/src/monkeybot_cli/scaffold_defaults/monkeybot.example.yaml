@@ -185,6 +185,7 @@ tools:
 
 web_search:
   # duckduckgo | tavily | firecrawl | none  (Tavily/Firecrawl need keys in .env)
+  # YAML only. WEB_SEARCH_BACKEND and WEB_SEARCH_MAX_RESULTS are ignored.
   backend: duckduckgo
   max_results: 5
   # Gemini only, additive to `backend` above (both can be on at once): enables Vertex

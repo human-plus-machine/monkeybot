@@ -34,6 +34,8 @@ from monkeybot.core.config.runtime_env import (
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
+    WEB_SEARCH_BACKEND_DIFF_KEY,
+    WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
     ConfigTier,
 )
 from monkeybot.core.config.settings import (
@@ -325,7 +327,7 @@ class GatewayRuntime:
         try:
             backend_ws = _build_web_search_backend(cfg)
             if backend_ws is not None:
-                self.web_search_tool = WebSearchTool(backend_ws)
+                self.web_search_tool = WebSearchTool(backend_ws, cfg=cfg)
                 logger.info("web search enabled: backend=%s", backend_ws.name)
             else:
                 self.web_search_tool = None
@@ -565,7 +567,7 @@ class GatewayRuntime:
             "MONKEYBOT_COMPUTER_TOOLS",
             "MONKEYBOT_APPROVALS_CONFIG",
         }
-        web_search_keys = {"WEB_SEARCH_BACKEND", "WEB_SEARCH_MAX_RESULTS"}
+        web_search_keys = {WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY}
         if diff.changed_env_keys & provider_keys:
             self.build_provider(cfg)
             applied.extend(sorted(diff.changed_env_keys & provider_keys))
@@ -1634,7 +1636,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
     if vertex_gs:
         logger.info("vertex google_search grounding enabled")
     if gateway_runtime.web_search_tool is None and not vertex_gs:
-        logger.info("web search disabled (WEB_SEARCH_BACKEND=none)")
+        logger.info("web search disabled (web_search.backend=none)")
 
     try:
         if not memory_enabled_from_config():

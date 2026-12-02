@@ -2,7 +2,7 @@
 
 Usage
 -----
-Call :func:`build_backend` once at startup (reads env vars).  Pass the
+Call :func:`build_backend` once at startup (reads the runtime snapshot).  Pass the
 returned backend to :class:`~monkeybot.core.tools.core_tool_executor.CoreToolExecutor`
 via ``extra_tools``.  ``None`` means web search is disabled.
 
@@ -23,7 +23,11 @@ from __future__ import annotations
 
 import os
 
-from monkeybot.core.config.snapshot import RuntimeConfig, env_value_or_current
+from monkeybot.core.config.snapshot import (
+    RuntimeConfig,
+    get_config_store,
+    resolve_web_search_backend,
+)
 from monkeybot.web_search.backends.duckduckgo import DuckDuckGoBackend
 from monkeybot.web_search.backends.firecrawl import FirecrawlBackend
 from monkeybot.web_search.backends.tavily import TavilyBackend
@@ -42,18 +46,20 @@ __all__ = [
 
 
 def build_backend(cfg: RuntimeConfig | None = None) -> WebSearchBackend | None:
-    """Construct the configured backend from a pinned snapshot or process env.
+    """Construct the configured backend from the runtime snapshot.
 
-    ``WEB_SEARCH_BACKEND`` selects the implementation:
+    ``web_search.backend`` selects the implementation:
 
     * ``duckduckgo`` (default) — no API key required; uses the ``ddgs`` package.
     * ``tavily`` — requires ``TAVILY_API_KEY``.
     * ``firecrawl`` — requires ``FIRECRAWL_API_KEY``.
     * ``none`` — disables web search entirely.
 
-    Returns ``None`` when ``WEB_SEARCH_BACKEND=none``.
+    Returns ``None`` when the backend is ``none``.
     """
-    backend_name = env_value_or_current(cfg, "WEB_SEARCH_BACKEND", "duckduckgo").lower().strip()
+    if cfg is None:
+        cfg = get_config_store().current_or_none()
+    backend_name = resolve_web_search_backend(cfg)
 
     if backend_name == "none":
         return None
@@ -61,19 +67,19 @@ def build_backend(cfg: RuntimeConfig | None = None) -> WebSearchBackend | None:
     if backend_name == "tavily":
         api_key = os.environ.get("TAVILY_API_KEY", "").strip()
         if not api_key:
-            raise ValueError("WEB_SEARCH_BACKEND=tavily requires TAVILY_API_KEY to be set.")
+            raise ValueError("web_search.backend=tavily requires TAVILY_API_KEY to be set.")
         return TavilyBackend(api_key=api_key)
 
     if backend_name == "firecrawl":
         api_key = os.environ.get("FIRECRAWL_API_KEY", "").strip()
         if not api_key:
-            raise ValueError("WEB_SEARCH_BACKEND=firecrawl requires FIRECRAWL_API_KEY to be set.")
+            raise ValueError("web_search.backend=firecrawl requires FIRECRAWL_API_KEY to be set.")
         return FirecrawlBackend(api_key=api_key)
 
     if backend_name == "duckduckgo":
         return DuckDuckGoBackend()
 
     raise ValueError(
-        f"Unknown WEB_SEARCH_BACKEND={backend_name!r}. "
+        f"Unknown web_search.backend={backend_name!r}. "
         "Choose one of: duckduckgo, tavily, firecrawl, none."
     )

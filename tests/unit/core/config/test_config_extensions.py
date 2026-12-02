@@ -74,6 +74,12 @@ class TestEnvMap:
         assert ("compression", "resume_thinking_budget") not in ENV_MAP
         assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in ENV_SPEC
 
+    def test_web_search_backend_and_max_results_are_yaml_only(self) -> None:
+        assert ("web_search", "backend") not in ENV_MAP
+        assert ("web_search", "max_results") not in ENV_MAP
+        assert "WEB_SEARCH_BACKEND" not in ENV_SPEC
+        assert "WEB_SEARCH_MAX_RESULTS" not in ENV_SPEC
+
 
 class TestMemoryEnabledConfig:
     def test_yaml_string_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -262,6 +268,117 @@ class TestResumeThinkingBudgetConfig:
             assert ConfigTier.REBUILD not in diff.tiers
             assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in diff.changed_env_keys
             assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in prepared.env_values
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestWebSearchConfig:
+    def test_parses_scalars_and_keeps_non_integer_max_results(self, tmp_path: Path) -> None:
+        from monkeybot.core.config.snapshot import (
+            get_config_store,
+            resolve_web_search_backend,
+            resolve_web_search_max_results,
+        )
+
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\nweb_search:\n  backend: Tavily\n  max_results: 3\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.tools.web_search_backend == "Tavily"
+            assert current.tools.web_search_max_results == "3"
+            assert resolve_web_search_backend(current) == "tavily"
+            assert resolve_web_search_max_results(current) == 3
+            assert "WEB_SEARCH_BACKEND" not in os.environ
+            assert "WEB_SEARCH_MAX_RESULTS" not in os.environ
+            yaml_path.write_text(
+                "model:\n  provider: fake\nweb_search:\n  backend: none\n  max_results: nope\n",
+                encoding="utf-8",
+            )
+            prepared, _diff = get_config_store().prepare_reload()
+            assert prepared.tools.web_search_backend == "none"
+            assert prepared.tools.web_search_max_results == "nope"
+            with pytest.raises(ValueError):
+                resolve_web_search_max_results(prepared)
+            yaml_path.write_text(
+                "model:\n  provider: fake\nweb_search:\n  max_results: 5.5\n",
+                encoding="utf-8",
+            )
+            prepared, _diff = get_config_store().prepare_reload()
+            assert prepared.tools.web_search_max_results == "5.5"
+            yaml_path.write_text(
+                "model:\n  provider: fake\nweb_search:\n  max_results:\n    - 2\n",
+                encoding="utf-8",
+            )
+            prepared, _diff = get_config_store().prepare_reload()
+            assert prepared.tools.web_search_max_results is None
+            assert resolve_web_search_max_results(prepared) == 5
+            assert resolve_web_search_backend(prepared) == "duckduckgo"
+        finally:
+            reset_runtime_env_state_for_tests()
+
+    def test_reload_tracks_yaml_not_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.core.config.runtime_env import (
+            WEB_SEARCH_BACKEND_DIFF_KEY,
+            WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
+        )
+        from monkeybot.core.config.snapshot import get_config_store, overlay_env_values
+        from monkeybot.web_search import build_backend
+
+        monkeypatch.setenv("WEB_SEARCH_BACKEND", "none")
+        monkeypatch.setenv("WEB_SEARCH_MAX_RESULTS", "2")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\nweb_search:\n  backend: duckduckgo\n  max_results: 4\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.tools.web_search_backend == "duckduckgo"
+            assert current.tools.web_search_max_results == "4"
+            assert "WEB_SEARCH_BACKEND" not in current.env_values
+            assert "WEB_SEARCH_MAX_RESULTS" not in current.env_values
+            assert os.environ.get("WEB_SEARCH_BACKEND") == "none"
+            assert os.environ.get("WEB_SEARCH_MAX_RESULTS") == "2"
+            assert "WEB_SEARCH_BACKEND is ignored" in caplog.text
+            assert "WEB_SEARCH_MAX_RESULTS is ignored" in caplog.text
+            backend = build_backend()
+            assert backend is not None
+            assert backend.name == "duckduckgo"
+            overlay_env_values({"PORT": "9"})
+            overlaid = get_config_store().current()
+            assert overlaid.tools.web_search_backend == "duckduckgo"
+            assert overlaid.tools.web_search_max_results == "4"
+            apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            assert caplog.text.count("WEB_SEARCH_BACKEND is ignored") == 1
+            assert caplog.text.count("WEB_SEARCH_MAX_RESULTS is ignored") == 1
+            yaml_path.write_text(
+                "model:\n  provider: fake\nweb_search:\n  backend: none\n  max_results: 1\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.web_search_backend == "none"
+            assert prepared.tools.web_search_max_results == "1"
+            assert WEB_SEARCH_BACKEND_DIFF_KEY in diff.changed_env_keys
+            assert WEB_SEARCH_MAX_RESULTS_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.REBUILD in diff.tiers
+            assert "WEB_SEARCH_BACKEND" not in diff.changed_env_keys
+            assert "WEB_SEARCH_MAX_RESULTS" not in diff.changed_env_keys
+            assert "WEB_SEARCH_BACKEND" not in prepared.env_values
+            assert "WEB_SEARCH_MAX_RESULTS" not in prepared.env_values
         finally:
             reset_runtime_env_state_for_tests()
 

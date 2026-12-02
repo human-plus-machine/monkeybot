@@ -17,7 +17,11 @@ from monkeybot.core.context import SCHEDULED_LOOP_TOOL_NAMES, build_context
 from monkeybot.core.runtime.events import TurnComplete, UsageTotals
 from monkeybot.core.subagents.subagent_proto import SubagentEnvelope
 
-_FAKE_MODEL_YAML = "model:\n  provider: fake\n  name: fake\ncomputer:\n  enabled: true\n"
+_FAKE_MODEL_YAML = (
+    "model:\n  provider: fake\n  name: fake\n"
+    "computer:\n  enabled: true\n"
+    "web_search:\n  backend: none\n"
+)
 
 
 @pytest.fixture(autouse=True)
@@ -57,7 +61,6 @@ async def test_worker_build_context_omits_task_loops_and_computer(
     monkeypatch.setenv("AGENT_MD", "./monkeybot_config/AGENT.md")
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_SKILLS_PATH", str(skills))
     monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "1")
-    monkeypatch.setenv("WEB_SEARCH_BACKEND", "none")
     monkeypatch.setenv(
         "MONKEYBOT_FAKE_PROVIDER_EVENTS",
         json.dumps([[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]),

@@ -1,15 +1,16 @@
 id: regression/t2/loop/scenarios/web/max_results
 case: T2-WEB-04
-description: WEB_SEARCH_MAX_RESULTS=2 returns two fake results and drops the third.
+description: web_search.max_results=2 returns two fake results and drops the third.
 mode: scripted
 driver: loop
 executor: real
 messages:
 - Search the Rust 1.80 release notes.
 config:
+  web_search:
+    max_results: 2
   env:
     WEB_SEARCH_BACKEND: fake
-    WEB_SEARCH_MAX_RESULTS: "2"
 script:
 - - type: tool_call
     call_id: c1

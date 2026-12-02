@@ -96,8 +96,6 @@ def test_docker_image_health() -> None:
         f"{docker_dir / 'demo-model.yaml'}:/app/monkeybot_config/demo-model.yaml:ro",
         "-e",
         "MONKEYBOT_CONFIG=/app/monkeybot_config/demo.yaml",
-        "-e",
-        "WEB_SEARCH_BACKEND=none",
         image,
     )
     assert started.returncode == 0, started.stderr.strip()

@@ -743,7 +743,7 @@ Shared serde for SQLite persistence and provider adapters.
 | Provider override | `create_harness_deps(provider_override=...)` | `Provider` protocol |
 | Storage backend | `create_storage_backend(db_url)` | New URL scheme |
 | Workspace storage | `create_workspace_storage(uri)` | `WorkspaceStorage` protocol |
-| Web search backend | `WEB_SEARCH_BACKEND` | `web_search/build_backend` |
+| Web search backend | `web_search.backend` | `web_search/build_backend` |
 | Fake provider | `ScriptedFakeProvider` / `MONKEYBOT_FAKE_PROVIDER_EVENTS` | Deterministic tests |
 
 ---

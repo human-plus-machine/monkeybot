@@ -58,7 +58,6 @@ _ISOLATION: dict[str, str] = {
     "ATTACHMENTS_ENABLED": "false",
     "MONKEYBOT_SCHEDULER_ENABLED": "false",
     "MONKEYBOT_COMPUTER_TOOLS": "false",
-    "WEB_SEARCH_BACKEND": "none",
     "SANDBOX_ENABLED": "false",
     "MONKEYBOT_WORKER_POOL": "false",
 }
@@ -539,6 +538,9 @@ def _install_layout(root: Path, scenario: Scenario) -> None:
     model = dict(merged.get("model") or {})
     model["provider"] = "fake"
     merged["model"] = model
+    web_search = dict(merged.get("web_search") or {})
+    web_search.setdefault("backend", "none")
+    merged["web_search"] = web_search
     config_dir = root / "monkeybot_config"
     config_dir.mkdir(parents=True)
     workspace = root / "workspace"
