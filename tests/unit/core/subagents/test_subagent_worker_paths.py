@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import sys
 from pathlib import Path
@@ -16,7 +15,11 @@ from monkeybot.core.config import reset_runtime_env_state_for_tests
 from monkeybot.core.subagents.subagent_proto import SubagentEnvelope
 from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider
 
-_FAKE_MODEL_YAML = "model:\n  provider: fake\n  name: fake\n"
+_FAKE_MODEL_YAML = (
+    "model:\n  provider: fake\n  name: fake\n"
+    "fake_provider:\n"
+    '  events_json: \'[[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]\'\n'
+)
 
 
 def _write_fake_model_yaml(cfg: Path) -> None:
@@ -58,10 +61,6 @@ async def test_worker_resolves_relative_agent_md_from_project_root(
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_WORKSPACE", str(ws))
     monkeypatch.setenv("AGENT_MD", "./monkeybot_config/AGENT.md")
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_SKILLS_PATH", str(skills))
-    monkeypatch.setenv(
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-        json.dumps([[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]),
-    )
     monkeypatch.setattr(sys, "stdin", io.StringIO(envelope.to_json()))
 
     captured: list[Path] = []
@@ -166,10 +165,6 @@ async def _run_worker_capturing_vertex_google_search(
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_WORKSPACE", str(ws))
     monkeypatch.setenv("AGENT_MD", "./monkeybot_config/AGENT.md")
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_SKILLS_PATH", str(skills))
-    monkeypatch.setenv(
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-        json.dumps([[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]),
-    )
     monkeypatch.setattr(sys, "stdin", io.StringIO(envelope.to_json()))
 
     async def _fake_build_context(
@@ -314,10 +309,6 @@ async def _run_worker_capture_thread_id(
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_WORKSPACE", str(ws))
     monkeypatch.setenv("AGENT_MD", "./monkeybot_config/AGENT.md")
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_SKILLS_PATH", str(skills))
-    monkeypatch.setenv(
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-        json.dumps([[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]),
-    )
     monkeypatch.setattr(sys, "stdin", io.StringIO(envelope.to_json()))
 
     captured_thread_ids: list[str] = []

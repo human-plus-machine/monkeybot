@@ -14,6 +14,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - `todo_list.enabled` and `todo_list.mirror_to_disk` are read only from `monkeybot.yaml`. `MONKEYBOT_TODO_LIST_ENABLED` and `MONKEYBOT_TODO_LIST_MIRROR_TO_DISK` are ignored.
 - `computer.enabled` is read only from `monkeybot.yaml`. `MONKEYBOT_COMPUTER_TOOLS` is ignored.
 - `web_search.backend` and `web_search.max_results` are read only from `monkeybot.yaml`. `WEB_SEARCH_BACKEND` and `WEB_SEARCH_MAX_RESULTS` are ignored.
+- `fake_provider.events_json` is read only from `monkeybot.yaml`. `MONKEYBOT_FAKE_PROVIDER_EVENTS` is ignored.
 
 ## [cli v0.13.3] - 2026-11-19
 

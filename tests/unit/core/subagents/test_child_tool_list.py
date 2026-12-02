@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import os
 import sys
 from collections.abc import AsyncIterator
@@ -21,6 +20,8 @@ _FAKE_MODEL_YAML = (
     "model:\n  provider: fake\n  name: fake\n"
     "computer:\n  enabled: true\n"
     "web_search:\n  backend: none\n"
+    "fake_provider:\n"
+    '  events_json: \'[[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]\'\n'
 )
 
 
@@ -61,10 +62,6 @@ async def test_worker_build_context_omits_task_loops_and_computer(
     monkeypatch.setenv("AGENT_MD", "./monkeybot_config/AGENT.md")
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_SKILLS_PATH", str(skills))
     monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "1")
-    monkeypatch.setenv(
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-        json.dumps([[{"kind": "text_delta", "text": "ok"}, {"kind": "done"}]]),
-    )
     monkeypatch.setattr(sys, "platform", "darwin")
     monkeypatch.setattr(sys, "stdin", io.StringIO(envelope.to_json()))
 

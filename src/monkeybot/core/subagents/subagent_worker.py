@@ -25,6 +25,7 @@ from monkeybot.core.config.snapshot import (
     current_env_or_none,
     env_value,
     get_config_store,
+    resolve_fake_provider_events,
     resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import TurnContext, build_context
@@ -280,12 +281,12 @@ def _resolve_provider() -> Provider:
 
     import json
 
-    raw = current_env("MONKEYBOT_FAKE_PROVIDER_EVENTS", "")
+    raw = resolve_fake_provider_events(cfg)
     if not raw:
         return ScriptedFakeProvider(
             [
                 TextDelta(
-                    text="subagent fake provider: set MONKEYBOT_FAKE_PROVIDER_EVENTS for scripted tools."
+                    text="subagent fake provider: set fake_provider.events_json for scripted tools."
                 ),
                 UsageEvent(input_tokens=1, output_tokens=1, cached_tokens=0),
                 Done(),

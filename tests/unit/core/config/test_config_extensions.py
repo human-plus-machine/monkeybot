@@ -81,6 +81,10 @@ class TestEnvMap:
         assert "MONKEYBOT_TODO_LIST_ENABLED" not in ENV_SPEC
         assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in ENV_SPEC
 
+    def test_fake_provider_events_is_yaml_only(self) -> None:
+        assert ("fake_provider", "events_json") not in ENV_MAP
+        assert "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in ENV_SPEC
+
     def test_computer_enabled_is_yaml_only(self) -> None:
         assert ("computer", "enabled") not in ENV_MAP
         assert "MONKEYBOT_COMPUTER_TOOLS" not in ENV_SPEC
@@ -202,6 +206,67 @@ class TestDeniedPatternsConfig:
             assert TOOLS_DENIED_PATTERNS_DIFF_KEY in diff.changed_env_keys
             assert ConfigTier.REBUILD in diff.tiers
             assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestFakeProviderEventsConfig:
+    def test_yaml_string_not_copied_to_environ(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.config.snapshot import get_config_store
+
+        monkeypatch.delenv("MONKEYBOT_FAKE_PROVIDER_EVENTS", raising=False)
+        payload = '[[{"kind": "text_delta", "text": "ok"}]]'
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            f"model:\n  provider: fake\nfake_provider:\n  events_json: '{payload}'\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.model.fake_provider_events == payload
+            assert "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in os.environ
+            assert "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in current.env_values
+        finally:
+            reset_runtime_env_state_for_tests()
+
+    def test_reload_tracks_yaml_not_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.core.config.runtime_env import FAKE_PROVIDER_EVENTS_DIFF_KEY
+        from monkeybot.core.config.snapshot import get_config_store
+
+        monkeypatch.setenv("MONKEYBOT_FAKE_PROVIDER_EVENTS", "from-env")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        one = '[[{"kind": "text_delta", "text": "one"}]]'
+        two = '[[{"kind": "text_delta", "text": "two"}]]'
+        yaml_path.write_text(
+            f"model:\n  provider: fake\nfake_provider:\n  events_json: '{one}'\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            assert get_config_store().current().model.fake_provider_events == one
+            assert os.environ.get("MONKEYBOT_FAKE_PROVIDER_EVENTS") == "from-env"
+            assert "MONKEYBOT_FAKE_PROVIDER_EVENTS is ignored" in caplog.text
+            yaml_path.write_text(
+                f"model:\n  provider: fake\nfake_provider:\n  events_json: '{two}'\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.model.fake_provider_events == two
+            assert FAKE_PROVIDER_EVENTS_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.REBUILD in diff.tiers
+            assert "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in diff.changed_env_keys
         finally:
             reset_runtime_env_state_for_tests()
 

@@ -31,6 +31,7 @@ from monkeybot.core.coding.verification_gate import VerificationGate
 from monkeybot.core.config.runtime_env import (
     CODING_DIFF_KEY,
     COMPUTER_ENABLED_DIFF_KEY,
+    FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
@@ -57,6 +58,7 @@ from monkeybot.core.config.snapshot import (
     current_env_or_none,
     env_value,
     get_config_store,
+    resolve_fake_provider_events,
     resolve_todo_list_enabled,
     resolve_tool_denied_patterns,
 )
@@ -218,7 +220,7 @@ _PROVIDER_REBUILD_KEYS = frozenset(
         "VERTEX_AI_LOCATION",
         "ANTHROPIC_VERTEX_PROJECT_ID",
         "ANTHROPIC_VERTEX_REGION",
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
+        FAKE_PROVIDER_EVENTS_DIFF_KEY,
     }
 )
 
@@ -988,12 +990,14 @@ def _default_agent_path(bus: SessionBus) -> Path:
     return Path(env)
 
 
-def _scripted_fake_provider() -> Provider:
+def _scripted_fake_provider(cfg: RuntimeConfig | None = None) -> Provider:
     """Deterministic provider for ``MODEL_PROVIDER=fake`` (tests and local dev)."""
     scripted = scripted_provider_from_env()
     if scripted is not None:
         return scripted
-    raw = current_env("MONKEYBOT_FAKE_PROVIDER_EVENTS", "")
+    raw = resolve_fake_provider_events(
+        cfg if cfg is not None else get_config_store().current_or_none()
+    )
     if not raw:
         return ScriptedFakeProvider(
             [
@@ -1047,7 +1051,7 @@ def _resolve_provider(cfg: RuntimeConfig | None = None) -> Provider:
         env_value(snap, "MODEL_PROVIDER", "google_vertexai") or "google_vertexai"
     )
     if mode == "fake":
-        return _scripted_fake_provider()
+        return _scripted_fake_provider(snap)
     return get_provider_config(provider=mode, config=snap).provider
 
 

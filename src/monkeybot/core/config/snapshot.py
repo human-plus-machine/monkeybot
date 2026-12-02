@@ -40,6 +40,7 @@ from monkeybot.core.config.runtime_env import (
     ENV_FIELD_PATHS,
     ENV_MAP,
     ENV_TIERS,
+    FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
     SCHEDULER_ENABLED_DIFF_KEY,
@@ -59,6 +60,7 @@ from monkeybot.core.config.runtime_env import (
     _scalar_to_env,
     check_yaml_only_model_env,
     warn_ignored_computer_tools_env,
+    warn_ignored_fake_provider_events_env,
     warn_ignored_memory_hook_env,
     warn_ignored_resume_thinking_budget_env,
     warn_ignored_scheduler_enabled_env,
@@ -631,6 +633,7 @@ def build_runtime_config(
     check_yaml_only_model_env(merged)
     warn_ignored_memory_hook_env()
     warn_ignored_tool_denied_patterns_env()
+    warn_ignored_fake_provider_events_env()
     warn_ignored_resume_thinking_budget_env()
     warn_ignored_scheduler_enabled_env()
     warn_ignored_todo_list_env()
@@ -649,7 +652,9 @@ def build_runtime_config(
         digest=digest,
         source_path=source_path,
         loaded_at=time.time(),
-        model=_model_from_env(env_values),
+        model=_model_from_env(
+            env_values, fake_provider_events=_fake_provider_events_from_doc(merged)
+        ),
         paths=_paths_from_env(env_values, content),
         gateway=_gateway_from_env(env_values),
         tools=_tools_from_env(
@@ -739,6 +744,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.denied_patterns != new.tools.denied_patterns:
         changed_content.add("denied_patterns")
         changed_env.add(TOOLS_DENIED_PATTERNS_DIFF_KEY)
+    if old.model.fake_provider_events != new.model.fake_provider_events:
+        changed_content.add("fake_provider_events")
+        changed_env.add(FAKE_PROVIDER_EVENTS_DIFF_KEY)
     if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
         changed_content.add("resume_thinking_budget")
         changed_env.add(RESUME_THINKING_BUDGET_DIFF_KEY)
@@ -770,6 +778,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if MEMORY_ENABLED_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if TOOLS_DENIED_PATTERNS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if FAKE_PROVIDER_EVENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if RESUME_THINKING_BUDGET_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
@@ -980,7 +990,7 @@ def _snapshot_with_env(
         cfg,
         env_values=merged,
         digest=_digest_with_env(base_digest, merged),
-        model=_model_from_env(merged),
+        model=_model_from_env(merged, fake_provider_events=cfg.model.fake_provider_events),
         paths=_paths_from_env(merged, _paths_content(cfg.paths)),
         gateway=_gateway_from_env(merged),
         tools=_tools_from_env(
@@ -1014,7 +1024,9 @@ def _apply_overlays(
     return _snapshot_with_env(cfg, merged, base_digest=base_digest)
 
 
-def _model_from_env(env: Mapping[str, str]) -> ModelConfig:
+def _model_from_env(
+    env: Mapping[str, str], *, fake_provider_events: str | None = None
+) -> ModelConfig:
     return ModelConfig(
         provider=env.get("MODEL_PROVIDER"),
         name=env.get("MODEL_NAME"),
@@ -1031,7 +1043,7 @@ def _model_from_env(env: Mapping[str, str]) -> ModelConfig:
         vertex_location=env.get("VERTEX_AI_LOCATION"),
         anthropic_vertex_project_id=env.get("ANTHROPIC_VERTEX_PROJECT_ID"),
         anthropic_vertex_region=env.get("ANTHROPIC_VERTEX_REGION"),
-        fake_provider_events=env.get("MONKEYBOT_FAKE_PROVIDER_EVENTS"),
+        fake_provider_events=fake_provider_events,
         reasoning_effort=env.get("MODEL_REASONING_EFFORT"),
     )
 
@@ -1074,6 +1086,24 @@ def _gateway_from_env(env: Mapping[str, str]) -> GatewayConfig:
 
 
 _DEFAULT_DENIED_PATTERNS: tuple[str, ...] = ("rm -rf", "/etc/passwd", "DROP TABLE")
+
+
+def resolve_fake_provider_events(cfg: RuntimeConfig | None) -> str:
+    """Scripted-event JSON for the fake provider. Empty when the YAML key is absent."""
+    if cfg is None or not cfg.model.fake_provider_events:
+        return ""
+    return cfg.model.fake_provider_events
+
+
+def _fake_provider_events_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``fake_provider.events_json``. ``None`` means the key was omitted."""
+    section = doc.get("fake_provider")
+    if not isinstance(section, dict) or "events_json" not in section:
+        return None
+    raw = section.get("events_json")
+    if isinstance(raw, str):
+        return raw
+    return None
 
 
 def resolve_tool_denied_patterns(cfg: RuntimeConfig | None) -> list[str]:
