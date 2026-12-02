@@ -35,6 +35,7 @@ from monkeybot.core.config.realtime_config import RealtimeConfig, realtime_confi
 from monkeybot.core.config.runtime_env import (
     _GCP_PROJECT_ENV_KEYS,
     CODING_DIFF_KEY,
+    COMPUTER_ENABLED_DIFF_KEY,
     CONTENT_DIGEST_TIERS,
     ENV_FIELD_PATHS,
     ENV_MAP,
@@ -56,6 +57,7 @@ from monkeybot.core.config.runtime_env import (
     _resolve_config_path,
     _scalar_to_env,
     check_yaml_only_model_env,
+    warn_ignored_computer_tools_env,
     warn_ignored_memory_hook_env,
     warn_ignored_resume_thinking_budget_env,
     warn_ignored_todo_list_env,
@@ -630,6 +632,7 @@ def build_runtime_config(
     warn_ignored_resume_thinking_budget_env()
     warn_ignored_todo_list_env()
     warn_ignored_web_search_env()
+    warn_ignored_computer_tools_env()
     anchor = agent_root or resolve_agent_root(config_path=source_path)
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
     content = _content_digests(env_values, anchor)
@@ -654,6 +657,7 @@ def build_runtime_config(
             todo_list_mirror_to_disk=_todo_list_scalar(merged, "mirror_to_disk"),
             web_search_backend=_web_search_scalar(merged, "backend"),
             web_search_max_results=_web_search_scalar(merged, "max_results"),
+            computer_enabled=_computer_enabled_from_doc(merged),
         ),
         memory=_memory_from_env(
             env_values,
@@ -746,6 +750,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.web_search_max_results != new.tools.web_search_max_results:
         changed_content.add("web_search_max_results")
         changed_env.add(WEB_SEARCH_MAX_RESULTS_DIFF_KEY)
+    if old.tools.computer_enabled != new.tools.computer_enabled:
+        changed_content.add("computer_enabled")
+        changed_env.add(COMPUTER_ENABLED_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -766,6 +773,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if WEB_SEARCH_BACKEND_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if WEB_SEARCH_MAX_RESULTS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if COMPUTER_ENABLED_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     return ConfigDiff(
         noop=False,
@@ -973,6 +982,7 @@ def _snapshot_with_env(
             todo_list_mirror_to_disk=cfg.tools.todo_list_mirror_to_disk,
             web_search_backend=cfg.tools.web_search_backend,
             web_search_max_results=cfg.tools.web_search_max_results,
+            computer_enabled=cfg.tools.computer_enabled,
         ),
         memory=_memory_from_env(merged, enabled=cfg.memory.enabled),
     )
@@ -1157,6 +1167,14 @@ def resolve_web_search_max_results(cfg: RuntimeConfig | None) -> int:
     return int(raw)
 
 
+def _computer_enabled_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``computer.enabled``. ``None`` means omitted or not a scalar."""
+    computer = doc.get("computer")
+    if not isinstance(computer, dict) or "enabled" not in computer:
+        return None
+    return _scalar_to_env(computer.get("enabled"))
+
+
 def _tools_from_env(
     env: Mapping[str, str],
     *,
@@ -1166,6 +1184,7 @@ def _tools_from_env(
     todo_list_mirror_to_disk: str | None = None,
     web_search_backend: str | None = None,
     web_search_max_results: str | None = None,
+    computer_enabled: str | None = None,
 ) -> ToolsConfig:
     return ToolsConfig(
         denied_patterns=denied_patterns,
@@ -1174,7 +1193,7 @@ def _tools_from_env(
         web_search_max_results=web_search_max_results,
         todo_list_enabled=todo_list_enabled,
         todo_list_mirror_to_disk=todo_list_mirror_to_disk,
-        computer_enabled=env.get("MONKEYBOT_COMPUTER_TOOLS"),
+        computer_enabled=computer_enabled,
         sandbox_enabled=env.get("SANDBOX_ENABLED"),
         sandbox_server_url=env.get("SANDBOX_SERVER_URL"),
         sandbox_image=env.get("SANDBOX_IMAGE"),

@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import sys
+from types import SimpleNamespace
 
 import pytest
 
 from monkeybot import computer
+
+
+def _cfg(flag: str | None) -> SimpleNamespace:
+    return SimpleNamespace(tools=SimpleNamespace(computer_enabled=flag))
 
 
 @pytest.fixture(autouse=True)
@@ -17,30 +22,33 @@ def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
 class TestComputerToolsEnabledFromEnv:
     def test_default_off(self) -> None:
         assert computer.computer_tools_enabled_from_env() is False
+        assert computer.computer_tools_enabled_from_env(_cfg(None)) is False
 
     @pytest.mark.parametrize("value", ["1", "true", "True", "yes", "on"])
-    def test_on_values(self, value: str, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", value)
-        assert computer.computer_tools_enabled_from_env() is True
+    def test_on_values(self, value: str) -> None:
+        assert computer.computer_tools_enabled_from_env(_cfg(value)) is True
 
     @pytest.mark.parametrize("value", ["0", "false", "no", "off", "", "garbage"])
-    def test_off_values(self, value: str, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", value)
+    def test_off_values(self, value: str) -> None:
+        assert computer.computer_tools_enabled_from_env(_cfg(value)) is False
+
+    def test_env_does_not_enable(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "1")
         assert computer.computer_tools_enabled_from_env() is False
+        assert computer.computer_tools_enabled_from_env(_cfg("false")) is False
 
 
 class TestShouldEnableComputerTools:
-    def test_requires_both_env_and_macos(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "1")
+    def test_requires_both_yaml_and_macos(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(sys, "platform", "linux")
-        assert computer.should_enable_computer_tools() is False
+        assert computer.should_enable_computer_tools(_cfg("1")) is False
 
     def test_true_on_darwin_when_enabled(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "1")
         monkeypatch.setattr(sys, "platform", "darwin")
-        assert computer.should_enable_computer_tools() is True
+        assert computer.should_enable_computer_tools(_cfg("1")) is True
 
     def test_false_when_disabled_even_on_darwin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "1")
         monkeypatch.setattr(sys, "platform", "darwin")
         assert computer.should_enable_computer_tools() is False
 

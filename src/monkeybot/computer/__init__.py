@@ -4,8 +4,8 @@ Lets the agent open files/folders/apps/URLs, read and write the clipboard, and
 browse/move/trash files anywhere under the user's home directory — the actions
 needed for requests like "open my Downloads folder" or "what's on my clipboard".
 
-Off by default and gated behind ``MONKEYBOT_COMPUTER_TOOLS`` (mapped from
-``computer.enabled`` in ``monkeybot.yaml``) so server/Cloud Run deployments never
+Off by default. ``computer.enabled`` in ``monkeybot.yaml`` is the only switch
+(``MONKEYBOT_COMPUTER_TOOLS`` is ignored) so server/Cloud Run deployments never
 advertise these tools; the desktop app (monkeyapp) is the only intended caller,
 and only ever for a locally spawned gateway process. See ``safety.py`` for why
 the hard security boundary lives in the tool bodies rather than in the (soft,
@@ -30,7 +30,7 @@ from monkeybot.computer.tools import (
     ComputerOpenURLTool,
     ComputerTrashTool,
 )
-from monkeybot.core.config.snapshot import RuntimeConfig, current_env_flag, env_flag
+from monkeybot.core.config.snapshot import RuntimeConfig, get_config_store
 from monkeybot.core.context import CustomTool
 
 __all__ = [
@@ -82,19 +82,24 @@ def is_computer_tool_name(name: str) -> bool:
 
 
 def computer_tools_enabled_from_env(cfg: RuntimeConfig | None = None) -> bool:
-    """True only when explicitly opted in (default OFF — unlike ``todo_list``).
+    """True only when ``computer.enabled`` is explicitly on (default off).
 
-    Reads ``MONKEYBOT_COMPUTER_TOOLS`` (mapped from ``computer.enabled`` in
-    monkeybot.yaml). Recognized on values: ``1``, ``true``, ``yes``, ``on``.
-    When ``cfg`` is given, the pinned snapshot is used instead of process env.
+    Recognized on values: ``1``, ``true``, ``yes``, ``on``.
+    ``MONKEYBOT_COMPUTER_TOOLS`` is not read. ``cfg is None`` uses the process
+    snapshot; an empty store stays off.
     """
-    if cfg is not None:
-        return env_flag(cfg, "MONKEYBOT_COMPUTER_TOOLS", default=False)
-    return current_env_flag("MONKEYBOT_COMPUTER_TOOLS", default=False)
+    if cfg is None:
+        cfg = get_config_store().current_or_none()
+    if cfg is None:
+        return False
+    raw = cfg.tools.computer_enabled
+    if not isinstance(raw, str):
+        return False
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def should_enable_computer_tools(cfg: RuntimeConfig | None = None) -> bool:
-    """Combines the env opt-in with the hard macOS-only platform gate."""
+    """Combines the YAML opt-in with the hard macOS-only platform gate."""
     return computer_tools_enabled_from_env(cfg) and sys.platform == "darwin"
 
 

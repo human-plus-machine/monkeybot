@@ -30,6 +30,7 @@ from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.coding.verification_gate import VerificationGate
 from monkeybot.core.config.runtime_env import (
     CODING_DIFF_KEY,
+    COMPUTER_ENABLED_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
@@ -564,7 +565,7 @@ class GatewayRuntime:
             "COMMAND_ALLOWLIST_CONFIG",
             "PERMISSION_CONFIG",
             TOOLS_DENIED_PATTERNS_DIFF_KEY,
-            "MONKEYBOT_COMPUTER_TOOLS",
+            COMPUTER_ENABLED_DIFF_KEY,
             "MONKEYBOT_APPROVALS_CONFIG",
         }
         web_search_keys = {WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY}
