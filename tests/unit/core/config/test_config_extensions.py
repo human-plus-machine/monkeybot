@@ -66,6 +66,10 @@ class TestEnvMap:
         assert "MONKEYBOT_MEMORY_HOOK_ENABLED" not in ENV_SPEC
         assert ("memory", "engine") not in ENV_MAP
 
+    def test_denied_patterns_is_yaml_only(self) -> None:
+        assert ("tools", "denied_patterns") not in ENV_MAP
+        assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in ENV_SPEC
+
 
 class TestMemoryEnabledConfig:
     def test_yaml_string_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,6 +117,70 @@ class TestMemoryEnabledConfig:
             assert MEMORY_ENABLED_DIFF_KEY in diff.changed_env_keys
             assert ConfigTier.REBUILD in diff.tiers
             assert "MONKEYBOT_MEMORY_HOOK_ENABLED" not in diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestDeniedPatternsConfig:
+    def test_parses_list_string_and_empty(self, tmp_path: Path) -> None:
+        from monkeybot.core.config.snapshot import get_config_store
+
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            'model:\n  provider: fake\ntools:\n  denied_patterns: "one, two"\n',
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            assert get_config_store().current().tools.denied_patterns == ("one", "two")
+            yaml_path.write_text(
+                "model:\n  provider: fake\ntools:\n  denied_patterns:\n    - 'a, b'\n    - c\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.denied_patterns == ("a, b", "c")
+            yaml_path.write_text(
+                "model:\n  provider: fake\ntools:\n  denied_patterns: []\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.denied_patterns == ()
+            assert diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+    def test_reload_tracks_yaml_not_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.core.config.runtime_env import TOOLS_DENIED_PATTERNS_DIFF_KEY
+        from monkeybot.core.config.snapshot import get_config_store
+
+        monkeypatch.setenv("MONKEYBOT_TOOL_DENIED_PATTERNS", "from-env")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\ntools:\n  denied_patterns:\n    - one\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            assert get_config_store().current().tools.denied_patterns == ("one",)
+            assert "MONKEYBOT_TOOL_DENIED_PATTERNS is ignored" in caplog.text
+            yaml_path.write_text(
+                "model:\n  provider: fake\ntools:\n  denied_patterns:\n    - two\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.denied_patterns == ("two",)
+            assert TOOLS_DENIED_PATTERNS_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.REBUILD in diff.tiers
+            assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in diff.changed_env_keys
         finally:
             reset_runtime_env_state_for_tests()
 

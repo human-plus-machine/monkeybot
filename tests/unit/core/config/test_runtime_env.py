@@ -458,7 +458,11 @@ def test_compression_ratios_not_mapped_from_yaml(
     assert os.environ.get("MONKEYBOT_PRESSURE_AGGRESSIVE_RATIO") is None
 
 
-def test_denied_patterns_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_denied_patterns_list_stays_in_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
     monkeypatch.chdir(tmp_path)
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
@@ -466,9 +470,10 @@ def test_denied_patterns_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         "tools:\n  denied_patterns:\n    - one\n    - two\n",
         encoding="utf-8",
     )
-    monkeypatch.delenv("MONKEYBOT_TOOL_DENIED_PATTERNS", raising=False)
+    monkeypatch.setenv("MONKEYBOT_TOOL_DENIED_PATTERNS", "from-env")
     runtime_env.apply_monkeybot_runtime_env()
-    assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") == "one,two"
+    assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") == "from-env"
+    assert get_config_store().current().tools.denied_patterns == ("one", "two")
 
 
 def test_apply_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

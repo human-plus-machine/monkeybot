@@ -223,7 +223,7 @@ def test_apply_sets_same_env_keys_as_today(tmp_path: Path, monkeypatch: pytest.M
     assert os.environ.get("PORT") == "2222"
     assert os.environ.get("MODEL_NAME") is None
     assert os.environ.get("MODEL_PROVIDER") is None
-    assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") == "one,two"
+    assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") is None
     assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") == "true"
     assert os.environ.get("MONKEYBOT_WORKSPACE_ROOT") == str((tmp_path / "agent-ws").resolve())
     assert os.environ.get("MONKEYBOT_AGENT_ID") == "my-stable-agent"
@@ -238,6 +238,8 @@ def test_apply_sets_same_env_keys_as_today(tmp_path: Path, monkeypatch: pytest.M
     cfg = get_config_store().current()
     assert cfg.gateway.port == "2222"
     assert cfg.model.name == "test-model-x"
+    assert cfg.tools.denied_patterns == ("one", "two")
+    assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in cfg.env_values
     assert cfg.env_values.get("PORT") == "2222"
     assert cfg.env_values.get("MODEL_NAME") == "test-model-x"
     assert cfg.realtime.websocket.port == 9090

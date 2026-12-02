@@ -43,15 +43,33 @@ def _build(
     command_allowlist: Path,
     denied: str | None = None,
 ) -> GatewayRuntime:
+    from monkeybot.core.config import (
+        apply_monkeybot_runtime_env,
+        reset_runtime_env_state_for_tests,
+    )
+    from monkeybot.core.config.snapshot import RuntimeConfig, get_config_store
+
+    reset_runtime_env_state_for_tests()
     monkeypatch.setattr(
         "monkeybot.gateway.sse.app.should_enable_computer_tools", lambda _cfg=None: False
     )
-    if denied is None:
-        monkeypatch.delenv("MONKEYBOT_TOOL_DENIED_PATTERNS", raising=False)
-    else:
-        monkeypatch.setenv("MONKEYBOT_TOOL_DENIED_PATTERNS", denied)
+    monkeypatch.delenv("MONKEYBOT_TOOL_DENIED_PATTERNS", raising=False)
+    cfg: RuntimeConfig | None = None
+    if denied is not None:
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir(exist_ok=True)
+        patterns = [part.strip() for part in denied.split(",") if part.strip()]
+        if patterns:
+            lines = "\n".join(f"    - {part!r}" for part in patterns)
+            body = f"model:\n  provider: fake\ntools:\n  denied_patterns:\n{lines}\n"
+        else:
+            body = "model:\n  provider: fake\ntools:\n  denied_patterns: []\n"
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(body, encoding="utf-8")
+        apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+        cfg = get_config_store().current()
     runtime = GatewayRuntime()
-    runtime.build_inspectors(_layout(tmp_path, command_allowlist=command_allowlist))
+    runtime.build_inspectors(_layout(tmp_path, command_allowlist=command_allowlist), cfg)
     return runtime
 
 

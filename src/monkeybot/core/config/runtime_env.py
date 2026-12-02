@@ -65,9 +65,9 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("gateway", "graceful_shutdown_timeout_sec"): "GRACEFUL_SHUTDOWN_TIMEOUT_SEC",
     ("gateway", "cors_allow_origins"): "MONKEYBOT_CORS_ALLOW_ORIGINS",
     # memory.enabled is YAML-only (see MEMORY_ENABLED_DIFF_KEY). No env override.
+    # tools.denied_patterns is YAML-only (see TOOLS_DENIED_PATTERNS_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
-    ("tools", "denied_patterns"): "MONKEYBOT_TOOL_DENIED_PATTERNS",
     ("compression", "resume_thinking_budget"): "MONKEYBOT_RESUME_THINKING_BUDGET",
     ("web_search", "backend"): "WEB_SEARCH_BACKEND",
     ("web_search", "max_results"): "WEB_SEARCH_MAX_RESULTS",
@@ -120,6 +120,7 @@ YAML_ONLY_ENV_KEYS: frozenset[str] = frozenset(
 )
 _yaml_only_model_env_warned = False
 _memory_hook_env_warned = False
+_tool_denied_patterns_env_warned = False
 _retired_sections_warned: set[str] = set()
 
 # Backward-compatible alias for internal/tests.
@@ -168,7 +169,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "ANTHROPIC_VERTEX_PROJECT_ID": (ConfigTier.REBUILD, "model.anthropic_vertex_project_id"),
     "ANTHROPIC_VERTEX_REGION": (ConfigTier.REBUILD, "model.anthropic_vertex_region"),
     "PENDING_RESPONSE_TIMEOUT_SEC": (ConfigTier.REBUILD, "gateway.pending_response_timeout_sec"),
-    "MONKEYBOT_TOOL_DENIED_PATTERNS": (ConfigTier.REBUILD, "tools.denied_patterns"),
     "MONKEYBOT_COMPUTER_TOOLS": (ConfigTier.REBUILD, "tools.computer_enabled"),
     "MONKEYBOT_APPROVALS_CONFIG": (ConfigTier.REBUILD, "paths.approvals_config"),
     "MONKEYBOT_GRANTS_CONFIG": (ConfigTier.REBUILD, "paths.grants_config"),
@@ -256,6 +256,8 @@ VERIFIER_DIFF_KEY = "verifier.*"
 CODING_DIFF_KEY = "coding.*"
 # Synthetic diff key for YAML ``memory.enabled`` (not in ENV_MAP). Always REBUILD.
 MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
+# Synthetic diff key for YAML ``tools.denied_patterns`` (not in ENV_MAP). Always REBUILD.
+TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.
@@ -382,14 +384,30 @@ def warn_ignored_memory_hook_env() -> None:
     )
 
 
+def warn_ignored_tool_denied_patterns_env() -> None:
+    """Warn once when a leftover tool-deny env var is set.
+
+    ``tools.denied_patterns`` is YAML-only. ``MONKEYBOT_TOOL_DENIED_PATTERNS``
+    is not read.
+    """
+    global _tool_denied_patterns_env_warned
+    if _tool_denied_patterns_env_warned or "MONKEYBOT_TOOL_DENIED_PATTERNS" not in os.environ:
+        return
+    _tool_denied_patterns_env_warned = True
+    logger.warning(
+        "MONKEYBOT_TOOL_DENIED_PATTERNS is ignored — set tools.denied_patterns in monkeybot.yaml"
+    )
+
+
 def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
-    global _yaml_only_model_env_warned, _memory_hook_env_warned
+    global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
     from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
     _yaml_only_model_env_warned = False
     _memory_hook_env_warned = False
+    _tool_denied_patterns_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
     reset_transcript_enabled_cache_for_tests()
@@ -417,17 +435,6 @@ def _scalar_to_env(value: Any) -> str | None:
     return None
 
 
-def _denied_patterns_to_env(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        parts = [str(x).strip() for x in value if str(x).strip()]
-        return ",".join(parts)
-    return None
-
-
 def _get_nested(mapping: Mapping[str, Any], dotted_key: str) -> Any:
     current: Any = mapping
     for part in dotted_key.split("."):
@@ -448,10 +455,7 @@ def _flatten_config(data: Mapping[str, Any]) -> dict[str, str]:
         raw = _get_nested(sec, key)
         if raw is None:
             continue
-        if env_name == "MONKEYBOT_TOOL_DENIED_PATTERNS":
-            s = _denied_patterns_to_env(raw)
-        else:
-            s = _scalar_to_env(raw)
+        s = _scalar_to_env(raw)
         if s is not None:
             out[env_name] = s
     return out

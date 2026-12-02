@@ -17,7 +17,7 @@
 #   NVIDIA_API_KEY (free key from https://build.nvidia.com),
 #   FIREWORKS_API_KEY (https://fireworks.ai/account/api-keys),
 #   TAVILY_API_KEY, FIRECRAWL_API_KEY, SANDBOX_API_KEY,
-#   MONKEYBOT_TOOL_DENIED_PATTERNS, MONKEYBOT_CORS_ALLOW_ORIGINS, MONKEYBOT_CONFIG, …
+#   MONKEYBOT_CORS_ALLOW_ORIGINS, MONKEYBOT_CONFIG, …
 #
 # Optional fragments: add top-level ``includes: [includes/extra.yaml]`` (paths relative
 # to this file’s directory); later files deep-merge over earlier ones.
@@ -167,7 +167,8 @@ subagents:
   #     agent_md: ./monkeybot_config/agents/researcher.md
 
 tools:
-  # List of substrings blocked in tool args (also env MONKEYBOT_TOOL_DENIED_PATTERNS as comma-separated)
+  # Substrings blocked in tool arguments. YAML only (MONKEYBOT_TOOL_DENIED_PATTERNS is ignored).
+  # Omitted applies rm -rf, /etc/passwd, and DROP TABLE. An empty list disables the check.
   # denied_patterns:
   #   - "rm -rf"
   #
