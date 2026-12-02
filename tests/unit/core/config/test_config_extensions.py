@@ -70,6 +70,10 @@ class TestEnvMap:
         assert ("tools", "denied_patterns") not in ENV_MAP
         assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in ENV_SPEC
 
+    def test_resume_thinking_budget_is_yaml_only(self) -> None:
+        assert ("compression", "resume_thinking_budget") not in ENV_MAP
+        assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in ENV_SPEC
+
 
 class TestMemoryEnabledConfig:
     def test_yaml_string_false(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -181,6 +185,83 @@ class TestDeniedPatternsConfig:
             assert TOOLS_DENIED_PATTERNS_DIFF_KEY in diff.changed_env_keys
             assert ConfigTier.REBUILD in diff.tiers
             assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestResumeThinkingBudgetConfig:
+    def test_parses_int_string_and_ignores_non_integer(self, tmp_path: Path) -> None:
+        from monkeybot.core.config.snapshot import get_config_store
+
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\ncompression:\n  resume_thinking_budget: 64\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            assert get_config_store().current().tools.resume_thinking_budget == "64"
+            assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in os.environ
+            yaml_path.write_text(
+                'model:\n  provider: fake\ncompression:\n  resume_thinking_budget: "128"\n',
+                encoding="utf-8",
+            )
+            prepared, _diff = get_config_store().prepare_reload()
+            assert prepared.tools.resume_thinking_budget == "128"
+            yaml_path.write_text(
+                "model:\n  provider: fake\ncompression:\n  resume_thinking_budget: nope\n",
+                encoding="utf-8",
+            )
+            prepared, _diff = get_config_store().prepare_reload()
+            assert prepared.tools.resume_thinking_budget is None
+            yaml_path.write_text(
+                "model:\n  provider: fake\ncompression:\n  resume_thinking_budget: true\n",
+                encoding="utf-8",
+            )
+            prepared, _diff = get_config_store().prepare_reload()
+            assert prepared.tools.resume_thinking_budget is None
+        finally:
+            reset_runtime_env_state_for_tests()
+
+    def test_reload_tracks_yaml_not_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.core.config.runtime_env import RESUME_THINKING_BUDGET_DIFF_KEY
+        from monkeybot.core.config.snapshot import get_config_store, overlay_env_values
+
+        monkeypatch.setenv("MONKEYBOT_RESUME_THINKING_BUDGET", "9")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\ncompression:\n  resume_thinking_budget: 64\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.tools.resume_thinking_budget == "64"
+            assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in current.env_values
+            assert os.environ.get("MONKEYBOT_RESUME_THINKING_BUDGET") == "9"
+            assert "MONKEYBOT_RESUME_THINKING_BUDGET is ignored" in caplog.text
+            overlay_env_values({"PORT": "9"})
+            assert get_config_store().current().tools.resume_thinking_budget == "64"
+            yaml_path.write_text(
+                "model:\n  provider: fake\ncompression:\n  resume_thinking_budget: 32\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.resume_thinking_budget == "32"
+            assert RESUME_THINKING_BUDGET_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.HOT in diff.tiers
+            assert ConfigTier.REBUILD not in diff.tiers
+            assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in diff.changed_env_keys
+            assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in prepared.env_values
         finally:
             reset_runtime_env_state_for_tests()
 

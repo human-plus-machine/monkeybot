@@ -189,6 +189,7 @@ def test_apply_sets_same_env_keys_as_today(tmp_path: Path, monkeypatch: pytest.M
         "runtime:\n  port: 9191\n"
         "model:\n  name: test-model-x\n  provider: fake\n"
         "tools:\n  denied_patterns:\n    - one\n    - two\n"
+        "compression:\n  resume_thinking_budget: 32\n"
         "computer:\n  enabled: true\n"
         "paths:\n  workspace_root: ./agent-ws\n  agent_id: my-stable-agent\n"
         "gcp:\n  project_id: yaml-placeholder\n"
@@ -205,6 +206,7 @@ def test_apply_sets_same_env_keys_as_today(tmp_path: Path, monkeypatch: pytest.M
         "MODEL_NAME",
         "MODEL_PROVIDER",
         "MONKEYBOT_TOOL_DENIED_PATTERNS",
+        "MONKEYBOT_RESUME_THINKING_BUDGET",
         "MONKEYBOT_COMPUTER_TOOLS",
         "MONKEYBOT_WORKSPACE_ROOT",
         "MONKEYBOT_AGENT_ID",
@@ -224,6 +226,7 @@ def test_apply_sets_same_env_keys_as_today(tmp_path: Path, monkeypatch: pytest.M
     assert os.environ.get("MODEL_NAME") is None
     assert os.environ.get("MODEL_PROVIDER") is None
     assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") is None
+    assert os.environ.get("MONKEYBOT_RESUME_THINKING_BUDGET") is None
     assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") == "true"
     assert os.environ.get("MONKEYBOT_WORKSPACE_ROOT") == str((tmp_path / "agent-ws").resolve())
     assert os.environ.get("MONKEYBOT_AGENT_ID") == "my-stable-agent"
@@ -239,7 +242,9 @@ def test_apply_sets_same_env_keys_as_today(tmp_path: Path, monkeypatch: pytest.M
     assert cfg.gateway.port == "2222"
     assert cfg.model.name == "test-model-x"
     assert cfg.tools.denied_patterns == ("one", "two")
+    assert cfg.tools.resume_thinking_budget == "32"
     assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in cfg.env_values
+    assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in cfg.env_values
     assert cfg.env_values.get("PORT") == "2222"
     assert cfg.env_values.get("MODEL_NAME") == "test-model-x"
     assert cfg.realtime.websocket.port == 9090

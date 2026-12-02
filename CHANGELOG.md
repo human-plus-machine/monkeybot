@@ -9,6 +9,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - `tools.denied_patterns` is read only from `monkeybot.yaml`. `MONKEYBOT_TOOL_DENIED_PATTERNS` is ignored.
+- `compression.resume_thinking_budget` is read only from `monkeybot.yaml`. `MONKEYBOT_RESUME_THINKING_BUDGET` is ignored.
 
 ## [cli v0.13.3] - 2026-11-19
 
