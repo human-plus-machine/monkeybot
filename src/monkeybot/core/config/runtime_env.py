@@ -71,7 +71,7 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
     # todo_list.enabled / mirror_to_disk are YAML-only (see TODO_LIST_*_DIFF_KEY).
-    ("computer", "enabled"): "MONKEYBOT_COMPUTER_TOOLS",
+    # computer.enabled is YAML-only (see COMPUTER_ENABLED_DIFF_KEY).
     ("paths", "approvals_config"): "MONKEYBOT_APPROVALS_CONFIG",
     ("sandbox", "enabled"): "SANDBOX_ENABLED",
     ("sandbox", "server_url"): "SANDBOX_SERVER_URL",
@@ -124,6 +124,7 @@ _web_search_backend_env_warned = False
 _web_search_max_results_env_warned = False
 _todo_list_enabled_env_warned = False
 _todo_list_mirror_env_warned = False
+_computer_tools_env_warned = False
 _retired_sections_warned: set[str] = set()
 
 # Backward-compatible alias for internal/tests.
@@ -167,7 +168,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "ANTHROPIC_VERTEX_PROJECT_ID": (ConfigTier.REBUILD, "model.anthropic_vertex_project_id"),
     "ANTHROPIC_VERTEX_REGION": (ConfigTier.REBUILD, "model.anthropic_vertex_region"),
     "PENDING_RESPONSE_TIMEOUT_SEC": (ConfigTier.REBUILD, "gateway.pending_response_timeout_sec"),
-    "MONKEYBOT_COMPUTER_TOOLS": (ConfigTier.REBUILD, "tools.computer_enabled"),
     "MONKEYBOT_APPROVALS_CONFIG": (ConfigTier.REBUILD, "paths.approvals_config"),
     "MONKEYBOT_GRANTS_CONFIG": (ConfigTier.REBUILD, "paths.grants_config"),
     "SANDBOX_ENABLED": (ConfigTier.REBUILD, "tools.sandbox_enabled"),
@@ -265,6 +265,8 @@ WEB_SEARCH_MAX_RESULTS_DIFF_KEY = "web_search.max_results"
 TODO_LIST_ENABLED_DIFF_KEY = "todo_list.enabled"
 # Synthetic diff key for YAML ``todo_list.mirror_to_disk`` (not in ENV_MAP). Always HOT.
 TODO_LIST_MIRROR_DIFF_KEY = "todo_list.mirror_to_disk"
+# Synthetic diff key for YAML ``computer.enabled`` (not in ENV_MAP). Always REBUILD.
+COMPUTER_ENABLED_DIFF_KEY = "computer.enabled"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.
@@ -422,6 +424,18 @@ def warn_ignored_resume_thinking_budget_env() -> None:
     )
 
 
+def warn_ignored_computer_tools_env() -> None:
+    """Warn once when a leftover computer-tools env var is set.
+
+    ``computer.enabled`` is YAML-only. ``MONKEYBOT_COMPUTER_TOOLS`` is not read.
+    """
+    global _computer_tools_env_warned
+    if _computer_tools_env_warned or "MONKEYBOT_COMPUTER_TOOLS" not in os.environ:
+        return
+    _computer_tools_env_warned = True
+    logger.warning("MONKEYBOT_COMPUTER_TOOLS is ignored — set computer.enabled in monkeybot.yaml")
+
+
 def warn_ignored_web_search_env() -> None:
     """Warn once per leftover web-search env var.
 
@@ -466,6 +480,7 @@ def reset_runtime_env_state_for_tests() -> None:
     global _resume_thinking_budget_env_warned
     global _web_search_backend_env_warned, _web_search_max_results_env_warned
     global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
+    global _computer_tools_env_warned
     from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
@@ -477,6 +492,7 @@ def reset_runtime_env_state_for_tests() -> None:
     _web_search_max_results_env_warned = False
     _todo_list_enabled_env_warned = False
     _todo_list_mirror_env_warned = False
+    _computer_tools_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
     reset_transcript_enabled_cache_for_tests()

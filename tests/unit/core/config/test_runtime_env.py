@@ -295,13 +295,18 @@ def test_paths_workspace_root_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_computer_enabled_yaml_applies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
     monkeypatch.chdir(tmp_path)
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
     (cfg_dir / "monkeybot.yaml").write_text("computer:\n  enabled: true\n", encoding="utf-8")
     monkeypatch.delenv("MONKEYBOT_COMPUTER_TOOLS", raising=False)
     runtime_env.apply_monkeybot_runtime_env()
-    assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") == "true"
+    cfg = get_config_store().current()
+    assert cfg.tools.computer_enabled == "true"
+    assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") is None
+    assert "MONKEYBOT_COMPUTER_TOOLS" not in cfg.env_values
 
 
 def test_paths_approvals_config_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

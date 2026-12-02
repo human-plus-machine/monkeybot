@@ -80,6 +80,10 @@ class TestEnvMap:
         assert "MONKEYBOT_TODO_LIST_ENABLED" not in ENV_SPEC
         assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in ENV_SPEC
 
+    def test_computer_enabled_is_yaml_only(self) -> None:
+        assert ("computer", "enabled") not in ENV_MAP
+        assert "MONKEYBOT_COMPUTER_TOOLS" not in ENV_SPEC
+
     def test_web_search_backend_and_max_results_are_yaml_only(self) -> None:
         assert ("web_search", "backend") not in ENV_MAP
         assert ("web_search", "max_results") not in ENV_MAP
@@ -197,6 +201,67 @@ class TestDeniedPatternsConfig:
             assert TOOLS_DENIED_PATTERNS_DIFF_KEY in diff.changed_env_keys
             assert ConfigTier.REBUILD in diff.tiers
             assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestComputerEnabledConfig:
+    def test_yaml_lands_on_snapshot_not_environ(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.config.snapshot import get_config_store
+
+        monkeypatch.delenv("MONKEYBOT_COMPUTER_TOOLS", raising=False)
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\ncomputer:\n  enabled: true\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            cfg = get_config_store().current()
+            assert cfg.tools.computer_enabled == "true"
+            assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") is None
+            assert "MONKEYBOT_COMPUTER_TOOLS" not in cfg.env_values
+        finally:
+            reset_runtime_env_state_for_tests()
+
+    def test_reload_tracks_yaml_not_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.computer import computer_tools_enabled_from_env
+        from monkeybot.core.config.runtime_env import COMPUTER_ENABLED_DIFF_KEY
+        from monkeybot.core.config.snapshot import get_config_store
+
+        monkeypatch.setenv("MONKEYBOT_COMPUTER_TOOLS", "false")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\ncomputer:\n  enabled: true\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.tools.computer_enabled == "true"
+            assert computer_tools_enabled_from_env(current) is True
+            assert "MONKEYBOT_COMPUTER_TOOLS is ignored" in caplog.text
+            yaml_path.write_text(
+                "model:\n  provider: fake\ncomputer:\n  enabled: false\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.computer_enabled == "false"
+            assert computer_tools_enabled_from_env(prepared) is False
+            assert COMPUTER_ENABLED_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.REBUILD in diff.tiers
+            assert "MONKEYBOT_COMPUTER_TOOLS" not in diff.changed_env_keys
         finally:
             reset_runtime_env_state_for_tests()
 

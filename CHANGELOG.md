@@ -11,6 +11,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - `tools.denied_patterns` is read only from `monkeybot.yaml`. `MONKEYBOT_TOOL_DENIED_PATTERNS` is ignored.
 - `compression.resume_thinking_budget` is read only from `monkeybot.yaml`. `MONKEYBOT_RESUME_THINKING_BUDGET` is ignored.
 - `todo_list.enabled` and `todo_list.mirror_to_disk` are read only from `monkeybot.yaml`. `MONKEYBOT_TODO_LIST_ENABLED` and `MONKEYBOT_TODO_LIST_MIRROR_TO_DISK` are ignored.
+- `computer.enabled` is read only from `monkeybot.yaml`. `MONKEYBOT_COMPUTER_TOOLS` is ignored.
 - `web_search.backend` and `web_search.max_results` are read only from `monkeybot.yaml`. `WEB_SEARCH_BACKEND` and `WEB_SEARCH_MAX_RESULTS` are ignored.
 
 ## [cli v0.13.3] - 2026-11-19

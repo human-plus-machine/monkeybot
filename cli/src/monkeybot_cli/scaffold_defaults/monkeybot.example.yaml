@@ -205,8 +205,8 @@ todo_list:
 # Desktop-only, macOS-only local computer control (open/reveal files & folders,
 # launch apps, read/write the clipboard, browse/move/trash files) via
 # computer_* tools. Off by default — server/Cloud Run deployments should never
-# set this. The Monkeybot desktop app sets MONKEYBOT_COMPUTER_TOOLS when it
-# spawns a gateway with this feature turned on in its settings; every computer_*
+# set this. `computer.enabled` is YAML-only; MONKEYBOT_COMPUTER_TOOLS is ignored.
+# Turn it on here for a local macOS gateway; every computer_*
 # call still asks for approval by default (a built-in permissions.yaml baseline,
 # not configurable here) and "Always allow" is scoped to the exact action, not
 # the whole tool. See monkeybot_config/permissions.yaml and
