@@ -1,15 +1,16 @@
 id: regression/t2/loop/scenarios/loop/resume_thinking_budget_routine
 case: T2-LOOP-40
 description: >
-  A routine resume on a gemini-named provider sets MONKEYBOT_RESUME_THINKING_BUDGET.
+  A routine resume on a gemini-named provider uses compression.resume_thinking_budget.
   The first call is the user message, so its budget stays unset.
 mode: scripted
 driver: loop
 config:
   scripted_provider: gemini
+  compression:
+    resume_thinking_budget: 64
   env:
     MONKEYBOT_RUN_KIND: routine
-    MONKEYBOT_RESUME_THINKING_BUDGET: "64"
 messages:
 - resume after a tool
 script:

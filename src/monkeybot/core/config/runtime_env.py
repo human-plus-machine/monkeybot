@@ -66,9 +66,9 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("gateway", "cors_allow_origins"): "MONKEYBOT_CORS_ALLOW_ORIGINS",
     # memory.enabled is YAML-only (see MEMORY_ENABLED_DIFF_KEY). No env override.
     # tools.denied_patterns is YAML-only (see TOOLS_DENIED_PATTERNS_DIFF_KEY).
+    # compression.resume_thinking_budget is YAML-only (see RESUME_THINKING_BUDGET_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
-    ("compression", "resume_thinking_budget"): "MONKEYBOT_RESUME_THINKING_BUDGET",
     ("web_search", "backend"): "WEB_SEARCH_BACKEND",
     ("web_search", "max_results"): "WEB_SEARCH_MAX_RESULTS",
     ("todo_list", "enabled"): "MONKEYBOT_TODO_LIST_ENABLED",
@@ -121,6 +121,7 @@ YAML_ONLY_ENV_KEYS: frozenset[str] = frozenset(
 _yaml_only_model_env_warned = False
 _memory_hook_env_warned = False
 _tool_denied_patterns_env_warned = False
+_resume_thinking_budget_env_warned = False
 _retired_sections_warned: set[str] = set()
 
 # Backward-compatible alias for internal/tests.
@@ -153,7 +154,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "LOG_LEVEL": (ConfigTier.HOT, "gateway.log_level"),
     "AGENT_MD": (ConfigTier.HOT, "paths.agent_md"),
     "SKILLS_PATH": (ConfigTier.HOT, "paths.skills_path"),
-    "MONKEYBOT_RESUME_THINKING_BUDGET": (ConfigTier.HOT, "tools.resume_thinking_budget"),
     # REBUILD — swap a GatewayRuntime slice (provider, inspectors, web search, memory hook).
     "MODEL_PROVIDER": (ConfigTier.REBUILD, "model.provider"),
     "MODEL_TEMPERATURE": (ConfigTier.REBUILD, "model.temperature"),
@@ -258,6 +258,8 @@ CODING_DIFF_KEY = "coding.*"
 MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
 # Synthetic diff key for YAML ``tools.denied_patterns`` (not in ENV_MAP). Always REBUILD.
 TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
+# Synthetic diff key for YAML ``compression.resume_thinking_budget`` (not in ENV_MAP). Always HOT.
+RESUME_THINKING_BUDGET_DIFF_KEY = "compression.resume_thinking_budget"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.
@@ -399,15 +401,33 @@ def warn_ignored_tool_denied_patterns_env() -> None:
     )
 
 
+def warn_ignored_resume_thinking_budget_env() -> None:
+    """Warn once when a leftover resume-thinking-budget env var is set.
+
+    ``compression.resume_thinking_budget`` is YAML-only.
+    ``MONKEYBOT_RESUME_THINKING_BUDGET`` is not read.
+    """
+    global _resume_thinking_budget_env_warned
+    if _resume_thinking_budget_env_warned or "MONKEYBOT_RESUME_THINKING_BUDGET" not in os.environ:
+        return
+    _resume_thinking_budget_env_warned = True
+    logger.warning(
+        "MONKEYBOT_RESUME_THINKING_BUDGET is ignored — "
+        "set compression.resume_thinking_budget in monkeybot.yaml"
+    )
+
+
 def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
     global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
+    global _resume_thinking_budget_env_warned
     from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
     _yaml_only_model_env_warned = False
     _memory_hook_env_warned = False
     _tool_denied_patterns_env_warned = False
+    _resume_thinking_budget_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
     reset_transcript_enabled_cache_for_tests()

@@ -7,7 +7,7 @@ from collections.abc import Sequence
 from monkeybot.core.attachments.catalog import SessionAttachmentCatalog
 from monkeybot.core.attachments.resolve import MediaMemo
 from monkeybot.core.attachments.store import AttachmentStore
-from monkeybot.core.config.snapshot import RuntimeConfig, env_value_or_current
+from monkeybot.core.config.snapshot import RuntimeConfig, env_value_or_current, get_config_store
 from monkeybot.core.context import TurnContext
 from monkeybot.core.context.epoch import ContextEpochTracker, fingerprint_text
 from monkeybot.core.llm.provider import (
@@ -83,6 +83,18 @@ _THINKING_BUDGET_PROVIDERS = frozenset(
 )
 
 
+def _resume_thinking_budget_value(cfg: RuntimeConfig | None) -> str:
+    """``compression.resume_thinking_budget`` from the pinned snapshot, else the store."""
+    if cfg is None:
+        cfg = get_config_store().current_or_none()
+    if cfg is None:
+        return ""
+    raw = cfg.tools.resume_thinking_budget
+    if not raw:
+        return ""
+    return raw.strip()
+
+
 def _stream_thinking_budget(
     provider: Provider,
     resolved_messages: Sequence[Message],
@@ -91,7 +103,7 @@ def _stream_thinking_budget(
     """Per-call thinking budget override; None keeps the provider default."""
     if provider.name not in _THINKING_BUDGET_PROVIDERS:
         return None
-    raw = env_value_or_current(cfg, "MONKEYBOT_RESUME_THINKING_BUDGET", "").strip()
+    raw = _resume_thinking_budget_value(cfg)
     if not raw:
         return None
     try:

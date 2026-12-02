@@ -40,6 +40,7 @@ from monkeybot.core.config.runtime_env import (
     ENV_MAP,
     ENV_TIERS,
     MEMORY_ENABLED_DIFF_KEY,
+    RESUME_THINKING_BUDGET_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
@@ -51,6 +52,7 @@ from monkeybot.core.config.runtime_env import (
     _resolve_config_path,
     check_yaml_only_model_env,
     warn_ignored_memory_hook_env,
+    warn_ignored_resume_thinking_budget_env,
     warn_ignored_tool_denied_patterns_env,
     warn_retired_sections,
     warn_retired_tools_keys,
@@ -618,6 +620,7 @@ def build_runtime_config(
     check_yaml_only_model_env(merged)
     warn_ignored_memory_hook_env()
     warn_ignored_tool_denied_patterns_env()
+    warn_ignored_resume_thinking_budget_env()
     anchor = agent_root or resolve_agent_root(config_path=source_path)
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
     content = _content_digests(env_values, anchor)
@@ -637,6 +640,7 @@ def build_runtime_config(
         tools=_tools_from_env(
             env_values,
             denied_patterns=_denied_patterns_from_doc(merged),
+            resume_thinking_budget=_resume_thinking_budget_from_doc(merged),
         ),
         memory=_memory_from_env(
             env_values,
@@ -714,6 +718,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.denied_patterns != new.tools.denied_patterns:
         changed_content.add("denied_patterns")
         changed_env.add(TOOLS_DENIED_PATTERNS_DIFF_KEY)
+    if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
+        changed_content.add("resume_thinking_budget")
+        changed_env.add(RESUME_THINKING_BUDGET_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -725,6 +732,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.REBUILD)
     if TOOLS_DENIED_PATTERNS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
+    if RESUME_THINKING_BUDGET_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
     return ConfigDiff(
         noop=False,
         changed_env_keys=frozenset(changed_env),
@@ -926,6 +935,7 @@ def _snapshot_with_env(
         tools=_tools_from_env(
             merged,
             denied_patterns=cfg.tools.denied_patterns,
+            resume_thinking_budget=cfg.tools.resume_thinking_budget,
         ),
         memory=_memory_from_env(merged, enabled=cfg.memory.enabled),
     )
@@ -1032,14 +1042,33 @@ def _denied_patterns_from_doc(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
     return None
 
 
+def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``compression.resume_thinking_budget``. Non-integers are ignored."""
+    compression = doc.get("compression")
+    if not isinstance(compression, dict) or "resume_thinking_budget" not in compression:
+        return None
+    raw = compression.get("resume_thinking_budget")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        int(text)
+    except ValueError:
+        return None
+    return text
+
+
 def _tools_from_env(
     env: Mapping[str, str],
     *,
     denied_patterns: tuple[str, ...] | None = None,
+    resume_thinking_budget: str | None = None,
 ) -> ToolsConfig:
     return ToolsConfig(
         denied_patterns=denied_patterns,
-        resume_thinking_budget=env.get("MONKEYBOT_RESUME_THINKING_BUDGET"),
+        resume_thinking_budget=resume_thinking_budget,
         web_search_backend=env.get("WEB_SEARCH_BACKEND"),
         web_search_max_results=env.get("WEB_SEARCH_MAX_RESULTS"),
         todo_list_enabled=env.get("MONKEYBOT_TODO_LIST_ENABLED"),
