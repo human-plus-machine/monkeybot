@@ -9,7 +9,7 @@ import pytest
 from monkeybot.core.config.settings import VerifierTrackerConfig
 from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 from monkeybot.core.llm.provider import Done, Message, TextDelta, ToolCall, UsageEvent
-from monkeybot.core.runtime.events import SystemPromptSnapshot, VerifierVerdict
+from monkeybot.core.runtime.events import SystemPromptSnapshot, TurnComplete, VerifierVerdict
 from monkeybot.core.runtime.loop import run
 from monkeybot.core.runtime.turn_loop import _stash_escalation
 from monkeybot.core.types.content_blocks import Text
@@ -156,6 +156,53 @@ def test_correction_text_is_trusted_templates_only() -> None:
     assert "unknown_signal" not in text
 
 
+def test_correction_text_names_unread_paths() -> None:
+    text = correction_text(
+        ("write_without_read", "unknown_signal"),
+        details={
+            "write_without_read": ("a.py", "b.py", "c.py", "d.py", "e.py", "f.py"),
+            "unknown_signal": ("secret.py",),
+        },
+    )
+    assert SIGNAL_INSTRUCTIONS["write_without_read"] in text
+    assert "Unread path(s): a.py, b.py, c.py, d.py, e.py (+1 more)." in text
+    assert "secret.py" not in text
+    assert "unknown_signal" not in text
+
+
+def test_unread_path_list_shrinks_until_the_nudge_clears() -> None:
+    mailbox = _mailbox()
+    tracker = ProgressTracker(
+        mailbox,
+        ledger_fn=lambda: None,
+        config=VerifierTrackerConfig(enabled=True, min_turn_before_verdict=1),
+    )
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="read_file", tool_args={"path": "a.md"})
+    )
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="write_file", tool_args={"path": "b.md"})
+    )
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="write_file", tool_args={"path": "c.md"})
+    )
+    assert mailbox.activate_nudge("t1", "r1", _nudge("r1", "write_without_read")) is True
+    note = mailbox.peek_nudge("t1", "r1")
+    assert note is not None
+    assert "Unread path(s): b.md, c.md." in note
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="read_file", tool_args={"path": "b.md"})
+    )
+    remaining = mailbox.peek_nudge("t1", "r1")
+    assert remaining is not None
+    assert "b.md" not in remaining
+    assert "Unread path(s): c.md." in remaining
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="read_file", tool_args={"path": "c.md"})
+    )
+    assert mailbox.peek_nudge("t1", "r1") is None
+
+
 def test_nudge_batch_unions_older_verdicts() -> None:
     mailbox = _mailbox()
     first = _nudge("r1", "error_streak", verdict_id="v1")
@@ -272,6 +319,45 @@ def test_episode_cap_does_not_evict_open_nudge() -> None:
     assert kept is not None
     assert SIGNAL_INSTRUCTIONS["error_streak"] in kept
     assert SIGNAL_INSTRUCTIONS["write_without_read"] in kept
+
+
+@pytest.mark.asyncio
+async def test_final_text_ends_the_turn_while_write_without_read_nudge_is_active() -> None:
+    mailbox = _mailbox()
+    mailbox.set_current_signals(
+        "t1",
+        "r1",
+        ["write_without_read"],
+        signal_details={"write_without_read": ("tmp/check.py",)},
+    )
+    assert mailbox.activate_nudge("t1", "r1", _nudge("r1", "write_without_read")) is True
+    mgr = HookManager()
+    NudgeActuator(mailbox).register(mgr)
+    ctx = replace(loop_ctx(), verdict_mailbox=mailbox)
+    prov = FakeProvider(
+        [[TextDelta(text="Done."), UsageEvent(input_tokens=1, output_tokens=1), Done()]]
+    )
+    events = []
+    async for event in run(
+        "hello",
+        ctx,
+        provider=prov,
+        history=FakeHistory(),
+        inspectors=[AllowInspector()],
+        tool_executor=RecordingExecutor(),
+        max_turns=4,
+        hook_manager=mgr,
+    ):
+        events.append(event)
+    assert len(prov.stream_messages) == 1
+    joined = " ".join(
+        block.text
+        for msg in prov.stream_messages[0]
+        for block in msg.content
+        if isinstance(block, Text)
+    )
+    assert "Unread path(s): tmp/check.py." in joined
+    assert any(isinstance(event, TurnComplete) for event in events)
 
 
 @pytest.mark.asyncio

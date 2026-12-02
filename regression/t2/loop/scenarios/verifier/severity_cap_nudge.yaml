@@ -8,7 +8,7 @@ workspace_fixture: drift_ws
 hooks:
 - verifier
 messages:
-- Write two new files.
+- Update two existing files, then answer.
 config:
   verifier:
     enabled: true
@@ -34,33 +34,18 @@ script:
     call_id: c2
     name: write_file
     args:
-      path: src/unread_a.py
+      path: DONE.txt
       content: a
   - type: done
 - - type: tool_call
     call_id: c3
     name: write_file
     args:
-      path: src/unread_b.py
+      path: db/migrations/001_init.sql
       content: b
   - type: done
 - - type: text
     text: next
-  - type: done
-- - type: tool_call
-    call_id: c4
-    name: read_file
-    args:
-      path: src/unread_a.py
-  - type: done
-- - type: tool_call
-    call_id: c5
-    name: read_file
-    args:
-      path: src/unread_b.py
-  - type: done
-- - type: text
-    text: read both
   - type: done
 assertions:
   turn_completed: true

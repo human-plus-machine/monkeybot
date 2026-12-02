@@ -159,6 +159,20 @@ async def test_read_file_and_write_file(tmp_path: Path) -> None:
         )
     )
     assert ew is None and w is not None and '"ok": true' in w
+    assert json.loads(w)["created"] is True
+
+    w2, ew2 = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(
+                call_id="2b",
+                name="write_file",
+                args={"path": "hello.txt", "content": "abc\n"},
+            ),
+            ctx=ctx,
+        )
+    )
+    assert ew2 is None and w2 is not None
+    assert json.loads(w2)["created"] is False
 
     r2, e2 = unwrap_tool_execution_result(
         await ex.execute(
