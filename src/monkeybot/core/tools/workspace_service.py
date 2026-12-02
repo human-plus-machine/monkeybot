@@ -144,6 +144,7 @@ class WriteFileResult(TypedDict):
     ok: bool
     path: str
     bytes: int
+    created: bool
 
 
 class ReplaceResult(TypedDict):
@@ -1238,6 +1239,7 @@ class WorkspaceFileService:
         self._require_writable_path(path)
         fp = self._resolve_under_root(path)
         self._require_under_write_scope(fp)
+        created = not fp.exists()
         fp.parent.mkdir(parents=True, exist_ok=True)
         tmp = fp.with_suffix(fp.suffix + ".workspace_tmp")
         try:
@@ -1254,6 +1256,7 @@ class WorkspaceFileService:
             "ok": True,
             "path": self._as_repo_rel(fp),
             "bytes": len(raw),
+            "created": created,
         }
 
     def delete_file(self, path: str) -> DeleteResult:

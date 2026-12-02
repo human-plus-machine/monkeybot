@@ -49,6 +49,68 @@ def test_write_on_unread_path_fires_write_without_read(tool: str) -> None:
     assert "write_without_read" in verdicts[0].triggering_signals
 
 
+def test_created_write_is_known_without_a_read() -> None:
+    tracker, mailbox = _tracker()
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="read_file", tool_args={"path": "a.py"})
+    )
+    tracker._observe_tool(
+        _payload(
+            event=HookEvent.POST_TOOL,
+            tool_name="write_file",
+            tool_args={"path": "./new.py"},
+            tool_result='{"ok": true, "path": "new.py", "bytes": 1, "created": true}',
+        )
+    )
+    assert mailbox.take_ready("t1") == []
+    assert "new.py" in tracker._by_thread["t1"].files_read
+    tracker._observe_tool(
+        _payload(
+            event=HookEvent.POST_TOOL,
+            tool_name="replace_in_file",
+            tool_args={"path": "new.py"},
+        )
+    )
+    assert mailbox.take_ready("t1") == []
+
+
+def test_overwrite_of_unread_file_still_fires_write_without_read() -> None:
+    tracker, mailbox = _tracker()
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="read_file", tool_args={"path": "a.py"})
+    )
+    tracker._observe_tool(
+        _payload(
+            event=HookEvent.POST_TOOL,
+            tool_name="write_file",
+            tool_args={"path": "b.py"},
+            tool_result='{"ok": true, "path": "b.py", "bytes": 1, "created": false}',
+        )
+    )
+    verdicts = mailbox.take_ready("t1")
+    assert len(verdicts) == 1
+    assert "write_without_read" in verdicts[0].triggering_signals
+
+
+def test_failed_write_is_not_treated_as_created() -> None:
+    tracker, mailbox = _tracker()
+    tracker._observe_tool(
+        _payload(event=HookEvent.POST_TOOL, tool_name="read_file", tool_args={"path": "a.py"})
+    )
+    tracker._observe_tool(
+        _payload(
+            event=HookEvent.POST_TOOL,
+            tool_name="write_file",
+            tool_args={"path": "b.py"},
+            tool_error="boom",
+            tool_result='{"ok": true, "path": "b.py", "bytes": 1, "created": true}',
+        )
+    )
+    verdicts = mailbox.take_ready("t1")
+    assert len(verdicts) == 1
+    assert "write_without_read" in verdicts[0].triggering_signals
+
+
 def test_replace_in_file_after_read_is_quiet() -> None:
     tracker, mailbox = _tracker()
     for tool in ("read_file", "replace_in_file"):

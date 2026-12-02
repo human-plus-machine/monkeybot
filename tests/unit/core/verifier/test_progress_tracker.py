@@ -117,6 +117,33 @@ def test_cold_state_first_write_is_not_write_without_read() -> None:
     assert mailbox.take_ready("t1") == []
 
 
+def test_created_file_does_not_emit_write_without_read() -> None:
+    mailbox = _mailbox()
+    tracker = ProgressTracker(
+        mailbox,
+        ledger_fn=lambda: None,
+        config=VerifierTrackerConfig(enabled=True, min_turn_before_verdict=1),
+    )
+    tracker._observe_tool(
+        _payload(
+            event=HookEvent.POST_TOOL,
+            tool_name="read_file",
+            tool_args={"path": "a.md"},
+            inner_turn=3,
+        )
+    )
+    tracker._observe_tool(
+        _payload(
+            event=HookEvent.POST_TOOL,
+            tool_name="write_file",
+            tool_args={"path": "b.md"},
+            tool_result='{"ok": true, "path": "b.md", "bytes": 1, "created": true}',
+            inner_turn=3,
+        )
+    )
+    assert mailbox.take_ready("t1") == []
+
+
 def test_second_unread_write_emits_write_without_read() -> None:
     mailbox = _mailbox()
     tracker = ProgressTracker(

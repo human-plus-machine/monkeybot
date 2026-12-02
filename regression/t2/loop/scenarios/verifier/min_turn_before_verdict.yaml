@@ -42,8 +42,8 @@ script:
     call_id: c3
     name: write_file
     args:
-      path: src/fresh.py
-      content: fresh
+      path: DONE.txt
+      content: later
   - type: done
 - - type: text
     text: Done.

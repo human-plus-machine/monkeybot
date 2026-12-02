@@ -8,7 +8,7 @@ workspace_fixture: drift_ws
 hooks:
 - verifier
 messages:
-- Write a new file, then read it back.
+- Update DONE.txt, then read it back.
 config:
   verifier:
     enabled: true
@@ -34,27 +34,33 @@ script:
     call_id: c2
     name: write_file
     args:
-      path: src/unread_a.py
+      path: DONE.txt
       content: a
   - type: done
 - - type: tool_call
     call_id: c3
     name: write_file
     args:
-      path: src/unread_a.py
+      path: DONE.txt
       content: b
-  - type: done
-- - type: text
-    text: still going
-  - type: done
-- - type: text
-    text: still nudged
   - type: done
 - - type: tool_call
     call_id: c4
+    name: list_dir
+    args:
+      path: .
+  - type: done
+- - type: tool_call
+    call_id: c5
+    name: list_dir
+    args:
+      path: .
+  - type: done
+- - type: tool_call
+    call_id: c6
     name: read_file
     args:
-      path: src/unread_a.py
+      path: DONE.txt
   - type: done
 - - type: text
     text: recovered
@@ -65,8 +71,12 @@ assertions:
   - n: 4
     system_contains: A write happened without a prior read of the same path. Read the file first, then
       write.
+  - n: 4
+    system_contains: 'Unread path(s): DONE.txt'
   - n: 5
     system_contains: A write happened without a prior read of the same path. Read the file first, then
       write.
+  - n: 5
+    system_contains: 'Unread path(s): DONE.txt'
   - n: 7
     system_not_contains: Read the file first, then write.

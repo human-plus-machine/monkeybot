@@ -472,16 +472,6 @@ def _stash_escalation(
     mailbox.arm_escalation(thread_id, verdict, max_severity=capped)
 
 
-def _write_nudge_unresolved(state: _TurnState) -> bool:
-    """True when this request still owes a read for a write-without-read nudge."""
-    mailbox = state.ctx.verdict_mailbox
-    if mailbox is None:
-        return False
-    return "write_without_read" in mailbox.active_nudge_signals(
-        state.ctx.thread_id, state.ctx.request_id
-    )
-
-
 def _arm_replan_from_mailbox(state: _TurnState) -> str | None:
     """Reuse doom-loop ``force_no_tools`` for a drained ``replan`` verdict.
 
@@ -2497,11 +2487,10 @@ async def _handle_empty_or_final_text(
         ):
             yield evt
         return
-    # A write-without-read reminder stays until that path is read. Ending on the
-    # text reply would drop the later inner turns that still have to read it.
-    # Tool-suppressing recovery (replan, doom loop) still owns that turn.
-    unresolved_write = _write_nudge_unresolved(state) and not state.tools_suppressed
-    if cleaned_text and (state.verifier_replan_turn or unresolved_write):
+    # A replan emptied the tool list for this turn, so this text is the plan
+    # restatement and the loop calls the model once more with tools restored.
+    # A nudge does not hold the turn: the model may finish while it is showing.
+    if cleaned_text and state.verifier_replan_turn:
         for evt in _release_held_text(state):
             yield evt
         assist_blocks: list[ContentBlock] = []

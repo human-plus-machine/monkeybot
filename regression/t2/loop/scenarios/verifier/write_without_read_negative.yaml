@@ -1,6 +1,6 @@
 id: regression/t2/loop/scenarios/verifier/write_without_read_negative
 case: T2-VER-01
-description: Read then write of the same path emits no write_without_read verdict.
+description: A read-then-write and a newly created file emit no write_without_read verdict.
 mode: scripted
 driver: loop
 executor: real
@@ -33,6 +33,21 @@ script:
     args:
       path: src/models.py
       content: "class User:\n    id: int\n    email: str\n"
+  - type: done
+- - type: tool_call
+    call_id: c3
+    name: write_file
+    args:
+      path: src/new_helper.py
+      content: "def helper():\n    return 1\n"
+  - type: done
+- - type: tool_call
+    call_id: c4
+    name: replace_in_file
+    args:
+      path: src/new_helper.py
+      old_string: return 1
+      new_string: return 2
   - type: done
 - - type: text
     text: Done.

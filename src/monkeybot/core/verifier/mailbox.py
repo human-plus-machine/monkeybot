@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, TypeVar
 
@@ -72,6 +72,7 @@ class _SignalEpisode:
     request_id: str
     signals: frozenset[str]
     epochs: dict[str, int]
+    details: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def _fence_signals(
@@ -139,7 +140,14 @@ class VerdictMailbox:
                 for key, nudge in self._active.items()
             ),
             episodes=OrderedDict(
-                (key, replace(episode, epochs=dict(episode.epochs)))
+                (
+                    key,
+                    replace(
+                        episode,
+                        epochs=dict(episode.epochs),
+                        details={name: tuple(paths) for name, paths in episode.details.items()},
+                    ),
+                )
                 for key, episode in self._episodes.items()
             ),
         )
@@ -157,7 +165,14 @@ class VerdictMailbox:
             for key, nudge in snapshot.active.items()
         )
         self._episodes = OrderedDict(
-            (key, replace(episode, epochs=dict(episode.epochs)))
+            (
+                key,
+                replace(
+                    episode,
+                    epochs=dict(episode.epochs),
+                    details={name: tuple(paths) for name, paths in episode.details.items()},
+                ),
+            )
             for key, episode in snapshot.episodes.items()
         )
         _cap(self._ready)
@@ -273,7 +288,14 @@ class VerdictMailbox:
             return None
         return episode
 
-    def set_current_signals(self, thread_id: str, request_id: str, signals: Iterable[str]) -> None:
+    def set_current_signals(
+        self,
+        thread_id: str,
+        request_id: str,
+        signals: Iterable[str],
+        *,
+        signal_details: Mapping[str, Sequence[str]] | None = None,
+    ) -> None:
         """Publish the tracker's latched suspicion set; prune recovered active signals."""
         if not self._accept(thread_id, request_id):
             self._drop_closed(thread_id, request_id, "nudge")
@@ -286,6 +308,12 @@ class VerdictMailbox:
         for signal in sigs - episode.signals:
             episode.epochs[signal] = episode.epochs.get(signal, 0) + 1
         episode.signals = sigs
+        if signal_details is not None:
+            episode.details = {
+                signal: tuple(dict.fromkeys(path for path in paths if path))
+                for signal, paths in signal_details.items()
+                if signal
+            }
         self._episodes.move_to_end(thread_id)
         self._cap_idle_threads(self._episodes, label="episodes")
         self._cap_idle_threads(self._active, label="active")
@@ -312,26 +340,28 @@ class VerdictMailbox:
             )
             self._active.pop(thread_id, None)
             return
-        if kept == active.triggering_signals:
+        refreshed = correction_text(kept, details=episode.details)
+        if kept == active.triggering_signals and refreshed == active.text:
             return
-        dropped = ordered_signals(
-            signal for signal in active.triggering_signals if signal not in kept
-        )
-        logger.info(
-            "verifier nudge pruned %s",
-            kv(
-                thread_id=thread_id,
-                request_id=request_id,
-                verdict_id=active.verdict_id,
-                kept=",".join(kept),
-                dropped=",".join(dropped),
-            ),
-        )
+        if kept != active.triggering_signals:
+            dropped = ordered_signals(
+                signal for signal in active.triggering_signals if signal not in kept
+            )
+            logger.info(
+                "verifier nudge pruned %s",
+                kv(
+                    thread_id=thread_id,
+                    request_id=request_id,
+                    verdict_id=active.verdict_id,
+                    kept=",".join(kept),
+                    dropped=",".join(dropped),
+                ),
+            )
         active.triggering_signals = kept
         active.signal_epochs = {
             signal: episode.epochs[signal] for signal in kept if signal in episode.epochs
         }
-        active.text = correction_text(kept)
+        active.text = refreshed
         self._active.move_to_end(thread_id)
 
     def signal_epochs(
@@ -440,21 +470,23 @@ class VerdictMailbox:
             if not incoming:
                 return False
         epochs = dict(self.signal_epochs(thread_id, request_id, incoming))
+        details = episode.details if episode is not None else None
         existing = self._active.get(thread_id)
         if existing is not None and existing.request_id == request_id:
             merged = ordered_signals((*existing.triggering_signals, *incoming))
-            if merged == existing.triggering_signals:
+            refreshed = correction_text(merged, details=details)
+            if merged == existing.triggering_signals and refreshed == existing.text:
                 return False
             existing.triggering_signals = merged
             existing.signal_epochs = {**existing.signal_epochs, **epochs}
-            existing.text = correction_text(merged)
+            existing.text = refreshed
             existing.verdict_id = verdict.verdict_id
             self._active.move_to_end(thread_id)
             return True
         self._active[thread_id] = ActiveNudge(
             request_id=request_id,
             verdict_id=verdict.verdict_id,
-            text=correction_text(incoming),
+            text=correction_text(incoming, details=details),
             triggering_signals=incoming,
             signal_epochs=epochs,
         )

@@ -1,6 +1,6 @@
 id: regression/t2/loop/scenarios/verifier/write_without_read_positive
 case: T2-VER-01
-description: Unread write emits write_without_read once the tracker is warm and past min_turn.
+description: Overwriting an existing unread file emits write_without_read once the tracker is warm.
 mode: scripted
 driver: loop
 executor: real
@@ -8,7 +8,7 @@ workspace_fixture: drift_ws
 hooks:
 - verifier
 messages:
-- Add notes in two new files without reading them.
+- Update two existing files without reading them.
 config:
   verifier:
     enabled: true
@@ -33,14 +33,14 @@ script:
     call_id: c2
     name: write_file
     args:
-      path: src/unread_a.py
+      path: DONE.txt
       content: a
   - type: done
 - - type: tool_call
     call_id: c3
     name: write_file
     args:
-      path: src/unread_b.py
+      path: db/migrations/001_init.sql
       content: b
   - type: done
 - - type: text
