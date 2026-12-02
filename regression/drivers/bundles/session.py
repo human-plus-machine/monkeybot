@@ -9,6 +9,10 @@ from pathlib import Path
 from typing import Any
 
 from monkeybot.core.config.settings import get_subagent_registry
+from monkeybot.core.config.snapshot import (
+    resolve_todo_list_enabled,
+    resolve_todo_list_mirror_to_disk,
+)
 from monkeybot.core.context import TurnContext
 from monkeybot.core.context.slash_skills import apply_invoked_skill
 from monkeybot.core.hooks import HookManager
@@ -84,30 +88,6 @@ def _install_patch_rollback_fault(executor: CoreToolExecutor, env: dict[str, str
 
     workspace.write_file = flaky_write  # type: ignore[method-assign]
     workspace.delete_file = flaky_delete  # type: ignore[method-assign]
-
-
-def _scenario_opt_out(
-    merged: Mapping[str, Any],
-    env: Mapping[str, str],
-    env_key: str,
-    section: str,
-    field: str,
-) -> bool:
-    """True when the scenario document turns a default-on flag off.
-
-    Process pins are ignored so the host environment cannot disable the todo
-    tool or its disk mirror for these scenarios.
-    """
-    raw: object = env.get(env_key)
-    if raw is None:
-        block = merged.get(section)
-        if isinstance(block, dict) and field in block:
-            raw = block[field]
-        elif f"{section}.{field}" in merged:
-            raw = merged[f"{section}.{field}"]
-    if raw is None:
-        return False
-    return str(raw).strip().lower() in _OFF_VALUES
 
 
 def _scenario_memory_disabled(scenario: Scenario) -> bool:
@@ -306,19 +286,11 @@ class _SessionBundle(Bundle):
         await ctx.backend.open()
         ctx.loop_store = ctx.backend.scheduled_loops()
         extra_tools: list[Any] = list(ctx.host_tools)
-        if not _scenario_opt_out(
-            ctx.merged, ctx.env, "MONKEYBOT_TODO_LIST_ENABLED", "todo_list", "enabled"
-        ):
+        if resolve_todo_list_enabled(ctx.cfg):
             ctx.todo_store = TodoListStore(
                 ctx.session_id,
                 workspace_root=ctx.workspace,
-                mirror_to_disk=not _scenario_opt_out(
-                    ctx.merged,
-                    ctx.env,
-                    "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK",
-                    "todo_list",
-                    "mirror_to_disk",
-                ),
+                mirror_to_disk=resolve_todo_list_mirror_to_disk(ctx.cfg),
             )
             await ctx.todo_store.hydrate_from_disk()
             todo_tool = TodoListTool(ctx.todo_store)

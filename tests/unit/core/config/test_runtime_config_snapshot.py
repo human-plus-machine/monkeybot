@@ -720,13 +720,18 @@ def test_context_window_tokens_none_cfg_reads_store_not_os_environ(
 def test_current_env_flag_opt_in_and_opt_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from monkeybot.core.config.snapshot import current_env_flag
+    from monkeybot.core.config.snapshot import current_env_flag, resolve_todo_list_enabled
 
     monkeypatch.chdir(tmp_path)
     _write_yaml(tmp_path, "computer:\n  enabled: true\ntodo_list:\n  enabled: false\n")
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", "true")
     apply_monkeybot_runtime_env()
+    cfg = get_config_store().current()
     assert current_env_flag("MONKEYBOT_COMPUTER_TOOLS", default=False) is True
-    assert current_env_flag("MONKEYBOT_TODO_LIST_ENABLED", default=True) is False
+    assert os.environ.get("MONKEYBOT_TODO_LIST_ENABLED") == "true"
+    assert "MONKEYBOT_TODO_LIST_ENABLED" not in cfg.env_values
+    assert cfg.tools.todo_list_enabled == "false"
+    assert resolve_todo_list_enabled(cfg) is False
 
 
 def test_layout_export_overlays_resolved_paths(

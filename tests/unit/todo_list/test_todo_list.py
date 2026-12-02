@@ -66,25 +66,63 @@ class _FakeMCP:
 
 
 def test_todo_list_enabled_defaults_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MONKEYBOT_TODO_LIST_ENABLED", raising=False)
+    from monkeybot.core.config.runtime_env import reset_runtime_env_state_for_tests
+
+    reset_runtime_env_state_for_tests()
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", "false")
     assert todo_list_enabled_from_env() is True
 
 
 @pytest.mark.parametrize("value", ["0", "false", "no", "off", "FALSE"])
-def test_todo_list_enabled_opt_out(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", value)
-    assert todo_list_enabled_from_env() is False
+def test_todo_list_enabled_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from monkeybot.core.config import apply_monkeybot_runtime_env, reset_runtime_env_state_for_tests
+
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", "true")
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    yaml_path = cfg_dir / "monkeybot.yaml"
+    yaml_path.write_text(
+        f'model:\n  provider: fake\ntodo_list:\n  enabled: "{value}"\n',
+        encoding="utf-8",
+    )
+    reset_runtime_env_state_for_tests()
+    try:
+        apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+        assert todo_list_enabled_from_env() is False
+    finally:
+        reset_runtime_env_state_for_tests()
 
 
 def test_todo_list_mirror_to_disk_defaults_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", raising=False)
+    from monkeybot.core.config.runtime_env import reset_runtime_env_state_for_tests
+
+    reset_runtime_env_state_for_tests()
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", "false")
     assert todo_list_mirror_to_disk_from_env() is True
 
 
 @pytest.mark.parametrize("value", ["0", "false", "no", "off", "FALSE"])
-def test_todo_list_mirror_to_disk_opt_out(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
-    monkeypatch.setenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", value)
-    assert todo_list_mirror_to_disk_from_env() is False
+def test_todo_list_mirror_to_disk_opt_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    from monkeybot.core.config import apply_monkeybot_runtime_env, reset_runtime_env_state_for_tests
+
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", "true")
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    yaml_path = cfg_dir / "monkeybot.yaml"
+    yaml_path.write_text(
+        f'model:\n  provider: fake\ntodo_list:\n  mirror_to_disk: "{value}"\n',
+        encoding="utf-8",
+    )
+    reset_runtime_env_state_for_tests()
+    try:
+        apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+        assert todo_list_mirror_to_disk_from_env() is False
+    finally:
+        reset_runtime_env_state_for_tests()
 
 
 @pytest.mark.asyncio

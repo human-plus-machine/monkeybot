@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `web_search.backend`, and `web_search.max_results`) or hot (`compression.resume_thinking_budget`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `web_search.backend`, and `web_search.max_results`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -225,8 +225,8 @@ Parent agent only.
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `todo_list.enabled` | bool | `true` | `MONKEYBOT_TODO_LIST_ENABLED` | hot | Session todo list, injected under `## Todo list`. |
-| `todo_list.mirror_to_disk` | bool | `true` | `MONKEYBOT_TODO_LIST_MIRROR_TO_DISK` | hot | Mirror `todos.json` under `.monkeybot/transcripts/{session}/`. |
+| `todo_list.enabled` | bool, or `0`/`false`/`no`/`off` (any case) to turn off. Any other value stays on | `true` | YAML only. `MONKEYBOT_TODO_LIST_ENABLED` is ignored | hot | Session todo list, injected under `## Todo list`. |
+| `todo_list.mirror_to_disk` | bool, or `0`/`false`/`no`/`off` (any case) to turn off. Any other value stays on | `true` | YAML only. `MONKEYBOT_TODO_LIST_MIRROR_TO_DISK` is ignored | hot | Mirror `todos.json` under `.monkeybot/transcripts/{session}/`. |
 
 ### `computer`
 

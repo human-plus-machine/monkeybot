@@ -42,6 +42,8 @@ from monkeybot.core.config.runtime_env import (
     MEMORY_ENABLED_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
+    TODO_LIST_ENABLED_DIFF_KEY,
+    TODO_LIST_MIRROR_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
     WEB_SEARCH_BACKEND_DIFF_KEY,
@@ -56,6 +58,7 @@ from monkeybot.core.config.runtime_env import (
     check_yaml_only_model_env,
     warn_ignored_memory_hook_env,
     warn_ignored_resume_thinking_budget_env,
+    warn_ignored_todo_list_env,
     warn_ignored_tool_denied_patterns_env,
     warn_ignored_web_search_env,
     warn_retired_sections,
@@ -625,6 +628,7 @@ def build_runtime_config(
     warn_ignored_memory_hook_env()
     warn_ignored_tool_denied_patterns_env()
     warn_ignored_resume_thinking_budget_env()
+    warn_ignored_todo_list_env()
     warn_ignored_web_search_env()
     anchor = agent_root or resolve_agent_root(config_path=source_path)
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
@@ -646,6 +650,8 @@ def build_runtime_config(
             env_values,
             denied_patterns=_denied_patterns_from_doc(merged),
             resume_thinking_budget=_resume_thinking_budget_from_doc(merged),
+            todo_list_enabled=_todo_list_scalar(merged, "enabled"),
+            todo_list_mirror_to_disk=_todo_list_scalar(merged, "mirror_to_disk"),
             web_search_backend=_web_search_scalar(merged, "backend"),
             web_search_max_results=_web_search_scalar(merged, "max_results"),
         ),
@@ -728,6 +734,12 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
         changed_content.add("resume_thinking_budget")
         changed_env.add(RESUME_THINKING_BUDGET_DIFF_KEY)
+    if old.tools.todo_list_enabled != new.tools.todo_list_enabled:
+        changed_content.add("todo_list_enabled")
+        changed_env.add(TODO_LIST_ENABLED_DIFF_KEY)
+    if old.tools.todo_list_mirror_to_disk != new.tools.todo_list_mirror_to_disk:
+        changed_content.add("todo_list_mirror_to_disk")
+        changed_env.add(TODO_LIST_MIRROR_DIFF_KEY)
     if old.tools.web_search_backend != new.tools.web_search_backend:
         changed_content.add("web_search_backend")
         changed_env.add(WEB_SEARCH_BACKEND_DIFF_KEY)
@@ -746,6 +758,10 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if TOOLS_DENIED_PATTERNS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if RESUME_THINKING_BUDGET_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if TODO_LIST_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if TODO_LIST_MIRROR_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
     if WEB_SEARCH_BACKEND_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -953,6 +969,8 @@ def _snapshot_with_env(
             merged,
             denied_patterns=cfg.tools.denied_patterns,
             resume_thinking_budget=cfg.tools.resume_thinking_budget,
+            todo_list_enabled=cfg.tools.todo_list_enabled,
+            todo_list_mirror_to_disk=cfg.tools.todo_list_mirror_to_disk,
             web_search_backend=cfg.tools.web_search_backend,
             web_search_max_results=cfg.tools.web_search_max_results,
         ),
@@ -1079,6 +1097,38 @@ def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
     return text
 
 
+_TODO_LIST_OFF = frozenset({"0", "false", "no", "off"})
+
+
+def _todo_list_scalar(doc: Mapping[str, Any], key: str) -> str | None:
+    """Scalar ``todo_list`` value. ``None`` means omitted or not a scalar."""
+    section = doc.get("todo_list")
+    if not isinstance(section, dict) or key not in section:
+        return None
+    return _scalar_to_env(section.get(key))
+
+
+def _todo_list_flag(raw: str | None) -> bool:
+    """Opt-out flag. Missing, or any token outside the off set, is on."""
+    if raw is None:
+        return True
+    return raw.strip().lower() not in _TODO_LIST_OFF
+
+
+def resolve_todo_list_enabled(cfg: RuntimeConfig | None) -> bool:
+    """True unless ``todo_list.enabled`` is an off token. Missing means on."""
+    if cfg is None:
+        return True
+    return _todo_list_flag(cfg.tools.todo_list_enabled)
+
+
+def resolve_todo_list_mirror_to_disk(cfg: RuntimeConfig | None) -> bool:
+    """True unless ``todo_list.mirror_to_disk`` is an off token. Missing means on."""
+    if cfg is None:
+        return True
+    return _todo_list_flag(cfg.tools.todo_list_mirror_to_disk)
+
+
 def _web_search_scalar(doc: Mapping[str, Any], key: str) -> str | None:
     """Scalar ``web_search`` value. ``None`` means omitted or not a scalar."""
     section = doc.get("web_search")
@@ -1112,6 +1162,8 @@ def _tools_from_env(
     *,
     denied_patterns: tuple[str, ...] | None = None,
     resume_thinking_budget: str | None = None,
+    todo_list_enabled: str | None = None,
+    todo_list_mirror_to_disk: str | None = None,
     web_search_backend: str | None = None,
     web_search_max_results: str | None = None,
 ) -> ToolsConfig:
@@ -1120,8 +1172,8 @@ def _tools_from_env(
         resume_thinking_budget=resume_thinking_budget,
         web_search_backend=web_search_backend,
         web_search_max_results=web_search_max_results,
-        todo_list_enabled=env.get("MONKEYBOT_TODO_LIST_ENABLED"),
-        todo_list_mirror_to_disk=env.get("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK"),
+        todo_list_enabled=todo_list_enabled,
+        todo_list_mirror_to_disk=todo_list_mirror_to_disk,
         computer_enabled=env.get("MONKEYBOT_COMPUTER_TOOLS"),
         sandbox_enabled=env.get("SANDBOX_ENABLED"),
         sandbox_server_url=env.get("SANDBOX_SERVER_URL"),

@@ -21,10 +21,10 @@ from monkeybot.core.config.snapshot import (
     RuntimeConfig,
     context_window_tokens,
     current_env,
-    env_flag,
     env_value,
     env_value_or_current,
     get_config_store,
+    resolve_todo_list_enabled,
 )
 from monkeybot.core.context import TurnContext, build_context
 from monkeybot.core.layout import AgentLayout
@@ -157,9 +157,7 @@ async def _maybe_todo_store(
     manager: RealtimeSessionManager, session_id: str, workspace_root: Path
 ) -> TodoListStore | None:
     """Reuse the manager-cached store while the session is live; reconnect rehydrates from disk."""
-    if not env_flag(
-        get_config_store().current_or_none(), "MONKEYBOT_TODO_LIST_ENABLED", default=True
-    ):
+    if not resolve_todo_list_enabled(get_config_store().current_or_none()):
         return None
     return await manager.get_or_create_todo_store(session_id, workspace_root=workspace_root)
 

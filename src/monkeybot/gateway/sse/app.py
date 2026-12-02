@@ -54,9 +54,9 @@ from monkeybot.core.config.snapshot import (
     context_window_tokens,
     current_env,
     current_env_or_none,
-    env_flag,
     env_value,
     get_config_store,
+    resolve_todo_list_enabled,
     resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import LoopsToolRegistry, TurnContext, build_context
@@ -1349,7 +1349,7 @@ class GatewayLoopPort:
             extra_tools: list[Any] = [web_search_tool] if web_search_tool is not None else []
             extra_tools.extend(computer_tools)
             todo_store = None
-            if env_flag(cfg, "MONKEYBOT_TODO_LIST_ENABLED", default=True):
+            if resolve_todo_list_enabled(cfg):
                 if bus.todo_store is None:
                     bus.todo_store = TodoListStore(session_id, workspace_root=workspace_root)
                     await bus.todo_store.hydrate_from_disk()

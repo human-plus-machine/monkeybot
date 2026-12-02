@@ -74,6 +74,12 @@ class TestEnvMap:
         assert ("compression", "resume_thinking_budget") not in ENV_MAP
         assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in ENV_SPEC
 
+    def test_todo_list_is_yaml_only(self) -> None:
+        assert ("todo_list", "enabled") not in ENV_MAP
+        assert ("todo_list", "mirror_to_disk") not in ENV_MAP
+        assert "MONKEYBOT_TODO_LIST_ENABLED" not in ENV_SPEC
+        assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in ENV_SPEC
+
     def test_web_search_backend_and_max_results_are_yaml_only(self) -> None:
         assert ("web_search", "backend") not in ENV_MAP
         assert ("web_search", "max_results") not in ENV_MAP
@@ -191,6 +197,74 @@ class TestDeniedPatternsConfig:
             assert TOOLS_DENIED_PATTERNS_DIFF_KEY in diff.changed_env_keys
             assert ConfigTier.REBUILD in diff.tiers
             assert "MONKEYBOT_TOOL_DENIED_PATTERNS" not in diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestTodoListConfig:
+    def test_yaml_values_ignore_env_and_reload_hot(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.core.config.runtime_env import (
+            TODO_LIST_ENABLED_DIFF_KEY,
+            TODO_LIST_MIRROR_DIFF_KEY,
+        )
+        from monkeybot.core.config.snapshot import (
+            get_config_store,
+            overlay_env_values,
+            resolve_todo_list_enabled,
+            resolve_todo_list_mirror_to_disk,
+        )
+
+        monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", "false")
+        monkeypatch.setenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", "false")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\ntodo_list:\n  enabled: true\n  mirror_to_disk: true\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.tools.todo_list_enabled == "true"
+            assert current.tools.todo_list_mirror_to_disk == "true"
+            assert os.environ.get("MONKEYBOT_TODO_LIST_ENABLED") == "false"
+            assert os.environ.get("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK") == "false"
+            assert "MONKEYBOT_TODO_LIST_ENABLED" not in current.env_values
+            assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in current.env_values
+            assert resolve_todo_list_enabled(current) is True
+            assert resolve_todo_list_mirror_to_disk(current) is True
+            assert "MONKEYBOT_TODO_LIST_ENABLED is ignored" in caplog.text
+            assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK is ignored" in caplog.text
+            overlay_env_values(
+                {
+                    "MONKEYBOT_TODO_LIST_ENABLED": "false",
+                    "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK": "false",
+                    "PORT": "9",
+                }
+            )
+            overlaid = get_config_store().current()
+            assert overlaid.tools.todo_list_enabled == "true"
+            assert overlaid.tools.todo_list_mirror_to_disk == "true"
+            yaml_path.write_text(
+                'model:\n  provider: fake\ntodo_list:\n  enabled: false\n  mirror_to_disk: "off"\n',
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.todo_list_enabled == "false"
+            assert prepared.tools.todo_list_mirror_to_disk == "off"
+            assert resolve_todo_list_enabled(prepared) is False
+            assert resolve_todo_list_mirror_to_disk(prepared) is False
+            assert TODO_LIST_ENABLED_DIFF_KEY in diff.changed_env_keys
+            assert TODO_LIST_MIRROR_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.HOT in diff.tiers
+            assert ConfigTier.REBUILD not in diff.tiers
+            assert "MONKEYBOT_TODO_LIST_ENABLED" not in diff.changed_env_keys
+            assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in diff.changed_env_keys
         finally:
             reset_runtime_env_state_for_tests()
 
