@@ -65,15 +65,14 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("gateway", "graceful_shutdown_timeout_sec"): "GRACEFUL_SHUTDOWN_TIMEOUT_SEC",
     ("gateway", "cors_allow_origins"): "MONKEYBOT_CORS_ALLOW_ORIGINS",
     # memory.enabled is YAML-only (see MEMORY_ENABLED_DIFF_KEY). No env override.
+    # tools.denied_patterns is YAML-only (see TOOLS_DENIED_PATTERNS_DIFF_KEY).
+    # fake_provider.events_json is YAML-only (see FAKE_PROVIDER_EVENTS_DIFF_KEY).
+    # compression.resume_thinking_budget is YAML-only (see RESUME_THINKING_BUDGET_DIFF_KEY).
+    # web_search.backend / max_results are YAML-only (see WEB_SEARCH_*_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
-    ("tools", "denied_patterns"): "MONKEYBOT_TOOL_DENIED_PATTERNS",
-    ("compression", "resume_thinking_budget"): "MONKEYBOT_RESUME_THINKING_BUDGET",
-    ("web_search", "backend"): "WEB_SEARCH_BACKEND",
-    ("web_search", "max_results"): "WEB_SEARCH_MAX_RESULTS",
-    ("todo_list", "enabled"): "MONKEYBOT_TODO_LIST_ENABLED",
-    ("todo_list", "mirror_to_disk"): "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK",
-    ("computer", "enabled"): "MONKEYBOT_COMPUTER_TOOLS",
+    # todo_list.enabled / mirror_to_disk are YAML-only (see TODO_LIST_*_DIFF_KEY).
+    # computer.enabled is YAML-only (see COMPUTER_ENABLED_DIFF_KEY).
     ("paths", "approvals_config"): "MONKEYBOT_APPROVALS_CONFIG",
     ("sandbox", "enabled"): "SANDBOX_ENABLED",
     ("sandbox", "server_url"): "SANDBOX_SERVER_URL",
@@ -86,8 +85,7 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("sandbox", "await_default_wait_seconds"): "SANDBOX_AWAIT_DEFAULT_WAIT_SECONDS",
     ("sandbox", "await_max_wait_seconds"): "SANDBOX_AWAIT_MAX_WAIT_SECONDS",
     ("sandbox", "prewarm"): "SANDBOX_PREWARM",
-    ("scheduler", "enabled"): "MONKEYBOT_SCHEDULER_ENABLED",
-    ("fake_provider", "events_json"): "MONKEYBOT_FAKE_PROVIDER_EVENTS",
+    # scheduler.enabled is YAML-only (see SCHEDULER_ENABLED_DIFF_KEY). No env override.
     ("emission", "style"): "MONKEYBOT_EMISSION_STYLE",
     ("harness", "mode"): "MONKEYBOT_HARNESS_MODE",
     ("realtime", "websocket.enabled"): "MONKEYBOT_REALTIME_WS_ENABLED",
@@ -120,6 +118,15 @@ YAML_ONLY_ENV_KEYS: frozenset[str] = frozenset(
 )
 _yaml_only_model_env_warned = False
 _memory_hook_env_warned = False
+_tool_denied_patterns_env_warned = False
+_fake_provider_events_env_warned = False
+_resume_thinking_budget_env_warned = False
+_scheduler_enabled_env_warned = False
+_web_search_backend_env_warned = False
+_web_search_max_results_env_warned = False
+_todo_list_enabled_env_warned = False
+_todo_list_mirror_env_warned = False
+_computer_tools_env_warned = False
 _retired_sections_warned: set[str] = set()
 
 # Backward-compatible alias for internal/tests.
@@ -146,13 +153,10 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "MODEL_MAX_REQUEST_BYTES": (ConfigTier.HOT, "model.max_request_bytes"),
     "MODEL_CONTEXT_WINDOW": (ConfigTier.HOT, "model.context_window"),
     "MODEL_CACHE_RETENTION": (ConfigTier.HOT, "model.cache_retention"),
-    "MONKEYBOT_TODO_LIST_ENABLED": (ConfigTier.HOT, "tools.todo_list_enabled"),
-    "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK": (ConfigTier.HOT, "tools.todo_list_mirror_to_disk"),
     "MONKEYBOT_EMISSION_STYLE": (ConfigTier.HOT, "gateway.emission_style"),
     "LOG_LEVEL": (ConfigTier.HOT, "gateway.log_level"),
     "AGENT_MD": (ConfigTier.HOT, "paths.agent_md"),
     "SKILLS_PATH": (ConfigTier.HOT, "paths.skills_path"),
-    "MONKEYBOT_RESUME_THINKING_BUDGET": (ConfigTier.HOT, "tools.resume_thinking_budget"),
     # REBUILD — swap a GatewayRuntime slice (provider, inspectors, web search, memory hook).
     "MODEL_PROVIDER": (ConfigTier.REBUILD, "model.provider"),
     "MODEL_TEMPERATURE": (ConfigTier.REBUILD, "model.temperature"),
@@ -161,15 +165,11 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "MODEL_REASONING_EFFORT": (ConfigTier.REBUILD, "model.reasoning_effort"),
     "COMMAND_ALLOWLIST_CONFIG": (ConfigTier.REBUILD, "paths.command_allowlist_config"),
     "PERMISSION_CONFIG": (ConfigTier.REBUILD, "paths.permission_config"),
-    "WEB_SEARCH_BACKEND": (ConfigTier.REBUILD, "tools.web_search_backend"),
-    "WEB_SEARCH_MAX_RESULTS": (ConfigTier.REBUILD, "tools.web_search_max_results"),
     "VERTEX_AI_PROJECT_ID": (ConfigTier.REBUILD, "model.vertex_project_id"),
     "VERTEX_AI_LOCATION": (ConfigTier.REBUILD, "model.vertex_location"),
     "ANTHROPIC_VERTEX_PROJECT_ID": (ConfigTier.REBUILD, "model.anthropic_vertex_project_id"),
     "ANTHROPIC_VERTEX_REGION": (ConfigTier.REBUILD, "model.anthropic_vertex_region"),
     "PENDING_RESPONSE_TIMEOUT_SEC": (ConfigTier.REBUILD, "gateway.pending_response_timeout_sec"),
-    "MONKEYBOT_TOOL_DENIED_PATTERNS": (ConfigTier.REBUILD, "tools.denied_patterns"),
-    "MONKEYBOT_COMPUTER_TOOLS": (ConfigTier.REBUILD, "tools.computer_enabled"),
     "MONKEYBOT_APPROVALS_CONFIG": (ConfigTier.REBUILD, "paths.approvals_config"),
     "MONKEYBOT_GRANTS_CONFIG": (ConfigTier.REBUILD, "paths.grants_config"),
     "SANDBOX_ENABLED": (ConfigTier.REBUILD, "tools.sandbox_enabled"),
@@ -186,8 +186,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     ),
     "SANDBOX_AWAIT_MAX_WAIT_SECONDS": (ConfigTier.REBUILD, "tools.sandbox_await_max_wait_seconds"),
     "SANDBOX_PREWARM": (ConfigTier.REBUILD, "tools.sandbox_prewarm"),
-    "MONKEYBOT_SCHEDULER_ENABLED": (ConfigTier.REBUILD, "tools.scheduler_enabled"),
-    "MONKEYBOT_FAKE_PROVIDER_EVENTS": (ConfigTier.REBUILD, "model.fake_provider_events"),
     # RECONNECT_MCP — diff-based MCP reconnect; path *or* file content.
     "MCP_CONFIG": (ConfigTier.RECONNECT_MCP, "paths.mcp_config"),
     # RESTART — do not attempt in-process (identity, bind, storage, realtime).
@@ -256,6 +254,23 @@ VERIFIER_DIFF_KEY = "verifier.*"
 CODING_DIFF_KEY = "coding.*"
 # Synthetic diff key for YAML ``memory.enabled`` (not in ENV_MAP). Always REBUILD.
 MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
+# Synthetic diff key for YAML ``tools.denied_patterns`` (not in ENV_MAP). Always REBUILD.
+TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
+# Synthetic diff key for YAML ``fake_provider.events_json`` (not in ENV_MAP). Always REBUILD.
+FAKE_PROVIDER_EVENTS_DIFF_KEY = "fake_provider.events_json"
+# Synthetic diff key for YAML ``scheduler.enabled`` (not in ENV_MAP). Always REBUILD.
+SCHEDULER_ENABLED_DIFF_KEY = "scheduler.enabled"
+# Synthetic diff key for YAML ``compression.resume_thinking_budget`` (not in ENV_MAP). Always HOT.
+RESUME_THINKING_BUDGET_DIFF_KEY = "compression.resume_thinking_budget"
+# Synthetic diff keys for YAML ``web_search.backend`` / ``max_results`` (not in ENV_MAP). Always REBUILD.
+WEB_SEARCH_BACKEND_DIFF_KEY = "web_search.backend"
+WEB_SEARCH_MAX_RESULTS_DIFF_KEY = "web_search.max_results"
+# Synthetic diff key for YAML ``todo_list.enabled`` (not in ENV_MAP). Always HOT.
+TODO_LIST_ENABLED_DIFF_KEY = "todo_list.enabled"
+# Synthetic diff key for YAML ``todo_list.mirror_to_disk`` (not in ENV_MAP). Always HOT.
+TODO_LIST_MIRROR_DIFF_KEY = "todo_list.mirror_to_disk"
+# Synthetic diff key for YAML ``computer.enabled`` (not in ENV_MAP). Always REBUILD.
+COMPUTER_ENABLED_DIFF_KEY = "computer.enabled"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.
@@ -382,14 +397,140 @@ def warn_ignored_memory_hook_env() -> None:
     )
 
 
+def warn_ignored_tool_denied_patterns_env() -> None:
+    """Warn once when a leftover tool-deny env var is set.
+
+    ``tools.denied_patterns`` is YAML-only. ``MONKEYBOT_TOOL_DENIED_PATTERNS``
+    is not read.
+    """
+    global _tool_denied_patterns_env_warned
+    if _tool_denied_patterns_env_warned or "MONKEYBOT_TOOL_DENIED_PATTERNS" not in os.environ:
+        return
+    _tool_denied_patterns_env_warned = True
+    logger.warning(
+        "MONKEYBOT_TOOL_DENIED_PATTERNS is ignored — set tools.denied_patterns in monkeybot.yaml"
+    )
+
+
+def warn_ignored_resume_thinking_budget_env() -> None:
+    """Warn once when a leftover resume-thinking-budget env var is set.
+
+    ``compression.resume_thinking_budget`` is YAML-only.
+    ``MONKEYBOT_RESUME_THINKING_BUDGET`` is not read.
+    """
+    global _resume_thinking_budget_env_warned
+    if _resume_thinking_budget_env_warned or "MONKEYBOT_RESUME_THINKING_BUDGET" not in os.environ:
+        return
+    _resume_thinking_budget_env_warned = True
+    logger.warning(
+        "MONKEYBOT_RESUME_THINKING_BUDGET is ignored — "
+        "set compression.resume_thinking_budget in monkeybot.yaml"
+    )
+
+
+def warn_ignored_scheduler_enabled_env() -> None:
+    """Warn once when a leftover scheduler-enabled env var is set.
+
+    ``scheduler.enabled`` is YAML-only. ``MONKEYBOT_SCHEDULER_ENABLED``
+    is not read.
+    """
+    global _scheduler_enabled_env_warned
+    if _scheduler_enabled_env_warned or "MONKEYBOT_SCHEDULER_ENABLED" not in os.environ:
+        return
+    _scheduler_enabled_env_warned = True
+    logger.warning(
+        "MONKEYBOT_SCHEDULER_ENABLED is ignored — set scheduler.enabled in monkeybot.yaml"
+    )
+
+
+def warn_ignored_computer_tools_env() -> None:
+    """Warn once when a leftover computer-tools env var is set.
+
+    ``computer.enabled`` is YAML-only. ``MONKEYBOT_COMPUTER_TOOLS`` is not read.
+    """
+    global _computer_tools_env_warned
+    if _computer_tools_env_warned or "MONKEYBOT_COMPUTER_TOOLS" not in os.environ:
+        return
+    _computer_tools_env_warned = True
+    logger.warning("MONKEYBOT_COMPUTER_TOOLS is ignored — set computer.enabled in monkeybot.yaml")
+
+
+def warn_ignored_fake_provider_events_env() -> None:
+    """Warn once when a leftover fake-provider events env var is set.
+
+    ``fake_provider.events_json`` is YAML-only. ``MONKEYBOT_FAKE_PROVIDER_EVENTS``
+    is not read.
+    """
+    global _fake_provider_events_env_warned
+    if _fake_provider_events_env_warned or "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in os.environ:
+        return
+    _fake_provider_events_env_warned = True
+    logger.warning(
+        "MONKEYBOT_FAKE_PROVIDER_EVENTS is ignored — "
+        "set fake_provider.events_json in monkeybot.yaml"
+    )
+
+
+def warn_ignored_web_search_env() -> None:
+    """Warn once per leftover web-search env var.
+
+    ``web_search.backend`` and ``web_search.max_results`` are YAML-only.
+    ``WEB_SEARCH_BACKEND`` and ``WEB_SEARCH_MAX_RESULTS`` are not read.
+    """
+    global _web_search_backend_env_warned, _web_search_max_results_env_warned
+    if not _web_search_backend_env_warned and "WEB_SEARCH_BACKEND" in os.environ:
+        _web_search_backend_env_warned = True
+        logger.warning("WEB_SEARCH_BACKEND is ignored — set web_search.backend in monkeybot.yaml")
+    if not _web_search_max_results_env_warned and "WEB_SEARCH_MAX_RESULTS" in os.environ:
+        _web_search_max_results_env_warned = True
+        logger.warning(
+            "WEB_SEARCH_MAX_RESULTS is ignored — set web_search.max_results in monkeybot.yaml"
+        )
+
+
+def warn_ignored_todo_list_env() -> None:
+    """Warn once per leftover todo-list env var.
+
+    ``todo_list.enabled`` and ``todo_list.mirror_to_disk`` are YAML-only.
+    ``MONKEYBOT_TODO_LIST_ENABLED`` and ``MONKEYBOT_TODO_LIST_MIRROR_TO_DISK``
+    are not read.
+    """
+    global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
+    if not _todo_list_enabled_env_warned and "MONKEYBOT_TODO_LIST_ENABLED" in os.environ:
+        _todo_list_enabled_env_warned = True
+        logger.warning(
+            "MONKEYBOT_TODO_LIST_ENABLED is ignored — set todo_list.enabled in monkeybot.yaml"
+        )
+    if not _todo_list_mirror_env_warned and "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" in os.environ:
+        _todo_list_mirror_env_warned = True
+        logger.warning(
+            "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK is ignored — "
+            "set todo_list.mirror_to_disk in monkeybot.yaml"
+        )
+
+
 def reset_runtime_env_state_for_tests() -> None:
     """Clear the process ConfigStore and pin capture (tests only)."""
-    global _yaml_only_model_env_warned, _memory_hook_env_warned
+    global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
+    global _resume_thinking_budget_env_warned, _scheduler_enabled_env_warned
+    global _fake_provider_events_env_warned
+    global _web_search_backend_env_warned, _web_search_max_results_env_warned
+    global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
+    global _computer_tools_env_warned
     from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
     _yaml_only_model_env_warned = False
     _memory_hook_env_warned = False
+    _tool_denied_patterns_env_warned = False
+    _resume_thinking_budget_env_warned = False
+    _scheduler_enabled_env_warned = False
+    _fake_provider_events_env_warned = False
+    _web_search_backend_env_warned = False
+    _web_search_max_results_env_warned = False
+    _todo_list_enabled_env_warned = False
+    _todo_list_mirror_env_warned = False
+    _computer_tools_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
     reset_transcript_enabled_cache_for_tests()
@@ -417,17 +558,6 @@ def _scalar_to_env(value: Any) -> str | None:
     return None
 
 
-def _denied_patterns_to_env(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        return value
-    if isinstance(value, list):
-        parts = [str(x).strip() for x in value if str(x).strip()]
-        return ",".join(parts)
-    return None
-
-
 def _get_nested(mapping: Mapping[str, Any], dotted_key: str) -> Any:
     current: Any = mapping
     for part in dotted_key.split("."):
@@ -448,10 +578,7 @@ def _flatten_config(data: Mapping[str, Any]) -> dict[str, str]:
         raw = _get_nested(sec, key)
         if raw is None:
             continue
-        if env_name == "MONKEYBOT_TOOL_DENIED_PATTERNS":
-            s = _denied_patterns_to_env(raw)
-        else:
-            s = _scalar_to_env(raw)
+        s = _scalar_to_env(raw)
         if s is not None:
             out[env_name] = s
     return out

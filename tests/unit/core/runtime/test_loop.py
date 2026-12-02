@@ -15,6 +15,10 @@ import pytest
 
 import monkeybot.core.runtime.loop as loop_mod
 from monkeybot.core.attachments.catalog import AttachmentRecord, SessionAttachmentCatalog
+from monkeybot.core.config.runtime_env import (
+    apply_monkeybot_runtime_env,
+    reset_runtime_env_state_for_tests,
+)
 from monkeybot.core.context import SkillRef, TurnContext
 from monkeybot.core.llm.provider import (
     Done,
@@ -502,33 +506,47 @@ async def test_run_inspector_allow_invokes_executor_once() -> None:
 
 @pytest.mark.asyncio
 async def test_run_counts_routine_resume_with_stream_thinking_budget(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
     class GeminiFakeProvider(FakeProvider):
         @property
         def name(self) -> str:
             return "gemini"
 
-    monkeypatch.setenv("MONKEYBOT_RESUME_THINKING_BUDGET", "0")
-    prov = GeminiFakeProvider(
-        [
-            [
-                ToolCall(call_id="c1", name="run_command", args={"command": "echo hi"}),
-                Done(),
-            ],
-            [TextDelta(text="done"), Done()],
-        ]
+    monkeypatch.setenv("MONKEYBOT_RESUME_THINKING_BUDGET", "999")
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    yaml_path = cfg_dir / "monkeybot.yaml"
+    yaml_path.write_text(
+        "model:\n  provider: fake\ncompression:\n  resume_thinking_budget: 0\n",
+        encoding="utf-8",
     )
-    async for _ in run(
-        "u",
-        _ctx(),
-        provider=prov,
-        history=FakeHistory(),
-        inspectors=[AllowInspector()],
-        tool_executor=RecordingExecutor(),
-        max_turns=3,
-    ):
-        pass
+    reset_runtime_env_state_for_tests()
+    try:
+        apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+        prov = GeminiFakeProvider(
+            [
+                [
+                    ToolCall(call_id="c1", name="run_command", args={"command": "echo hi"}),
+                    Done(),
+                ],
+                [TextDelta(text="done"), Done()],
+            ]
+        )
+        async for _ in run(
+            "u",
+            dataclasses.replace(_ctx(), config=get_config_store().current()),
+            provider=prov,
+            history=FakeHistory(),
+            inspectors=[AllowInspector()],
+            tool_executor=RecordingExecutor(),
+            max_turns=3,
+        ):
+            pass
+    finally:
+        reset_runtime_env_state_for_tests()
 
     assert prov.stream_calls == 2
     assert prov.count_thinking_budgets[-1] == 0

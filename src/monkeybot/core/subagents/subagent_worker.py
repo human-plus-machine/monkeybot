@@ -25,6 +25,8 @@ from monkeybot.core.config.snapshot import (
     current_env_or_none,
     env_value,
     get_config_store,
+    resolve_fake_provider_events,
+    resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import TurnContext, build_context
 from monkeybot.core.layout import AgentLayout, bootstrap_agent_layout
@@ -279,12 +281,12 @@ def _resolve_provider() -> Provider:
 
     import json
 
-    raw = current_env("MONKEYBOT_FAKE_PROVIDER_EVENTS", "")
+    raw = resolve_fake_provider_events(cfg)
     if not raw:
         return ScriptedFakeProvider(
             [
                 TextDelta(
-                    text="subagent fake provider: set MONKEYBOT_FAKE_PROVIDER_EVENTS for scripted tools."
+                    text="subagent fake provider: set fake_provider.events_json for scripted tools."
                 ),
                 UsageEvent(input_tokens=1, output_tokens=1, cached_tokens=0),
                 Done(),
@@ -401,11 +403,7 @@ async def _async_main() -> None:
         except Exception:
             logger.exception("command tier load failed")
 
-        raw_rules = current_env_or_none("MONKEYBOT_TOOL_DENIED_PATTERNS")
-        if raw_rules is None:
-            rules_patterns = ["rm -rf", "/etc/passwd", "DROP TABLE"]
-        else:
-            rules_patterns = [p.strip() for p in raw_rules.split(",") if p.strip()]
+        rules_patterns = resolve_tool_denied_patterns(get_config_store().current_or_none())
         if rules_patterns:
             inspectors.append(RulesInspector(rules_patterns))
 
@@ -444,9 +442,9 @@ async def _async_main() -> None:
         read_ledger = FileReadLedger()
 
         try:
-            _ws_backend = _build_web_search_backend()
+            _ws_backend = _build_web_search_backend(cfg)
             _ws_tool: WebSearchTool | None = (
-                WebSearchTool(_ws_backend) if _ws_backend is not None else None
+                WebSearchTool(_ws_backend, cfg=cfg) if _ws_backend is not None else None
             )
         except Exception:
             logger.debug("web search backend init failed", exc_info=True)

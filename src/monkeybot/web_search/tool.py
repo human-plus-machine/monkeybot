@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import json
 
-from monkeybot.core.config.snapshot import current_env
+from monkeybot.core.config.snapshot import (
+    RuntimeConfig,
+    get_config_store,
+    resolve_web_search_max_results,
+)
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.web_search.protocol import WebSearchBackend
 
@@ -24,8 +28,9 @@ _WEB_SEARCH_SCHEMA: dict[str, object] = {
 class WebSearchTool:
     """Adapts a :class:`WebSearchBackend` to the :class:`~monkeybot.core.context.CustomTool` protocol."""
 
-    def __init__(self, backend: WebSearchBackend) -> None:
+    def __init__(self, backend: WebSearchBackend, *, cfg: RuntimeConfig | None = None) -> None:
         self._backend = backend
+        self._cfg = cfg
         self.tool_def = ToolDef(
             "web_search",
             f"Search the web using {backend.name}. Returns titles, URLs, and text snippets.",
@@ -37,7 +42,8 @@ class WebSearchTool:
         if not query:
             return json.dumps({"ok": False, "error": "web_search requires a non-empty query."})
 
-        default_max = int(current_env("WEB_SEARCH_MAX_RESULTS", "5"))
+        cfg = self._cfg if self._cfg is not None else get_config_store().current_or_none()
+        default_max = resolve_web_search_max_results(cfg)
         raw_max = args.get("max_results")
         if isinstance(raw_max, (int, float, str)):
             try:

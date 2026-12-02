@@ -11,10 +11,7 @@ from monkeybot.computer import should_enable_computer_tools
 
 
 def _config(flag: str | None) -> SimpleNamespace:
-    values: dict[str, str] = {}
-    if flag is not None:
-        values["MONKEYBOT_COMPUTER_TOOLS"] = flag
-    return SimpleNamespace(env_values=values)
+    return SimpleNamespace(tools=SimpleNamespace(computer_enabled=flag))
 
 
 @pytest.mark.case("T1-COMP-01")

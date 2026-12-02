@@ -308,6 +308,19 @@ def test_missing_script_file_is_an_error(tmp_path: Path) -> None:
         load_scripted_provider(tmp_path / "missing.yaml")
 
 
+def _apply_events_yaml(tmp_path: Path, payload: object) -> None:
+    from monkeybot.core.config.runtime_env import apply_monkeybot_runtime_env
+
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(
+        "model:\n  provider: fake\nfake_provider:\n"
+        f"  events_json: {json.dumps(json.dumps(payload))}\n",
+        encoding="utf-8",
+    )
+    apply_monkeybot_runtime_env(config_path=cfg_dir / "monkeybot.yaml", agent_root=tmp_path)
+
+
 async def test_gateway_fake_script_yaml(
     isolated_provider_env: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -322,9 +335,9 @@ async def test_gateway_fake_script_yaml(
     )
     monkeypatch.setenv("MODEL_PROVIDER", "fake")
     monkeypatch.setenv("MONKEYBOT_FAKE_PROVIDER_SCRIPT", str(path))
-    monkeypatch.setenv(
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-        json.dumps([[{"kind": "text_delta", "text": "from-events"}, {"kind": "done"}]]),
+    _apply_events_yaml(
+        tmp_path,
+        [[{"kind": "text_delta", "text": "from-events"}, {"kind": "done"}]],
     )
     provider = gateway_app._resolve_provider()
     assert isinstance(provider, ScriptedProvider)
@@ -383,9 +396,7 @@ async def test_unset_script_keeps_flat_fake_provider(
     assert isinstance(subagent, ScriptedFakeProvider)
     assert not isinstance(subagent, ScriptedProvider)
     sub_events = [
-        TextDelta(
-            text="subagent fake provider: set MONKEYBOT_FAKE_PROVIDER_EVENTS for scripted tools."
-        ),
+        TextDelta(text="subagent fake provider: set fake_provider.events_json for scripted tools."),
         UsageEvent(input_tokens=1, output_tokens=1, cached_tokens=0),
         Done(),
     ]
@@ -396,6 +407,7 @@ async def test_unset_script_keeps_flat_fake_provider(
 async def test_events_json_stays_flat_and_repeats(
     isolated_provider_env: None,
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     del isolated_provider_env
     payload = [
@@ -407,8 +419,11 @@ async def test_events_json_stays_flat_and_repeats(
             {"kind": "done"},
         ],
     ]
-    monkeypatch.setenv("MODEL_PROVIDER", "fake")
-    monkeypatch.setenv("MONKEYBOT_FAKE_PROVIDER_EVENTS", json.dumps(payload))
+    monkeypatch.setenv(
+        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
+        json.dumps([[{"kind": "text_delta", "text": "from-env"}, {"kind": "done"}]]),
+    )
+    _apply_events_yaml(tmp_path, payload)
     expected = [
         TextDelta(text="one"),
         Done(),

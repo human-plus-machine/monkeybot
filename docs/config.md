@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` (`subagents`, `verifier`, `coding`, and `memory.enabled`) are rebuild. `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, `computer.enabled`, and `fake_provider.events_json`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -200,7 +200,7 @@ Persona fields:
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `tools.denied_patterns` | list of strings, or one string | none | `MONKEYBOT_TOOL_DENIED_PATTERNS` (comma-separated) | rebuild | Substrings blocked in tool arguments, for example `rm -rf`. Pair with `command_allowlist.yaml` for shell safety. |
+| `tools.denied_patterns` | list of strings, or one comma-separated string | omitted, which applies `rm -rf`, `/etc/passwd`, and `DROP TABLE`. An empty list or empty string disables the check | YAML only. `MONKEYBOT_TOOL_DENIED_PATTERNS` is ignored | rebuild | Substrings blocked in tool arguments. A list entry is one pattern, even if it contains a comma. Pair with `command_allowlist.yaml` for shell safety. |
 | `tools.read_max_lines` | integer | `5000` | YAML only | none | Largest `limit` `read_file` will honor. |
 
 `read_file` returns at most 2000 lines when `limit` is omitted. That 2000 is not configurable. Spill and read character budgets come from `model.context_window`. Context-pressure ratios are fixed in code.
@@ -209,14 +209,14 @@ Persona fields:
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `compression.resume_thinking_budget` | integer | unset (keep the provider thinking budget) | `MONKEYBOT_RESUME_THINKING_BUDGET` | hot | Thinking budget used on a routine resume turn. Applied for `gemini`, `claude`, `ollama`, `ollama-cloud`, and `ollama-local` only. A non-integer is ignored. |
+| `compression.resume_thinking_budget` | integer | unset (keep the provider thinking budget) | YAML only. `MONKEYBOT_RESUME_THINKING_BUDGET` is ignored | hot | Thinking budget used on a routine resume turn. Applied for `gemini`, `claude`, `ollama`, `ollama-cloud`, and `ollama-local` only. A non-integer is ignored. |
 
 ### `web_search`
 
 | Key | Type / choices | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `web_search.backend` | `duckduckgo`, `tavily`, `firecrawl`, `none` | `duckduckgo` | `WEB_SEARCH_BACKEND` | rebuild | `none` removes the tool. `tavily` needs `TAVILY_API_KEY`. `firecrawl` needs `FIRECRAWL_API_KEY`. `duckduckgo` needs the `web-search` extra. |
-| `web_search.max_results` | integer | `5` | `WEB_SEARCH_MAX_RESULTS` | rebuild | Result cap. |
+| `web_search.backend` | `duckduckgo`, `tavily`, `firecrawl`, `none` | `duckduckgo` | YAML only. `WEB_SEARCH_BACKEND` is ignored | rebuild | `none` removes the tool. `tavily` needs `TAVILY_API_KEY`. `firecrawl` needs `FIRECRAWL_API_KEY`. `duckduckgo` needs the `web-search` extra. |
+| `web_search.max_results` | integer | `5` | YAML only. `WEB_SEARCH_MAX_RESULTS` is ignored | rebuild | Result cap. |
 | `web_search.vertex_google_search` | bool | `false` | YAML only | none | Gemini only, and additive to `backend`. Native `google_search` grounding on main-agent turns. Ignored for other providers, and not used for summarization, the memory organizer, or the curator. |
 
 ### `todo_list`
@@ -225,14 +225,14 @@ Parent agent only.
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `todo_list.enabled` | bool | `true` | `MONKEYBOT_TODO_LIST_ENABLED` | hot | Session todo list, injected under `## Todo list`. |
-| `todo_list.mirror_to_disk` | bool | `true` | `MONKEYBOT_TODO_LIST_MIRROR_TO_DISK` | hot | Mirror `todos.json` under `.monkeybot/transcripts/{session}/`. |
+| `todo_list.enabled` | bool, or `0`/`false`/`no`/`off` (any case) to turn off. Any other value stays on | `true` | YAML only. `MONKEYBOT_TODO_LIST_ENABLED` is ignored | hot | Session todo list, injected under `## Todo list`. |
+| `todo_list.mirror_to_disk` | bool, or `0`/`false`/`no`/`off` (any case) to turn off. Any other value stays on | `true` | YAML only. `MONKEYBOT_TODO_LIST_MIRROR_TO_DISK` is ignored | hot | Mirror `todos.json` under `.monkeybot/transcripts/{session}/`. |
 
 ### `computer`
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `computer.enabled` | bool | `false` | `MONKEYBOT_COMPUTER_TOOLS` | rebuild | macOS desktop only: `computer_*` tools (open files, launch apps, clipboard, trash). Leave `false` on a server. The desktop app sets the env var. Calls still ask for approval; "always allow" is per action, not per tool. |
+| `computer.enabled` | bool | `false` | YAML only. `MONKEYBOT_COMPUTER_TOOLS` is ignored | rebuild | macOS only (`sys.platform == "darwin"`): `computer_*` tools (open files, launch apps, clipboard, trash). Leave `false` on a server. Calls still ask for approval; "always allow" is per action, not per tool. |
 
 ### `sandbox`
 
@@ -260,7 +260,7 @@ Loops are registered at runtime by the agent or the API. There is no static job 
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `scheduler.enabled` | bool | `false`. On only when the value is `1`, `true`, `yes`, or `on`. | `MONKEYBOT_SCHEDULER_ENABLED` | rebuild | Run the tick worker inside the gateway. Production usually leaves this `false` and runs `python -m monkeybot.scheduler`. Needs `paths.db_url`. |
+| `scheduler.enabled` | bool | `false`. On only when the value is `1`, `true`, `yes`, or `on`. | YAML only. `MONKEYBOT_SCHEDULER_ENABLED` is ignored | rebuild | Run the tick worker inside the gateway. Production usually leaves this `false` and runs `python -m monkeybot.scheduler`. Needs `paths.db_url`. |
 
 `goals.interval` shares the scheduler floor. These worker knobs are environment-only: `MONKEYBOT_SCHEDULER_MIN_INTERVAL_MS` (default `5000`), `MONKEYBOT_SCHEDULER_POLL_INTERVAL_S` (default `5`), `MONKEYBOT_SCHEDULER_CONCURRENCY` (default `1`), `MONKEYBOT_SCHEDULER_WORKER_ID`.
 
@@ -328,7 +328,7 @@ pricing:
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `fake_provider.events_json` | JSON string | unset | `MONKEYBOT_FAKE_PROVIDER_EVENTS` | rebuild | Scripted events for `model.provider: fake`. Tests only. |
+| `fake_provider.events_json` | JSON string | unset | YAML only. `MONKEYBOT_FAKE_PROVIDER_EVENTS` is ignored | rebuild | Scripted events for `model.provider: fake`. Tests only. |
 
 ### `includes`
 

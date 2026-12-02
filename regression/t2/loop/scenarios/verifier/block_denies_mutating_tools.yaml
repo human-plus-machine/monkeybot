@@ -34,14 +34,14 @@ script:
     call_id: c2
     name: write_file
     args:
-      path: src/unread_a.py
+      path: DONE.txt
       content: a
   - type: done
 - - type: tool_call
     call_id: c3
     name: write_file
     args:
-      path: src/unread_b.py
+      path: db/migrations/001_init.sql
       content: b
   - type: done
 - - type: tool_call

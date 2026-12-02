@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections import OrderedDict
@@ -156,8 +157,11 @@ class ProgressTracker:
         warm = state.seen_tool
         name = payload.tool_name or ""
         args = payload.tool_args
-        paths = path_args(args)
+        paths = tuple(_tracked_path(path) for path in path_args(args))
+        paths = tuple(path for path in paths if path)
         if name in READ_TOOLS:
+            state.files_read.update(paths)
+        if _is_created_write(payload):
             state.files_read.update(paths)
         if name in WRITE_TOOLS:
             for path in paths:
@@ -185,9 +189,9 @@ class ProgressTracker:
                 fired.append("rewrite_churn")
                 state.latched.add("rewrite_churn")
                 state.churn_paths.update(churned)
-        if state.unread_writes and state.unread_writes <= state.files_read:
+        state.unread_writes -= state.files_read
+        if not state.unread_writes:
             state.latched.discard("write_without_read")
-            state.unread_writes.clear()
         if state.churn_paths and state.churn_paths <= state.files_read:
             writing_churn = name in WRITE_TOOLS and bool(set(paths) & state.churn_paths)
             if not writing_churn:
@@ -203,8 +207,15 @@ class ProgressTracker:
         self._maybe_emit(payload, state, fired)
 
     def _publish_signals(self, payload: HookPayload, signals: list[str]) -> None:
+        state = self._by_thread.get(payload.thread_id)
+        unread = () if state is None else tuple(sorted(state.unread_writes))
         try:
-            self._mailbox.set_current_signals(payload.thread_id, payload.request_id, signals)
+            self._mailbox.set_current_signals(
+                payload.thread_id,
+                payload.request_id,
+                signals,
+                signal_details={"write_without_read": unread},
+            )
         except Exception:
             logger.warning(
                 "progress_tracker signal publish failed %s",
@@ -364,6 +375,27 @@ class ProgressTracker:
                 signals=",".join(signals),
             ),
         )
+
+
+def _tracked_path(path: str) -> str:
+    normalized = path.replace("\\", "/").strip()
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
+def _is_created_write(payload: HookPayload) -> bool:
+    """True when write_file created a file that did not exist before this call."""
+    if payload.tool_name != "write_file" or payload.tool_error:
+        return False
+    raw = payload.tool_result
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    return isinstance(parsed, dict) and parsed.get("created") is True
 
 
 def _looks_like_path(item: str) -> bool:

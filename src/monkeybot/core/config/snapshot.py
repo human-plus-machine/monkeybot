@@ -35,21 +35,38 @@ from monkeybot.core.config.realtime_config import RealtimeConfig, realtime_confi
 from monkeybot.core.config.runtime_env import (
     _GCP_PROJECT_ENV_KEYS,
     CODING_DIFF_KEY,
+    COMPUTER_ENABLED_DIFF_KEY,
     CONTENT_DIGEST_TIERS,
     ENV_FIELD_PATHS,
     ENV_MAP,
     ENV_TIERS,
+    FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
+    RESUME_THINKING_BUDGET_DIFF_KEY,
+    SCHEDULER_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
+    TODO_LIST_ENABLED_DIFF_KEY,
+    TODO_LIST_MIRROR_DIFF_KEY,
+    TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
+    WEB_SEARCH_BACKEND_DIFF_KEY,
+    WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
     YAML_ONLY_ENV_KEYS,
     ConfigTier,
     _flatten_config,
     _load_yaml_file,
     _merge_with_includes,
     _resolve_config_path,
+    _scalar_to_env,
     check_yaml_only_model_env,
+    warn_ignored_computer_tools_env,
+    warn_ignored_fake_provider_events_env,
     warn_ignored_memory_hook_env,
+    warn_ignored_resume_thinking_budget_env,
+    warn_ignored_scheduler_enabled_env,
+    warn_ignored_todo_list_env,
+    warn_ignored_tool_denied_patterns_env,
+    warn_ignored_web_search_env,
     warn_retired_sections,
     warn_retired_tools_keys,
 )
@@ -182,7 +199,7 @@ class GatewayConfig:
 
 @dataclass(frozen=True, slots=True)
 class ToolsConfig:
-    denied_patterns: str | None = None
+    denied_patterns: tuple[str, ...] | None = None
     resume_thinking_budget: str | None = None
     web_search_backend: str | None = None
     web_search_max_results: str | None = None
@@ -615,6 +632,13 @@ def build_runtime_config(
     warn_retired_sections(merged)
     check_yaml_only_model_env(merged)
     warn_ignored_memory_hook_env()
+    warn_ignored_tool_denied_patterns_env()
+    warn_ignored_fake_provider_events_env()
+    warn_ignored_resume_thinking_budget_env()
+    warn_ignored_scheduler_enabled_env()
+    warn_ignored_todo_list_env()
+    warn_ignored_web_search_env()
+    warn_ignored_computer_tools_env()
     anchor = agent_root or resolve_agent_root(config_path=source_path)
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
     content = _content_digests(env_values, anchor)
@@ -628,10 +652,22 @@ def build_runtime_config(
         digest=digest,
         source_path=source_path,
         loaded_at=time.time(),
-        model=_model_from_env(env_values),
+        model=_model_from_env(
+            env_values, fake_provider_events=_fake_provider_events_from_doc(merged)
+        ),
         paths=_paths_from_env(env_values, content),
         gateway=_gateway_from_env(env_values),
-        tools=_tools_from_env(env_values),
+        tools=_tools_from_env(
+            env_values,
+            denied_patterns=_denied_patterns_from_doc(merged),
+            resume_thinking_budget=_resume_thinking_budget_from_doc(merged),
+            scheduler_enabled=_scheduler_enabled_from_doc(merged),
+            todo_list_enabled=_todo_list_scalar(merged, "enabled"),
+            todo_list_mirror_to_disk=_todo_list_scalar(merged, "mirror_to_disk"),
+            web_search_backend=_web_search_scalar(merged, "backend"),
+            web_search_max_results=_web_search_scalar(merged, "max_results"),
+            computer_enabled=_computer_enabled_from_doc(merged),
+        ),
         memory=_memory_from_env(
             env_values,
             enabled="true" if _memory_enabled(merged) else "false",
@@ -705,6 +741,33 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.memory.enabled != new.memory.enabled:
         changed_content.add("memory")
         changed_env.add(MEMORY_ENABLED_DIFF_KEY)
+    if old.tools.denied_patterns != new.tools.denied_patterns:
+        changed_content.add("denied_patterns")
+        changed_env.add(TOOLS_DENIED_PATTERNS_DIFF_KEY)
+    if old.model.fake_provider_events != new.model.fake_provider_events:
+        changed_content.add("fake_provider_events")
+        changed_env.add(FAKE_PROVIDER_EVENTS_DIFF_KEY)
+    if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
+        changed_content.add("resume_thinking_budget")
+        changed_env.add(RESUME_THINKING_BUDGET_DIFF_KEY)
+    if old.tools.scheduler_enabled != new.tools.scheduler_enabled:
+        changed_content.add("scheduler_enabled")
+        changed_env.add(SCHEDULER_ENABLED_DIFF_KEY)
+    if old.tools.todo_list_enabled != new.tools.todo_list_enabled:
+        changed_content.add("todo_list_enabled")
+        changed_env.add(TODO_LIST_ENABLED_DIFF_KEY)
+    if old.tools.todo_list_mirror_to_disk != new.tools.todo_list_mirror_to_disk:
+        changed_content.add("todo_list_mirror_to_disk")
+        changed_env.add(TODO_LIST_MIRROR_DIFF_KEY)
+    if old.tools.web_search_backend != new.tools.web_search_backend:
+        changed_content.add("web_search_backend")
+        changed_env.add(WEB_SEARCH_BACKEND_DIFF_KEY)
+    if old.tools.web_search_max_results != new.tools.web_search_max_results:
+        changed_content.add("web_search_max_results")
+        changed_env.add(WEB_SEARCH_MAX_RESULTS_DIFF_KEY)
+    if old.tools.computer_enabled != new.tools.computer_enabled:
+        changed_content.add("computer_enabled")
+        changed_env.add(COMPUTER_ENABLED_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -713,6 +776,24 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if CODING_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if MEMORY_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if TOOLS_DENIED_PATTERNS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if FAKE_PROVIDER_EVENTS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if RESUME_THINKING_BUDGET_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if SCHEDULER_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if TODO_LIST_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if TODO_LIST_MIRROR_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if WEB_SEARCH_BACKEND_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if WEB_SEARCH_MAX_RESULTS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if COMPUTER_ENABLED_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     return ConfigDiff(
         noop=False,
@@ -909,10 +990,20 @@ def _snapshot_with_env(
         cfg,
         env_values=merged,
         digest=_digest_with_env(base_digest, merged),
-        model=_model_from_env(merged),
+        model=_model_from_env(merged, fake_provider_events=cfg.model.fake_provider_events),
         paths=_paths_from_env(merged, _paths_content(cfg.paths)),
         gateway=_gateway_from_env(merged),
-        tools=_tools_from_env(merged),
+        tools=_tools_from_env(
+            merged,
+            denied_patterns=cfg.tools.denied_patterns,
+            resume_thinking_budget=cfg.tools.resume_thinking_budget,
+            scheduler_enabled=cfg.tools.scheduler_enabled,
+            todo_list_enabled=cfg.tools.todo_list_enabled,
+            todo_list_mirror_to_disk=cfg.tools.todo_list_mirror_to_disk,
+            web_search_backend=cfg.tools.web_search_backend,
+            web_search_max_results=cfg.tools.web_search_max_results,
+            computer_enabled=cfg.tools.computer_enabled,
+        ),
         memory=_memory_from_env(merged, enabled=cfg.memory.enabled),
     )
 
@@ -933,7 +1024,9 @@ def _apply_overlays(
     return _snapshot_with_env(cfg, merged, base_digest=base_digest)
 
 
-def _model_from_env(env: Mapping[str, str]) -> ModelConfig:
+def _model_from_env(
+    env: Mapping[str, str], *, fake_provider_events: str | None = None
+) -> ModelConfig:
     return ModelConfig(
         provider=env.get("MODEL_PROVIDER"),
         name=env.get("MODEL_NAME"),
@@ -950,7 +1043,7 @@ def _model_from_env(env: Mapping[str, str]) -> ModelConfig:
         vertex_location=env.get("VERTEX_AI_LOCATION"),
         anthropic_vertex_project_id=env.get("ANTHROPIC_VERTEX_PROJECT_ID"),
         anthropic_vertex_region=env.get("ANTHROPIC_VERTEX_REGION"),
-        fake_provider_events=env.get("MONKEYBOT_FAKE_PROVIDER_EVENTS"),
+        fake_provider_events=fake_provider_events,
         reasoning_effort=env.get("MODEL_REASONING_EFFORT"),
     )
 
@@ -992,15 +1085,164 @@ def _gateway_from_env(env: Mapping[str, str]) -> GatewayConfig:
     )
 
 
-def _tools_from_env(env: Mapping[str, str]) -> ToolsConfig:
+_DEFAULT_DENIED_PATTERNS: tuple[str, ...] = ("rm -rf", "/etc/passwd", "DROP TABLE")
+
+
+def resolve_fake_provider_events(cfg: RuntimeConfig | None) -> str:
+    """Scripted-event JSON for the fake provider. Empty when the YAML key is absent."""
+    if cfg is None or not cfg.model.fake_provider_events:
+        return ""
+    return cfg.model.fake_provider_events
+
+
+def _fake_provider_events_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``fake_provider.events_json``. ``None`` means the key was omitted."""
+    section = doc.get("fake_provider")
+    if not isinstance(section, dict) or "events_json" not in section:
+        return None
+    raw = section.get("events_json")
+    if isinstance(raw, str):
+        return raw
+    return None
+
+
+def resolve_tool_denied_patterns(cfg: RuntimeConfig | None) -> list[str]:
+    """Substring deny list. An omitted key uses the built-in list; ``()`` disables it."""
+    if cfg is None or cfg.tools.denied_patterns is None:
+        return list(_DEFAULT_DENIED_PATTERNS)
+    return list(cfg.tools.denied_patterns)
+
+
+def _denied_patterns_from_doc(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """Parse ``tools.denied_patterns``. ``None`` means the key was omitted."""
+    tools = doc.get("tools")
+    if not isinstance(tools, dict) or "denied_patterns" not in tools:
+        return None
+    raw = tools.get("denied_patterns")
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return tuple(part.strip() for part in raw.split(",") if part.strip())
+    if isinstance(raw, list):
+        parts = [str(item).strip() for item in raw]
+        return tuple(part for part in parts if part)
+    return None
+
+
+def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``compression.resume_thinking_budget``. Non-integers are ignored."""
+    compression = doc.get("compression")
+    if not isinstance(compression, dict) or "resume_thinking_budget" not in compression:
+        return None
+    raw = compression.get("resume_thinking_budget")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        int(text)
+    except ValueError:
+        return None
+    return text
+
+
+def _scheduler_enabled_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``scheduler.enabled``. ``None`` means the key was omitted."""
+    scheduler = doc.get("scheduler")
+    if not isinstance(scheduler, dict) or "enabled" not in scheduler:
+        return None
+    return _scalar_to_env(scheduler.get("enabled"))
+
+
+_TODO_LIST_OFF = frozenset({"0", "false", "no", "off"})
+
+
+def _todo_list_scalar(doc: Mapping[str, Any], key: str) -> str | None:
+    """Scalar ``todo_list`` value. ``None`` means omitted or not a scalar."""
+    section = doc.get("todo_list")
+    if not isinstance(section, dict) or key not in section:
+        return None
+    return _scalar_to_env(section.get(key))
+
+
+def _todo_list_flag(raw: str | None) -> bool:
+    """Opt-out flag. Missing, or any token outside the off set, is on."""
+    if raw is None:
+        return True
+    return raw.strip().lower() not in _TODO_LIST_OFF
+
+
+def resolve_todo_list_enabled(cfg: RuntimeConfig | None) -> bool:
+    """True unless ``todo_list.enabled`` is an off token. Missing means on."""
+    if cfg is None:
+        return True
+    return _todo_list_flag(cfg.tools.todo_list_enabled)
+
+
+def resolve_todo_list_mirror_to_disk(cfg: RuntimeConfig | None) -> bool:
+    """True unless ``todo_list.mirror_to_disk`` is an off token. Missing means on."""
+    if cfg is None:
+        return True
+    return _todo_list_flag(cfg.tools.todo_list_mirror_to_disk)
+
+
+def _web_search_scalar(doc: Mapping[str, Any], key: str) -> str | None:
+    """Scalar ``web_search`` value. ``None`` means omitted or not a scalar."""
+    section = doc.get("web_search")
+    if not isinstance(section, dict) or key not in section:
+        return None
+    return _scalar_to_env(section.get(key))
+
+
+_DEFAULT_WEB_SEARCH_BACKEND = "duckduckgo"
+_DEFAULT_WEB_SEARCH_MAX_RESULTS = 5
+
+
+def resolve_web_search_backend(cfg: RuntimeConfig | None) -> str:
+    """``web_search.backend``. Omitted uses ``duckduckgo``."""
+    raw = None if cfg is None else cfg.tools.web_search_backend
+    if raw is None:
+        return _DEFAULT_WEB_SEARCH_BACKEND
+    return raw.lower().strip()
+
+
+def resolve_web_search_max_results(cfg: RuntimeConfig | None) -> int:
+    """``web_search.max_results``. Omitted uses 5. A non-integer raises."""
+    raw = None if cfg is None else cfg.tools.web_search_max_results
+    if raw is None:
+        return _DEFAULT_WEB_SEARCH_MAX_RESULTS
+    return int(raw)
+
+
+def _computer_enabled_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``computer.enabled``. ``None`` means omitted or not a scalar."""
+    computer = doc.get("computer")
+    if not isinstance(computer, dict) or "enabled" not in computer:
+        return None
+    return _scalar_to_env(computer.get("enabled"))
+
+
+def _tools_from_env(
+    env: Mapping[str, str],
+    *,
+    denied_patterns: tuple[str, ...] | None = None,
+    resume_thinking_budget: str | None = None,
+    scheduler_enabled: str | None = None,
+    todo_list_enabled: str | None = None,
+    todo_list_mirror_to_disk: str | None = None,
+    web_search_backend: str | None = None,
+    web_search_max_results: str | None = None,
+    computer_enabled: str | None = None,
+) -> ToolsConfig:
     return ToolsConfig(
-        denied_patterns=env.get("MONKEYBOT_TOOL_DENIED_PATTERNS"),
-        resume_thinking_budget=env.get("MONKEYBOT_RESUME_THINKING_BUDGET"),
-        web_search_backend=env.get("WEB_SEARCH_BACKEND"),
-        web_search_max_results=env.get("WEB_SEARCH_MAX_RESULTS"),
-        todo_list_enabled=env.get("MONKEYBOT_TODO_LIST_ENABLED"),
-        todo_list_mirror_to_disk=env.get("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK"),
-        computer_enabled=env.get("MONKEYBOT_COMPUTER_TOOLS"),
+        denied_patterns=denied_patterns,
+        resume_thinking_budget=resume_thinking_budget,
+        web_search_backend=web_search_backend,
+        web_search_max_results=web_search_max_results,
+        todo_list_enabled=todo_list_enabled,
+        todo_list_mirror_to_disk=todo_list_mirror_to_disk,
+        computer_enabled=computer_enabled,
         sandbox_enabled=env.get("SANDBOX_ENABLED"),
         sandbox_server_url=env.get("SANDBOX_SERVER_URL"),
         sandbox_image=env.get("SANDBOX_IMAGE"),
@@ -1012,7 +1254,7 @@ def _tools_from_env(env: Mapping[str, str]) -> ToolsConfig:
         sandbox_await_default_wait_seconds=env.get("SANDBOX_AWAIT_DEFAULT_WAIT_SECONDS"),
         sandbox_await_max_wait_seconds=env.get("SANDBOX_AWAIT_MAX_WAIT_SECONDS"),
         sandbox_prewarm=env.get("SANDBOX_PREWARM"),
-        scheduler_enabled=env.get("MONKEYBOT_SCHEDULER_ENABLED"),
+        scheduler_enabled=scheduler_enabled,
     )
 
 

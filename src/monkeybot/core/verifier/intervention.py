@@ -7,7 +7,7 @@ trusts.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
 
 SIGNAL_INSTRUCTIONS: dict[str, str] = {
     "error_streak": (
@@ -35,6 +35,7 @@ _FALLBACK = (
     "The current approach is not making progress. Change strategy before repeating the same action."
 )
 _REPLAN_TAIL = "Do not call tools this turn. Restate the plan."
+_DETAIL_PATH_CAP = 5
 
 
 def ordered_signals(signals: Iterable[str]) -> tuple[str, ...]:
@@ -42,10 +43,35 @@ def ordered_signals(signals: Iterable[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(s for s in signals if s))
 
 
-def correction_text(signals: Iterable[str]) -> str:
+def _detail_clause(signal: str, details: Mapping[str, Sequence[str]] | None) -> str:
+    """Trusted path list for one signal. Empty when the tracker recorded none."""
+    if signal != "write_without_read" or not details:
+        return ""
+    paths = [path for path in details.get(signal, ()) if path]
+    if not paths:
+        return ""
+    shown = paths[:_DETAIL_PATH_CAP]
+    clause = "Unread path(s): " + ", ".join(shown)
+    extra = len(paths) - len(shown)
+    if extra > 0:
+        clause += f" (+{extra} more)"
+    return clause + "."
+
+
+def correction_text(
+    signals: Iterable[str],
+    *,
+    details: Mapping[str, Sequence[str]] | None = None,
+) -> str:
     """Trusted one-block nudge. Always starts with ``[Verifier]``."""
     known = [s for s in ordered_signals(signals) if s in SIGNAL_INSTRUCTIONS]
-    body = " ".join(SIGNAL_INSTRUCTIONS[s] for s in known) if known else _FALLBACK
+    parts: list[str] = []
+    for signal in known:
+        parts.append(SIGNAL_INSTRUCTIONS[signal])
+        extra = _detail_clause(signal, details)
+        if extra:
+            parts.append(extra)
+    body = " ".join(parts) if parts else _FALLBACK
     return f"[Verifier] {body}"
 
 

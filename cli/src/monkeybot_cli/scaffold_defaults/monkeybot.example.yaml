@@ -17,7 +17,7 @@
 #   NVIDIA_API_KEY (free key from https://build.nvidia.com),
 #   FIREWORKS_API_KEY (https://fireworks.ai/account/api-keys),
 #   TAVILY_API_KEY, FIRECRAWL_API_KEY, SANDBOX_API_KEY,
-#   MONKEYBOT_TOOL_DENIED_PATTERNS, MONKEYBOT_CORS_ALLOW_ORIGINS, MONKEYBOT_CONFIG, …
+#   MONKEYBOT_CORS_ALLOW_ORIGINS, MONKEYBOT_CONFIG, …
 #
 # Optional fragments: add top-level ``includes: [includes/extra.yaml]`` (paths relative
 # to this file’s directory); later files deep-merge over earlier ones.
@@ -167,7 +167,8 @@ subagents:
   #     agent_md: ./monkeybot_config/agents/researcher.md
 
 tools:
-  # List of substrings blocked in tool args (also env MONKEYBOT_TOOL_DENIED_PATTERNS as comma-separated)
+  # Substrings blocked in tool arguments. YAML only (MONKEYBOT_TOOL_DENIED_PATTERNS is ignored).
+  # Omitted applies rm -rf, /etc/passwd, and DROP TABLE. An empty list disables the check.
   # denied_patterns:
   #   - "rm -rf"
   #
@@ -184,6 +185,7 @@ tools:
 
 web_search:
   # duckduckgo | tavily | firecrawl | none  (Tavily/Firecrawl need keys in .env)
+  # YAML only. WEB_SEARCH_BACKEND and WEB_SEARCH_MAX_RESULTS are ignored.
   backend: duckduckgo
   max_results: 5
   # Gemini only, additive to `backend` above (both can be on at once): enables Vertex
@@ -194,7 +196,8 @@ web_search:
 # Session-scoped todo_list tool (parent agent only). Always on unless opted out.
 # Live list is injected under ## Todo list in the volatile prompt; todos.json is
 # mirrored under .monkeybot/transcripts/{session}/ for debugging unless
-# mirror_to_disk is false (env: MONKEYBOT_TODO_LIST_MIRROR_TO_DISK).
+# mirror_to_disk is false. YAML only (MONKEYBOT_TODO_LIST_ENABLED and
+# MONKEYBOT_TODO_LIST_MIRROR_TO_DISK are ignored).
 todo_list:
   enabled: true
   mirror_to_disk: true
@@ -202,8 +205,8 @@ todo_list:
 # Desktop-only, macOS-only local computer control (open/reveal files & folders,
 # launch apps, read/write the clipboard, browse/move/trash files) via
 # computer_* tools. Off by default — server/Cloud Run deployments should never
-# set this. The Monkeybot desktop app sets MONKEYBOT_COMPUTER_TOOLS when it
-# spawns a gateway with this feature turned on in its settings; every computer_*
+# set this. `computer.enabled` is YAML-only; MONKEYBOT_COMPUTER_TOOLS is ignored.
+# Turn it on here for a local macOS gateway; every computer_*
 # call still asks for approval by default (a built-in permissions.yaml baseline,
 # not configurable here) and "Always allow" is scoped to the exact action, not
 # the whole tool. See monkeybot_config/permissions.yaml and
@@ -237,7 +240,7 @@ sandbox:
 scheduler:
   # When true, run the tick worker in-process on the gateway (dev-friendly).
   # Production: leave false and run `python -m monkeybot.scheduler` as a separate process.
-  # Env override: MONKEYBOT_SCHEDULER_ENABLED (1 | true | yes | on).
+  # YAML only. On only for 1, true, yes, or on. MONKEYBOT_SCHEDULER_ENABLED is ignored.
   enabled: false
 
 # Background verifier (YAML-only). Off by default: ledger costs one model call
@@ -266,7 +269,7 @@ scheduler:
 #   # First file found under workspace_root is injected into the prompt (12k chars max):
 #   project_instructions_files: [AGENTS.md, CLAUDE.md, .monkeybot/AGENTS.md]
 
-# Optional JSON for model.provider: fake tests (env: MONKEYBOT_FAKE_PROVIDER_EVENTS)
+# Optional JSON for model.provider: fake tests. YAML only; MONKEYBOT_FAKE_PROVIDER_EVENTS is ignored.
 # fake_provider:
 #   events_json: '[[]]'
 

@@ -30,9 +30,14 @@ from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.coding.verification_gate import VerificationGate
 from monkeybot.core.config.runtime_env import (
     CODING_DIFF_KEY,
+    COMPUTER_ENABLED_DIFF_KEY,
+    FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
+    TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
+    WEB_SEARCH_BACKEND_DIFF_KEY,
+    WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
     ConfigTier,
 )
 from monkeybot.core.config.settings import (
@@ -51,9 +56,11 @@ from monkeybot.core.config.snapshot import (
     context_window_tokens,
     current_env,
     current_env_or_none,
-    env_flag,
     env_value,
     get_config_store,
+    resolve_fake_provider_events,
+    resolve_todo_list_enabled,
+    resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import LoopsToolRegistry, TurnContext, build_context
 from monkeybot.core.context.common import text_from_blocks
@@ -213,7 +220,7 @@ _PROVIDER_REBUILD_KEYS = frozenset(
         "VERTEX_AI_LOCATION",
         "ANTHROPIC_VERTEX_PROJECT_ID",
         "ANTHROPIC_VERTEX_REGION",
-        "MONKEYBOT_FAKE_PROVIDER_EVENTS",
+        FAKE_PROVIDER_EVENTS_DIFF_KEY,
     }
 )
 
@@ -323,7 +330,7 @@ class GatewayRuntime:
         try:
             backend_ws = _build_web_search_backend(cfg)
             if backend_ws is not None:
-                self.web_search_tool = WebSearchTool(backend_ws)
+                self.web_search_tool = WebSearchTool(backend_ws, cfg=cfg)
                 logger.info("web search enabled: backend=%s", backend_ws.name)
             else:
                 self.web_search_tool = None
@@ -559,11 +566,11 @@ class GatewayRuntime:
         inspector_keys = {
             "COMMAND_ALLOWLIST_CONFIG",
             "PERMISSION_CONFIG",
-            "MONKEYBOT_TOOL_DENIED_PATTERNS",
-            "MONKEYBOT_COMPUTER_TOOLS",
+            TOOLS_DENIED_PATTERNS_DIFF_KEY,
+            COMPUTER_ENABLED_DIFF_KEY,
             "MONKEYBOT_APPROVALS_CONFIG",
         }
-        web_search_keys = {"WEB_SEARCH_BACKEND", "WEB_SEARCH_MAX_RESULTS"}
+        web_search_keys = {WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY}
         if diff.changed_env_keys & provider_keys:
             self.build_provider(cfg)
             applied.extend(sorted(diff.changed_env_keys & provider_keys))
@@ -983,12 +990,14 @@ def _default_agent_path(bus: SessionBus) -> Path:
     return Path(env)
 
 
-def _scripted_fake_provider() -> Provider:
+def _scripted_fake_provider(cfg: RuntimeConfig | None = None) -> Provider:
     """Deterministic provider for ``MODEL_PROVIDER=fake`` (tests and local dev)."""
     scripted = scripted_provider_from_env()
     if scripted is not None:
         return scripted
-    raw = current_env("MONKEYBOT_FAKE_PROVIDER_EVENTS", "")
+    raw = resolve_fake_provider_events(
+        cfg if cfg is not None else get_config_store().current_or_none()
+    )
     if not raw:
         return ScriptedFakeProvider(
             [
@@ -1042,7 +1051,7 @@ def _resolve_provider(cfg: RuntimeConfig | None = None) -> Provider:
         env_value(snap, "MODEL_PROVIDER", "google_vertexai") or "google_vertexai"
     )
     if mode == "fake":
-        return _scripted_fake_provider()
+        return _scripted_fake_provider(snap)
     return get_provider_config(provider=mode, config=snap).provider
 
 
@@ -1345,7 +1354,7 @@ class GatewayLoopPort:
             extra_tools: list[Any] = [web_search_tool] if web_search_tool is not None else []
             extra_tools.extend(computer_tools)
             todo_store = None
-            if env_flag(cfg, "MONKEYBOT_TODO_LIST_ENABLED", default=True):
+            if resolve_todo_list_enabled(cfg):
                 if bus.todo_store is None:
                     bus.todo_store = TodoListStore(session_id, workspace_root=workspace_root)
                     await bus.todo_store.hydrate_from_disk()
@@ -1579,15 +1588,10 @@ def _cors_allow_origins() -> list[str]:
 
 
 def _tool_denied_patterns(cfg: RuntimeConfig | None = None) -> list[str]:
-    """Substring deny list for :class:`RulesInspector`. Empty ``MONKEYBOT_TOOL_DENIED_PATTERNS`` disables."""
-    raw: str | None
-    if cfg is not None:
-        raw = cfg.env_values.get("MONKEYBOT_TOOL_DENIED_PATTERNS")
-    else:
-        raw = current_env_or_none("MONKEYBOT_TOOL_DENIED_PATTERNS")
-    if raw is None:
-        return ["rm -rf", "/etc/passwd", "DROP TABLE"]
-    return [p.strip() for p in raw.split(",") if p.strip()]
+    """Substring deny list for :class:`RulesInspector`. An empty YAML list disables it."""
+    if cfg is None:
+        cfg = get_config_store().current_or_none()
+    return resolve_tool_denied_patterns(cfg)
 
 
 async def _startup(fastapi_app: FastAPI) -> None:
@@ -1637,7 +1641,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
     if vertex_gs:
         logger.info("vertex google_search grounding enabled")
     if gateway_runtime.web_search_tool is None and not vertex_gs:
-        logger.info("web search disabled (WEB_SEARCH_BACKEND=none)")
+        logger.info("web search disabled (web_search.backend=none)")
 
     try:
         if not memory_enabled_from_config():

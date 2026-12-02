@@ -53,6 +53,7 @@ def test_scheduler_enabled_yaml_applies_and_enables_scheduler(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
     from monkeybot.scheduler.engine import scheduler_enabled_from_env
 
     monkeypatch.chdir(tmp_path)
@@ -64,14 +65,18 @@ def test_scheduler_enabled_yaml_applies_and_enables_scheduler(
     )
     monkeypatch.delenv("MONKEYBOT_SCHEDULER_ENABLED", raising=False)
     runtime_env.apply_monkeybot_runtime_env()
-    assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") == "true"
+    assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") is None
+    assert "MONKEYBOT_SCHEDULER_ENABLED" not in get_config_store().current().env_values
+    assert get_config_store().current().tools.scheduler_enabled == "true"
     assert scheduler_enabled_from_env() is True
 
 
-def test_scheduler_enabled_explicit_env_wins_over_yaml(
+def test_scheduler_enabled_leftover_env_is_ignored(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
     from monkeybot.scheduler.engine import scheduler_enabled_from_env
 
     monkeypatch.chdir(tmp_path)
@@ -82,9 +87,48 @@ def test_scheduler_enabled_explicit_env_wins_over_yaml(
         encoding="utf-8",
     )
     monkeypatch.setenv("MONKEYBOT_SCHEDULER_ENABLED", "false")
-    runtime_env.apply_monkeybot_runtime_env()
+    with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+        runtime_env.apply_monkeybot_runtime_env()
+        runtime_env.apply_monkeybot_runtime_env()
     assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") == "false"
-    assert scheduler_enabled_from_env() is False
+    assert get_config_store().current().tools.scheduler_enabled == "true"
+    assert scheduler_enabled_from_env() is True
+    assert caplog.text.count("MONKEYBOT_SCHEDULER_ENABLED is ignored") == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "stored", "enabled"),
+    [
+        ("scheduler:\n  enabled: true\n", "true", True),
+        ("scheduler:\n  enabled: false\n", "false", False),
+        ("scheduler:\n  enabled: yes\n", "true", True),
+        ('scheduler:\n  enabled: "yes"\n', "yes", True),
+        ('scheduler:\n  enabled: "on"\n', "on", True),
+        ("scheduler:\n  enabled: 1\n", "1", True),
+        ("scheduler:\n  enabled: 0\n", "0", False),
+        ('scheduler:\n  enabled: "no"\n', "no", False),
+        ("model:\n  provider: fake\n", None, False),
+    ],
+)
+def test_scheduler_enabled_yaml_tokens(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+    stored: str | None,
+    enabled: bool,
+) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+    from monkeybot.scheduler.engine import scheduler_enabled_from_env
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(body, encoding="utf-8")
+    monkeypatch.delenv("MONKEYBOT_SCHEDULER_ENABLED", raising=False)
+    runtime_env.apply_monkeybot_runtime_env()
+    assert get_config_store().current().tools.scheduler_enabled == stored
+    assert scheduler_enabled_from_env() is enabled
+    assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") is None
 
 
 def test_google_cloud_project_wins_over_yaml_gcp_project_id(
@@ -295,13 +339,18 @@ def test_paths_workspace_root_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
 
 def test_computer_enabled_yaml_applies(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
     monkeypatch.chdir(tmp_path)
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
     (cfg_dir / "monkeybot.yaml").write_text("computer:\n  enabled: true\n", encoding="utf-8")
     monkeypatch.delenv("MONKEYBOT_COMPUTER_TOOLS", raising=False)
     runtime_env.apply_monkeybot_runtime_env()
-    assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") == "true"
+    cfg = get_config_store().current()
+    assert cfg.tools.computer_enabled == "true"
+    assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") is None
+    assert "MONKEYBOT_COMPUTER_TOOLS" not in cfg.env_values
 
 
 def test_paths_approvals_config_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -458,7 +507,11 @@ def test_compression_ratios_not_mapped_from_yaml(
     assert os.environ.get("MONKEYBOT_PRESSURE_AGGRESSIVE_RATIO") is None
 
 
-def test_denied_patterns_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_denied_patterns_list_stays_in_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
     monkeypatch.chdir(tmp_path)
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
@@ -466,9 +519,74 @@ def test_denied_patterns_list(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
         "tools:\n  denied_patterns:\n    - one\n    - two\n",
         encoding="utf-8",
     )
-    monkeypatch.delenv("MONKEYBOT_TOOL_DENIED_PATTERNS", raising=False)
+    monkeypatch.setenv("MONKEYBOT_TOOL_DENIED_PATTERNS", "from-env")
     runtime_env.apply_monkeybot_runtime_env()
-    assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") == "one,two"
+    assert os.environ.get("MONKEYBOT_TOOL_DENIED_PATTERNS") == "from-env"
+    assert get_config_store().current().tools.denied_patterns == ("one", "two")
+
+
+def test_todo_list_stays_in_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(
+        "todo_list:\n  enabled: true\n  mirror_to_disk: false\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_ENABLED", "false")
+    monkeypatch.setenv("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK", "true")
+    runtime_env.apply_monkeybot_runtime_env()
+    cfg = get_config_store().current()
+    assert os.environ.get("MONKEYBOT_TODO_LIST_ENABLED") == "false"
+    assert os.environ.get("MONKEYBOT_TODO_LIST_MIRROR_TO_DISK") == "true"
+    assert cfg.tools.todo_list_enabled == "true"
+    assert cfg.tools.todo_list_mirror_to_disk == "false"
+    assert "MONKEYBOT_TODO_LIST_ENABLED" not in cfg.env_values
+    assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in cfg.env_values
+
+
+def test_resume_thinking_budget_stays_in_yaml(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(
+        "compression:\n  resume_thinking_budget: 64\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MONKEYBOT_RESUME_THINKING_BUDGET", "from-env")
+    runtime_env.apply_monkeybot_runtime_env()
+    cfg = get_config_store().current()
+    assert os.environ.get("MONKEYBOT_RESUME_THINKING_BUDGET") == "from-env"
+    assert cfg.tools.resume_thinking_budget == "64"
+    assert "MONKEYBOT_RESUME_THINKING_BUDGET" not in cfg.env_values
+
+
+def test_web_search_settings_stay_in_yaml(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from monkeybot.core.config.snapshot import get_config_store
+
+    monkeypatch.chdir(tmp_path)
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    (cfg_dir / "monkeybot.yaml").write_text(
+        "web_search:\n  backend: firecrawl\n  max_results: 2\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WEB_SEARCH_BACKEND", "none")
+    monkeypatch.setenv("WEB_SEARCH_MAX_RESULTS", "9")
+    runtime_env.apply_monkeybot_runtime_env()
+    cfg = get_config_store().current()
+    assert os.environ.get("WEB_SEARCH_BACKEND") == "none"
+    assert os.environ.get("WEB_SEARCH_MAX_RESULTS") == "9"
+    assert cfg.tools.web_search_backend == "firecrawl"
+    assert cfg.tools.web_search_max_results == "2"
+    assert "WEB_SEARCH_BACKEND" not in cfg.env_values
+    assert "WEB_SEARCH_MAX_RESULTS" not in cfg.env_values
 
 
 def test_apply_is_idempotent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

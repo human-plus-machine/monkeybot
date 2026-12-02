@@ -43,15 +43,33 @@ def _build(
     command_allowlist: Path,
     denied: str | None = None,
 ) -> GatewayRuntime:
+    from monkeybot.core.config import (
+        apply_monkeybot_runtime_env,
+        reset_runtime_env_state_for_tests,
+    )
+    from monkeybot.core.config.snapshot import RuntimeConfig, get_config_store
+
+    reset_runtime_env_state_for_tests()
     monkeypatch.setattr(
         "monkeybot.gateway.sse.app.should_enable_computer_tools", lambda _cfg=None: False
     )
-    if denied is None:
-        monkeypatch.delenv("MONKEYBOT_TOOL_DENIED_PATTERNS", raising=False)
-    else:
-        monkeypatch.setenv("MONKEYBOT_TOOL_DENIED_PATTERNS", denied)
+    monkeypatch.delenv("MONKEYBOT_TOOL_DENIED_PATTERNS", raising=False)
+    cfg: RuntimeConfig | None = None
+    if denied is not None:
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir(exist_ok=True)
+        patterns = [part.strip() for part in denied.split(",") if part.strip()]
+        if patterns:
+            lines = "\n".join(f"    - {part!r}" for part in patterns)
+            body = f"model:\n  provider: fake\ntools:\n  denied_patterns:\n{lines}\n"
+        else:
+            body = "model:\n  provider: fake\ntools:\n  denied_patterns: []\n"
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(body, encoding="utf-8")
+        apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+        cfg = get_config_store().current()
     runtime = GatewayRuntime()
-    runtime.build_inspectors(_layout(tmp_path, command_allowlist=command_allowlist))
+    runtime.build_inspectors(_layout(tmp_path, command_allowlist=command_allowlist), cfg)
     return runtime
 
 
@@ -854,3 +872,31 @@ async def test_rebuild_hooks_registers_evidence_guard_without_memory(tmp_path: P
     assert turn.inject_text is not None
     assert "Evidence path correction" in turn.inject_text
     assert "src/missing.ts" in turn.inject_text
+
+
+def test_rebuild_live_slices_web_search_uses_yaml_diff_keys() -> None:
+    from monkeybot.core.config.runtime_env import (
+        WEB_SEARCH_BACKEND_DIFF_KEY,
+        WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
+        ConfigTier,
+    )
+    from monkeybot.core.config.snapshot import ConfigDiff
+
+    runtime = GatewayRuntime()
+    seen: list[object] = []
+
+    def _record(cfg: object) -> None:
+        seen.append(cfg)
+
+    runtime.build_web_search = _record  # type: ignore[method-assign]
+    sentinel = type("Cfg", (), {"revision": 1})()
+    diff = ConfigDiff(
+        noop=False,
+        changed_env_keys=frozenset({WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY}),
+        changed_content=frozenset(),
+        tiers=frozenset({ConfigTier.REBUILD}),
+    )
+    applied, error = runtime._rebuild_live_slices(sentinel, diff, None, None)  # type: ignore[arg-type]
+    assert error is None
+    assert seen == [sentinel]
+    assert applied == [WEB_SEARCH_BACKEND_DIFF_KEY, WEB_SEARCH_MAX_RESULTS_DIFF_KEY]
