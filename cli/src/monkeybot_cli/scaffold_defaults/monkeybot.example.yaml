@@ -240,7 +240,7 @@ sandbox:
 scheduler:
   # When true, run the tick worker in-process on the gateway (dev-friendly).
   # Production: leave false and run `python -m monkeybot.scheduler` as a separate process.
-  # Env override: MONKEYBOT_SCHEDULER_ENABLED (1 | true | yes | on).
+  # YAML only. On only for 1, true, yes, or on. MONKEYBOT_SCHEDULER_ENABLED is ignored.
   enabled: false
 
 # Background verifier (YAML-only). Off by default: ledger costs one model call

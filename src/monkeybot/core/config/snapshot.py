@@ -42,6 +42,7 @@ from monkeybot.core.config.runtime_env import (
     ENV_TIERS,
     MEMORY_ENABLED_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
+    SCHEDULER_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
     TODO_LIST_ENABLED_DIFF_KEY,
     TODO_LIST_MIRROR_DIFF_KEY,
@@ -60,6 +61,7 @@ from monkeybot.core.config.runtime_env import (
     warn_ignored_computer_tools_env,
     warn_ignored_memory_hook_env,
     warn_ignored_resume_thinking_budget_env,
+    warn_ignored_scheduler_enabled_env,
     warn_ignored_todo_list_env,
     warn_ignored_tool_denied_patterns_env,
     warn_ignored_web_search_env,
@@ -630,6 +632,7 @@ def build_runtime_config(
     warn_ignored_memory_hook_env()
     warn_ignored_tool_denied_patterns_env()
     warn_ignored_resume_thinking_budget_env()
+    warn_ignored_scheduler_enabled_env()
     warn_ignored_todo_list_env()
     warn_ignored_web_search_env()
     warn_ignored_computer_tools_env()
@@ -653,6 +656,7 @@ def build_runtime_config(
             env_values,
             denied_patterns=_denied_patterns_from_doc(merged),
             resume_thinking_budget=_resume_thinking_budget_from_doc(merged),
+            scheduler_enabled=_scheduler_enabled_from_doc(merged),
             todo_list_enabled=_todo_list_scalar(merged, "enabled"),
             todo_list_mirror_to_disk=_todo_list_scalar(merged, "mirror_to_disk"),
             web_search_backend=_web_search_scalar(merged, "backend"),
@@ -738,6 +742,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
         changed_content.add("resume_thinking_budget")
         changed_env.add(RESUME_THINKING_BUDGET_DIFF_KEY)
+    if old.tools.scheduler_enabled != new.tools.scheduler_enabled:
+        changed_content.add("scheduler_enabled")
+        changed_env.add(SCHEDULER_ENABLED_DIFF_KEY)
     if old.tools.todo_list_enabled != new.tools.todo_list_enabled:
         changed_content.add("todo_list_enabled")
         changed_env.add(TODO_LIST_ENABLED_DIFF_KEY)
@@ -766,6 +773,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.REBUILD)
     if RESUME_THINKING_BUDGET_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
+    if SCHEDULER_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
     if TODO_LIST_ENABLED_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
     if TODO_LIST_MIRROR_DIFF_KEY in changed_env:
@@ -978,6 +987,7 @@ def _snapshot_with_env(
             merged,
             denied_patterns=cfg.tools.denied_patterns,
             resume_thinking_budget=cfg.tools.resume_thinking_budget,
+            scheduler_enabled=cfg.tools.scheduler_enabled,
             todo_list_enabled=cfg.tools.todo_list_enabled,
             todo_list_mirror_to_disk=cfg.tools.todo_list_mirror_to_disk,
             web_search_backend=cfg.tools.web_search_backend,
@@ -1107,6 +1117,14 @@ def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
     return text
 
 
+def _scheduler_enabled_from_doc(doc: Mapping[str, Any]) -> str | None:
+    """Parse ``scheduler.enabled``. ``None`` means the key was omitted."""
+    scheduler = doc.get("scheduler")
+    if not isinstance(scheduler, dict) or "enabled" not in scheduler:
+        return None
+    return _scalar_to_env(scheduler.get("enabled"))
+
+
 _TODO_LIST_OFF = frozenset({"0", "false", "no", "off"})
 
 
@@ -1180,6 +1198,7 @@ def _tools_from_env(
     *,
     denied_patterns: tuple[str, ...] | None = None,
     resume_thinking_budget: str | None = None,
+    scheduler_enabled: str | None = None,
     todo_list_enabled: str | None = None,
     todo_list_mirror_to_disk: str | None = None,
     web_search_backend: str | None = None,
@@ -1205,7 +1224,7 @@ def _tools_from_env(
         sandbox_await_default_wait_seconds=env.get("SANDBOX_AWAIT_DEFAULT_WAIT_SECONDS"),
         sandbox_await_max_wait_seconds=env.get("SANDBOX_AWAIT_MAX_WAIT_SECONDS"),
         sandbox_prewarm=env.get("SANDBOX_PREWARM"),
-        scheduler_enabled=env.get("MONKEYBOT_SCHEDULER_ENABLED"),
+        scheduler_enabled=scheduler_enabled,
     )
 
 

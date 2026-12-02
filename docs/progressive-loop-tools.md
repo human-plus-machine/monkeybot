@@ -17,7 +17,7 @@
 |-----|---------|
 | *(default)* | Loop progressive tools hidden until `enable_loops` |
 | `DB_URL` / `paths.db_url` | Required for `enable_loops` / `start_loop` |
-| `MONKEYBOT_SCHEDULER_ENABLED` | Scheduler worker must run for ticks to fire |
+| `scheduler.enabled` | In-process scheduler. YAML only; `MONKEYBOT_SCHEDULER_ENABLED` is ignored. The worker must run for ticks to fire. |
 
 ## Why
 

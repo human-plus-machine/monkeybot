@@ -3137,7 +3137,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 _built_in_tool_error(
                     "policy",
                     "scheduled loops require durable storage (DB_URL: sqlite, postgresql, or firestore)",
-                    "Configure paths.db_url in monkeybot.yaml and enable MONKEYBOT_SCHEDULER_ENABLED=1 on the gateway.",
+                    "Configure paths.db_url in monkeybot.yaml and set scheduler.enabled: true on the gateway.",
                     {},
                 ),
             )
@@ -3237,7 +3237,7 @@ class CoreToolExecutor(ToolExecutorPort):
                     "max_runtime_ms": row.max_runtime_ms,
                     "message": (
                         "Scheduled loop registered. The scheduler worker will fire the prompt "
-                        "on each tick when MONKEYBOT_SCHEDULER_ENABLED=1 or the standalone "
+                        "on each tick when scheduler.enabled is true or the standalone "
                         "scheduler worker is running."
                     ),
                 }

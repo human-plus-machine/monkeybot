@@ -54,8 +54,9 @@ class TestEnvMap:
         assert ENV_MAP[("sandbox", "server_url")] == "SANDBOX_SERVER_URL"
         assert ENV_MAP[("sandbox", "image")] == "SANDBOX_IMAGE"
 
-    def test_scheduler_enabled_in_env_map(self) -> None:
-        assert ENV_MAP[("scheduler", "enabled")] == "MONKEYBOT_SCHEDULER_ENABLED"
+    def test_scheduler_enabled_is_yaml_only(self) -> None:
+        assert ("scheduler", "enabled") not in ENV_MAP
+        assert "MONKEYBOT_SCHEDULER_ENABLED" not in ENV_SPEC
 
     def test_vertex_google_search_not_in_env_map(self) -> None:
         """Config-file only (like paths.auto_schema) — no env var override."""
@@ -330,6 +331,47 @@ class TestTodoListConfig:
             assert ConfigTier.REBUILD not in diff.tiers
             assert "MONKEYBOT_TODO_LIST_ENABLED" not in diff.changed_env_keys
             assert "MONKEYBOT_TODO_LIST_MIRROR_TO_DISK" not in diff.changed_env_keys
+        finally:
+            reset_runtime_env_state_for_tests()
+
+
+class TestSchedulerEnabledConfig:
+    def test_reload_tracks_yaml_not_env(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from monkeybot.core.config.runtime_env import SCHEDULER_ENABLED_DIFF_KEY
+        from monkeybot.core.config.snapshot import get_config_store, overlay_env_values
+        from monkeybot.scheduler.engine import scheduler_enabled_from_env
+
+        monkeypatch.setenv("MONKEYBOT_SCHEDULER_ENABLED", "false")
+        cfg_dir = tmp_path / "monkeybot_config"
+        cfg_dir.mkdir()
+        yaml_path = cfg_dir / "monkeybot.yaml"
+        yaml_path.write_text(
+            "model:\n  provider: fake\nscheduler:\n  enabled: true\n",
+            encoding="utf-8",
+        )
+        reset_runtime_env_state_for_tests()
+        try:
+            with caplog.at_level("WARNING", logger="monkeybot.core.config.runtime_env"):
+                apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+            current = get_config_store().current()
+            assert current.tools.scheduler_enabled == "true"
+            assert os.environ.get("MONKEYBOT_SCHEDULER_ENABLED") == "false"
+            assert "MONKEYBOT_SCHEDULER_ENABLED" not in current.env_values
+            assert scheduler_enabled_from_env() is True
+            assert "MONKEYBOT_SCHEDULER_ENABLED is ignored" in caplog.text
+            overlay_env_values({"PORT": "9"})
+            assert get_config_store().current().tools.scheduler_enabled == "true"
+            yaml_path.write_text(
+                "model:\n  provider: fake\nscheduler:\n  enabled: false\n",
+                encoding="utf-8",
+            )
+            prepared, diff = get_config_store().prepare_reload()
+            assert prepared.tools.scheduler_enabled == "false"
+            assert SCHEDULER_ENABLED_DIFF_KEY in diff.changed_env_keys
+            assert ConfigTier.REBUILD in diff.tiers
+            assert "MONKEYBOT_SCHEDULER_ENABLED" not in diff.changed_env_keys
         finally:
             reset_runtime_env_state_for_tests()
 

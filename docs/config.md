@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `web_search.backend`, `web_search.max_results`, and `computer.enabled`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, and `computer.enabled`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -260,7 +260,7 @@ Loops are registered at runtime by the agent or the API. There is no static job 
 
 | Key | Type | Default | Env | Tier | Purpose |
 |---|---|---|---|---|---|
-| `scheduler.enabled` | bool | `false`. On only when the value is `1`, `true`, `yes`, or `on`. | `MONKEYBOT_SCHEDULER_ENABLED` | rebuild | Run the tick worker inside the gateway. Production usually leaves this `false` and runs `python -m monkeybot.scheduler`. Needs `paths.db_url`. |
+| `scheduler.enabled` | bool | `false`. On only when the value is `1`, `true`, `yes`, or `on`. | YAML only. `MONKEYBOT_SCHEDULER_ENABLED` is ignored | rebuild | Run the tick worker inside the gateway. Production usually leaves this `false` and runs `python -m monkeybot.scheduler`. Needs `paths.db_url`. |
 
 `goals.interval` shares the scheduler floor. These worker knobs are environment-only: `MONKEYBOT_SCHEDULER_MIN_INTERVAL_MS` (default `5000`), `MONKEYBOT_SCHEDULER_POLL_INTERVAL_S` (default `5`), `MONKEYBOT_SCHEDULER_CONCURRENCY` (default `1`), `MONKEYBOT_SCHEDULER_WORKER_ID`.
 
