@@ -62,6 +62,7 @@ from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
 from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector, ToolInspector
 from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import try_load_permission_inspector
+from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.web_search import WebSearchTool
 from monkeybot.web_search import build_backend as _build_web_search_backend
@@ -402,6 +403,8 @@ async def _async_main() -> None:
             logger.info("command tiers missing (%s); allowing all tool calls", tiers_path)
         except Exception:
             logger.exception("command tier load failed")
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        inspectors.append(PythonScreenInspector())
 
         rules_patterns = resolve_tool_denied_patterns(get_config_store().current_or_none())
         if rules_patterns:
