@@ -251,6 +251,54 @@ class CodingConfig:
 _DEFAULT_CODING_CONFIG = CodingConfig()
 
 
+# Python calls that leave the run_command policy: they start processes or delete trees
+# without the argv ever reaching the command allowlist or deny_patterns.
+DEFAULT_WSP_DENY_CALLS: tuple[str, ...] = (
+    "os.system",
+    "os.popen",
+    "os.exec*",
+    "os.spawn*",
+    "os.posix_spawn*",
+    "subprocess.*",
+    "pty.spawn",
+    "shutil.rmtree",
+)
+WSP_ON_UNREADABLE: tuple[str, ...] = ("deny", "allow")
+_WSP_CALL_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*(\.\*|\*)?")
+
+
+@dataclass(frozen=True)
+class WspPythonScreenConfig:
+    """``wsp.python_screen`` — AST screen of the Python a ``run_command`` executes."""
+
+    enabled: bool = False
+    on_unreadable: str = "deny"
+    max_script_bytes: int = 1024 * 1024
+    deny_calls: tuple[str, ...] = DEFAULT_WSP_DENY_CALLS
+    deny_imports: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class WspMemoryGuardConfig:
+    """``wsp.memory_guard`` — RSS cap on the process tree of a local ``run_command``."""
+
+    enabled: bool = False
+    limit_mb: int = 4096
+    poll_seconds: float = 2.0
+
+
+@dataclass(frozen=True)
+class WspConfig:
+    """YAML-only ``wsp:`` section (pieces ported from wsp_harness). Absent → every flag off."""
+
+    enabled: bool = False
+    python_screen: WspPythonScreenConfig = field(default_factory=WspPythonScreenConfig)
+    memory_guard: WspMemoryGuardConfig = field(default_factory=WspMemoryGuardConfig)
+
+
+_DEFAULT_WSP_CONFIG = WspConfig()
+
+
 @dataclass(frozen=True)
 class ProviderConfig:
     """Native streaming Provider plus model id."""
@@ -982,6 +1030,118 @@ def get_goals_config(
         return config.goals
     _, doc = load_monkeybot_yaml_dict(config_path)
     return goals_config_from_section(_goals_section(doc))
+
+
+def _wsp_section(doc: dict[str, Any]) -> dict[str, Any]:
+    """Return the ``wsp:`` mapping, or empty dict when absent."""
+    section = doc.get("wsp")
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"wsp must be a mapping, got {type(section).__name__}")
+    return section
+
+
+def _wsp_nested(section: dict[str, Any], key: str) -> dict[str, Any]:
+    raw = section.get(key)
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ConfigError(f"wsp.{key} must be a mapping, got {type(raw).__name__}")
+    return raw
+
+
+def _wsp_name_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A list of dotted Python names, each optionally ending in ``*``. Empty list allowed."""
+    if raw is None:
+        return default
+    if not isinstance(raw, list):
+        raise ConfigError(f"{label} must be a list of dotted names, got {raw!r}")
+    out: list[str] = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, str) or not _WSP_CALL_PATTERN.fullmatch(item.strip()):
+            raise ConfigError(
+                f"{label}[{index}] must be a dotted Python name with an optional trailing *, "
+                f"got {item!r}"
+            )
+        out.append(item.strip())
+    return tuple(out)
+
+
+def wsp_config_from_section(section: dict[str, Any]) -> WspConfig:
+    """Parse a ``wsp:`` mapping into :class:`WspConfig`.
+
+    Omitted nested ``enabled`` flags inherit ``wsp.enabled``; an explicit
+    ``enabled: false`` still opts a nested feature out.
+    """
+    defaults = _DEFAULT_WSP_CONFIG
+    if not section:
+        return defaults
+    parent_on = _verifier_bool(section.get("enabled"), "wsp.enabled", defaults.enabled)
+    screen_raw = _wsp_nested(section, "python_screen")
+    guard_raw = _wsp_nested(section, "memory_guard")
+    on_unreadable = _verifier_str(
+        screen_raw.get("on_unreadable"),
+        "wsp.python_screen.on_unreadable",
+        defaults.python_screen.on_unreadable,
+    )
+    if on_unreadable not in WSP_ON_UNREADABLE:
+        raise ConfigError(
+            f"wsp.python_screen.on_unreadable must be one of {WSP_ON_UNREADABLE}, "
+            f"got {on_unreadable!r}"
+        )
+    return WspConfig(
+        enabled=parent_on,
+        python_screen=WspPythonScreenConfig(
+            enabled=_verifier_bool(
+                screen_raw.get("enabled"), "wsp.python_screen.enabled", parent_on
+            ),
+            on_unreadable=on_unreadable,
+            max_script_bytes=_verifier_int(
+                screen_raw.get("max_script_bytes"),
+                "wsp.python_screen.max_script_bytes",
+                defaults.python_screen.max_script_bytes,
+                min_value=1024,
+            ),
+            deny_calls=_wsp_name_list(
+                screen_raw.get("deny_calls"),
+                "wsp.python_screen.deny_calls",
+                defaults.python_screen.deny_calls,
+            ),
+            deny_imports=_wsp_name_list(
+                screen_raw.get("deny_imports"),
+                "wsp.python_screen.deny_imports",
+                defaults.python_screen.deny_imports,
+            ),
+        ),
+        memory_guard=WspMemoryGuardConfig(
+            enabled=_verifier_bool(guard_raw.get("enabled"), "wsp.memory_guard.enabled", parent_on),
+            limit_mb=_verifier_int(
+                guard_raw.get("limit_mb"),
+                "wsp.memory_guard.limit_mb",
+                defaults.memory_guard.limit_mb,
+                min_value=64,
+            ),
+            poll_seconds=_verifier_float(
+                guard_raw.get("poll_seconds"),
+                "wsp.memory_guard.poll_seconds",
+                defaults.memory_guard.poll_seconds,
+                min_value=0.5,
+            ),
+        ),
+    )
+
+
+def get_wsp_config(
+    config_path: str | None = None,
+    *,
+    config: RuntimeConfig | None = None,
+) -> WspConfig:
+    """``wsp:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
+    if config is not None:
+        return config.wsp
+    _, doc = load_monkeybot_yaml_dict(config_path)
+    return wsp_config_from_section(_wsp_section(doc))
 
 
 def get_verifier_config(
