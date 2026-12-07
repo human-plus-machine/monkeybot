@@ -21,6 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from regression.t4.paired import paired_change
 from regression.t4.preflight import AGENT_CONFIG, agent_model
 from regression.t4.report import SUITES_DIR, run_suite
 from regression.t4.scenario_loader import load_suite
@@ -326,7 +327,28 @@ def compare(paths: list[str]) -> str:
             f"{sum(row['mean_tokens'] * row['runs'] for row in doc['scenarios'].values()) / max(runs, 1):,.0f}"
         )
     lines.append("| mean tokens / run | " + " | ".join(tokens) + " |")
+    if len(docs) == 2:
+        lines += ["", _paired_pass_rate(docs[0], docs[1])]
     return "\n".join(lines)
+
+
+def _paired_pass_rate(first: dict[str, Any], second: dict[str, Any]) -> str:
+    """Paired change in per-scenario pass rate, second run vs first, with a 95% CI."""
+    shared = sorted(set(first["scenarios"]) & set(second["scenarios"]))
+
+    def rate(row: dict[str, Any]) -> float:
+        return row["passed"] / row["runs"] if row["runs"] else 0.0
+
+    change = paired_change(
+        [rate(first["scenarios"][sid]) for sid in shared],
+        [rate(second["scenarios"][sid]) for sid in shared],
+    )
+    if change is None:
+        return "Paired pass-rate change: no scenarios in both runs."
+    return (
+        f"Paired pass-rate change ({second['label']} vs {first['label']}, "
+        f"{len(shared)} scenarios): {change.describe()}"
+    )
 
 
 def _config_slug(raw: str | None) -> str | None:
