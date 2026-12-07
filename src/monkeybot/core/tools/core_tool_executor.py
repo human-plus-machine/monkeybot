@@ -2476,6 +2476,11 @@ class CoreToolExecutor(ToolExecutorPort):
                 # runs in a container that already isolates the host filesystem.
                 jail_roots = self._jail_roots(ctx, cmd)
                 execute_kwargs["jail_roots"] = jail_roots
+                # Host processes only: a sandbox container has its own memory limit.
+                guard_cfg = ctx.config.wsp.memory_guard if ctx.config is not None else None
+                if guard_cfg is not None and guard_cfg.enabled:
+                    execute_kwargs["memory_limit_bytes"] = guard_cfg.limit_mb * 1024 * 1024
+                    execute_kwargs["memory_poll_seconds"] = guard_cfg.poll_seconds
                 # Same boundary: default caches live under the denied home.
                 # The container path keeps the host environment instead, and so
                 # does a host where the jail fails open (~/.cache is reachable).

@@ -122,6 +122,22 @@ def test_build_inspectors_tiers_file_present(
     assert runtime.run_command_allowed_commands == ["echo"]
 
 
+@pytest.mark.parametrize("policy_present", [True, False])
+def test_build_inspectors_always_adds_python_screen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy_present: bool
+) -> None:
+    from monkeybot.core.tools.python_screen import PythonScreenInspector
+
+    policy = tmp_path / "command_allowlist.yaml"
+    if policy_present:
+        policy.write_text("allowed_commands:\n  - echo\n", encoding="utf-8")
+    runtime = _build(tmp_path, monkeypatch, command_allowlist=policy, denied="")
+    kinds = [type(i) for i in runtime.inspectors]
+    assert kinds.count(PythonScreenInspector) == 1
+    if policy_present:
+        assert kinds.index(PythonScreenInspector) == kinds.index(CommandTierInspector) + 1
+
+
 def _write_verifier_yaml(tmp_path: Path, body: str) -> Path:
     from monkeybot.core.config import apply_monkeybot_runtime_env
     from monkeybot.core.config.runtime_env import reset_runtime_env_state_for_tests

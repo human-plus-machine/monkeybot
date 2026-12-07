@@ -253,6 +253,90 @@ class UnscreenableScript(ValueError):
     """A shell script uses a construct the deny screening does not model (fail closed)."""
 
 
+@dataclass(frozen=True)
+class StdinSource:
+    """Text a shell feeds to a command's stdin: a heredoc, a here-string, or ``< file``.
+
+    ``owner`` is the prefix-stripped argv of the command that reads it; exactly one
+    of ``text`` / ``path`` is set.
+    """
+
+    owner: tuple[str, ...]
+    text: str | None = None
+    path: str | None = None
+
+
+_HEREDOC_PLACEHOLDER = "__MB_HEREDOC_{}__"
+_HEREDOC_PLACEHOLDER_RE = re.compile(r"^__MB_HEREDOC_(\d+)__$")
+_HEREDOC_DELIM_RE = re.compile(r"""-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()'"]+))""")
+
+
+def split_heredocs(script: str) -> tuple[str, list[str]]:
+    """Cut heredoc bodies out of ``script``.
+
+    Each ``<<DELIM`` / ``<<-DELIM`` operator becomes a placeholder token so the
+    command that owns it can be found after lexing; the body lines are dropped
+    from the returned script and returned in order. Here-strings (``<<<``) are
+    left alone. An unterminated heredoc raises ``UnscreenableScript``.
+    """
+    out: list[str] = []
+    bodies: list[str] = []
+    pending: list[tuple[str, bool]] = []  # (delimiter, strip leading tabs)
+    quote = ""
+    i = 0
+    n = len(script)
+    while i < n:
+        ch = script[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+            out.append(ch)
+        elif ch == "\\" and i + 1 < n:
+            out.append(script[i : i + 2])
+            i += 2
+            continue
+        elif not quote and script.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+            continue
+        elif not quote and script.startswith("<<", i):
+            match = _HEREDOC_DELIM_RE.match(script, i + 2)
+            if match is None:
+                raise UnscreenableScript("heredoc without a delimiter")
+            delim = match[1] if match[1] is not None else match[2] or match[3] or ""
+            pending.append((delim, script[i + 2 : i + 3] == "-"))
+            out.append(" " + _HEREDOC_PLACEHOLDER.format(len(bodies) + len(pending) - 1) + " ")
+            i = match.end()
+            continue
+        elif ch == "\n" and not quote and pending:
+            out.append("\n")
+            i += 1
+            for delim, strip_tabs in pending:
+                body: list[str] = []
+                while True:
+                    if i >= n:
+                        raise UnscreenableScript("unterminated heredoc")
+                    end = script.find("\n", i)
+                    line = script[i:] if end == -1 else script[i:end]
+                    i = n if end == -1 else end + 1
+                    if strip_tabs:
+                        line = line.lstrip("\t")  # ``<<-`` strips leading tabs, as bash does
+                    if line == delim:
+                        break
+                    body.append(line)
+                bodies.append("\n".join(body))
+            pending = []
+            continue
+        else:
+            if ch in "'\"" and (not quote or quote == ch):
+                quote = "" if quote else ch
+            out.append(ch)
+        i += 1
+    if pending:
+        raise UnscreenableScript("unterminated heredoc")
+    return "".join(out), bodies
+
+
 def _scan_script(script: str) -> tuple[str, str]:
     """``(separated, substitutable)`` views of ``script`` from one quote-aware pass.
 
@@ -302,14 +386,24 @@ def _scan_script(script: str) -> tuple[str, str]:
     return "".join(sep), "".join(sub)
 
 
-def _split_shell_script(script: str, depth: int = 0) -> list[str]:
-    """Return each simple command in ``script`` as its own normalized line."""
+def _split_shell_script(
+    script: str, depth: int = 0, inputs: list[StdinSource] | None = None
+) -> list[str]:
+    """Return each simple command in ``script`` as its own normalized line.
+
+    With ``inputs`` (a list to fill), heredocs are cut out instead of failing
+    closed: a body read by a shell is split as a script of its own, every other
+    body, here-string and ``< file`` is recorded in ``inputs`` for its reader.
+    """
     segments: list[str] = []
+    bodies: list[str] = []
+    if inputs is not None:
+        script, bodies = split_heredocs(script)
     separated, substitutable = _scan_script(script)
     if depth < _MAX_SHELL_NESTING:
         # ``$(...)`` and backticks run even inside double quotes.
         for match in _SUBSTITUTION_RE.finditer(substitutable):
-            segments.extend(_split_shell_script(match[1] or match[2] or "", depth + 1))
+            segments.extend(_split_shell_script(match[1] or match[2] or "", depth + 1, inputs))
     lexer = shlex.shlex(separated, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     try:
@@ -317,23 +411,61 @@ def _split_shell_script(script: str, depth: int = 0) -> list[str]:
     except ValueError as exc:
         raise UnscreenableScript("unparseable quoting") from exc
     current: list[str] = []
-    skip_target = False
+    fed: list[tuple[str | None, str | None]] = []  # (text, path) for ``current``'s stdin
+    skip_target = ""
     for token in [*tokens, ";"]:
         if skip_target:
-            skip_target = False  # redirect target, not a command
+            # Redirect target, not a command word.
+            if skip_target == "<<<":
+                fed.append((token, None))
+            elif skip_target == "<":
+                fed.append((None, token))
+            skip_target = ""
             continue
         if token and all(ch in _SHELL_PUNCTUATION for ch in token):
             if ("<" in token or ">" in token) and not token.endswith("("):
                 if current and current[-1].isdigit():
                     current.pop()  # fd prefix of ``2>&1``
-                skip_target = True
+                skip_target = token
                 continue
-            if current:
-                segments.extend(_command_lines(current, depth))
+            if current or fed:
+                segments.extend(_finish_command(current, fed, bodies, depth, inputs))
             current = []
+            fed = []
         else:
-            current.append(token)
+            placeholder = _HEREDOC_PLACEHOLDER_RE.match(token) if bodies else None
+            if placeholder is not None:
+                fed.append((bodies[int(placeholder[1])], None))
+            else:
+                current.append(token)
     return segments
+
+
+def _finish_command(
+    argv: list[str],
+    fed: list[tuple[str | None, str | None]],
+    bodies: list[str],
+    depth: int,
+    inputs: list[StdinSource] | None,
+) -> list[str]:
+    """Lines for one simple command, plus whatever its stdin runs (shell) or feeds (others)."""
+    lines = _command_lines(argv, depth, inputs) if argv else []
+    if inputs is None or not fed:
+        return lines
+    owner = tuple(_strip_command_prefixes(argv))
+    reads_script = (
+        bool(owner)
+        and Path(owner[0]).name in _SHELL_BINARIES
+        and shell_script_arg(list(owner)) is None
+    )
+    for text, path in fed:
+        if text is not None and reads_script:
+            if depth >= _MAX_SHELL_NESTING:
+                raise UnscreenableScript("deeply nested shell")
+            lines.extend(_split_shell_script(text, depth + 1, inputs))
+        else:
+            inputs.append(StdinSource(owner=owner, text=text, path=path))
+    return lines
 
 
 def _strip_command_prefixes(argv: list[str]) -> list[str]:
@@ -369,7 +501,9 @@ def _strip_command_prefixes(argv: list[str]) -> list[str]:
     return [arg for arg in argv[i:] if arg != ""]
 
 
-def _command_lines(argv: list[str], depth: int) -> list[str]:
+def _command_lines(
+    argv: list[str], depth: int, inputs: list[StdinSource] | None = None
+) -> list[str]:
     lines = [shlex.join(argv)]
     inner = _strip_command_prefixes(argv)
     if inner and inner != argv:
@@ -381,15 +515,17 @@ def _command_lines(argv: list[str], depth: int) -> list[str]:
     if nested is not None:
         if depth >= _MAX_SHELL_NESTING:
             raise UnscreenableScript("deeply nested shell")
-        lines.extend(_split_shell_script(nested, depth + 1))
+        lines.extend(_split_shell_script(nested, depth + 1, inputs))
     if inner and Path(inner[0]).name in ("eval", "source", ".") and len(inner) > 1:
         raise UnscreenableScript(f"{Path(inner[0]).name} runs dynamic code")
     if inner and Path(inner[0]).name == "find" and depth < _MAX_SHELL_NESTING:
-        lines.extend(_find_exec_lines(inner, depth))
+        lines.extend(_find_exec_lines(inner, depth, inputs))
     return lines
 
 
-def _find_exec_lines(argv: list[str], depth: int) -> list[str]:
+def _find_exec_lines(
+    argv: list[str], depth: int, inputs: list[StdinSource] | None = None
+) -> list[str]:
     """Commands run by ``find -exec|-execdir|-ok|-okdir <cmd> ;|+``."""
     lines: list[str] = []
     for i, arg in enumerate(argv):
@@ -400,7 +536,7 @@ def _find_exec_lines(argv: list[str], depth: int) -> list[str]:
                     break
                 cmd.append(tok)
             if cmd:
-                lines.extend(_command_lines(cmd, depth + 1))
+                lines.extend(_command_lines(cmd, depth + 1, inputs))
     return lines
 
 
@@ -422,18 +558,28 @@ def shell_script_arg(argv: list[str]) -> str | None:
     return None
 
 
-def shell_script_segments(args: dict[str, object]) -> list[str]:
+def shell_script_segments(
+    args: dict[str, object], *, inputs: list[StdinSource] | None = None
+) -> list[str]:
     """The commands a ``run_command`` call really runs, one normalized line each.
 
     The whole-call line from ``norm_run_command_line`` quotes a ``bash -c`` script
     as a single token and keeps wrappers like ``env``/``timeout`` in front, so
     line-anchored deny patterns never see the command that runs.
+
+    Pass ``inputs=[]`` to screen heredocs instead of refusing them; the list is
+    filled with what each command reads on stdin (see :func:`_split_shell_script`).
     """
     try:
         binary, rest = parse_run_command(args)
     except ValueError:
         return []
-    return _command_lines([binary, *rest], 0)
+    return _command_lines([binary, *rest], 0, inputs)
+
+
+def heredoc_screening_enabled(ctx: TurnContext) -> bool:
+    """``wsp.python_screen`` also turns heredoc refusal into heredoc screening."""
+    return ctx.config is not None and ctx.config.wsp.python_screen.enabled
 
 
 def _needs_shell_wrapper(stripped: str, parts: list[str]) -> bool:
@@ -602,7 +748,9 @@ class CommandTierInspector:
             )
 
         try:
-            segments = shell_script_segments(call.args)
+            segments = shell_script_segments(
+                call.args, inputs=[] if heredoc_screening_enabled(ctx) else None
+            )
         except UnscreenableScript as exc:
             if self._deny_regexes:
                 return Decision(

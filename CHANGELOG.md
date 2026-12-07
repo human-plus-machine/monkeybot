@@ -6,6 +6,11 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- `wsp:` section in `monkeybot.yaml` (YAML only, off by default) for pieces ported from [wsp_harness](https://github.com/GandharvMahajan/wsp_harness) (MIT). `wsp.python_screen` screens the Python a `run_command` runs with `ast` and denies calls such as `subprocess.*` and `os.system`; it also screens heredocs instead of refusing them. `wsp.memory_guard` kills the largest process in a local command's tree when its RSS passes `limit_mb`.
+- `regression.t4 --stats paired` reports the change against the baseline with a 95% interval, and `--guards <yaml>` fails a run only when a guarded score is worse past its limit even at the interval bound. `regression.t5 --compare` of two summaries prints the paired pass-rate change.
+
 ## [cli v0.14.0] - 2026-12-02
 
 ### Changed

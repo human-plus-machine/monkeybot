@@ -118,6 +118,7 @@ from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector,
 from monkeybot.core.tools.loop_inspector import LoopStartInspector
 from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import seed_turn_grants, try_load_permission_inspector
+from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 from monkeybot.core.verifier.actuator import NudgeActuator
@@ -293,6 +294,8 @@ class GatewayRuntime:
             inspectors.append(tier_insp)
             self.run_command_allowed_commands = list(tier_insp.allowed_commands)
             self.run_command_allowed_path_prefixes = list(tier_insp.allowed_path_prefixes)
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        inspectors.append(PythonScreenInspector())
 
         inspectors.append(
             PathGrantInspector(workspace_root=layout.workspace_root, grants_path=self.grants_path)
