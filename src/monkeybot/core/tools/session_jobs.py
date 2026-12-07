@@ -37,6 +37,7 @@ from monkeybot.core.tools.background_jobs import (
     read_log_from,
     timeout_failure_message,
 )
+from monkeybot.core.tools.memory_guard import MemoryKill, start_memory_guard, stop_memory_guard
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +101,8 @@ class _LocalProcess:
     done: asyncio.Event
     kill_requested: bool = False
     watcher: asyncio.Task[None] | None = None
+    memory_guard: asyncio.Task[None] | None = None
+    memory_kills: list[MemoryKill] = field(default_factory=list)
 
 
 @dataclass
@@ -235,6 +238,8 @@ class SessionJobs:
         exec_args: list[str],
         exec_cwd: str | None,
         env: dict[str, str] | None,
+        memory_limit_bytes: int | None = None,
+        memory_poll_seconds: float = 2.0,
     ) -> BackgroundJob:
         """Register and start a process. Policy checks belong to the caller."""
         if self._closed:
@@ -249,7 +254,15 @@ class SessionJobs:
         )
         self._meta[job.job_id] = _JobMeta()
         try:
-            await self._spawn_local(job, executable, exec_args, exec_cwd, env)
+            await self._spawn_local(
+                job,
+                executable,
+                exec_args,
+                exec_cwd,
+                env,
+                memory_limit_bytes=memory_limit_bytes,
+                memory_poll_seconds=memory_poll_seconds,
+            )
         except Exception:
             # The caller sees the start error. Do not also wake the session.
             self.mark_awaited(job.job_id)
@@ -596,6 +609,9 @@ class SessionJobs:
         exec_args: list[str],
         exec_cwd: str | None,
         env: dict[str, str] | None,
+        *,
+        memory_limit_bytes: int | None = None,
+        memory_poll_seconds: float = 2.0,
     ) -> None:
         handle = job.log_path.open("ab")
         try:
@@ -625,6 +641,17 @@ class SessionJobs:
             done=asyncio.Event(),
         )
         self._procs[job.job_id] = local
+
+        def _on_memory_kill(kill: MemoryKill) -> None:
+            local.memory_kills.append(kill)
+            append_log(job.log_path, f"\n{kill.note()}\n")
+
+        local.memory_guard = start_memory_guard(
+            process.pid,
+            limit_bytes=memory_limit_bytes,
+            poll_seconds=memory_poll_seconds,
+            on_kill=_on_memory_kill,
+        )
         local.watcher = asyncio.create_task(
             self._watch_local(job, local),
             name=f"bg-job-{job.job_id}",
@@ -651,6 +678,8 @@ class SessionJobs:
                 append_log(job.log_path, f"\n[{job.error}]\n")
             else:
                 job.status = JobStatus.EXITED
+            if local.memory_kills and not job.error:
+                job.error = local.memory_kills[-1].note()
             logger.info(
                 "background job %s",
                 job.status.value,
@@ -670,6 +699,7 @@ class SessionJobs:
                 job.status = JobStatus.LOST
                 job.error = job.error or "background job lost"
         finally:
+            await stop_memory_guard(local.memory_guard)
             close = getattr(local.handle, "close", None)
             if close is not None:
                 close()

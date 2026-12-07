@@ -52,6 +52,7 @@ from monkeybot.core.tools.fs_isolation import (
     isolation_support,
     jailed_argv,
 )
+from monkeybot.core.tools.memory_guard import MemoryKill, start_memory_guard, stop_memory_guard
 from monkeybot.core.tools.session_jobs import SessionJobs
 from monkeybot.core.tools.session_jobs import wait_for_exit as _wait_for_exit
 
@@ -543,6 +544,8 @@ class TerminalExecutor:
         env_overrides: Mapping[str, str] | None = None,
         extra_allowed_commands: Sequence[str] | None = None,
         jail_roots: JailRoots | None = None,
+        memory_limit_bytes: int | None = None,
+        memory_poll_seconds: float = 2.0,
     ) -> ExecutionResult:
         """
         Execute a terminal command securely with allowlist validation.
@@ -555,6 +558,10 @@ class TerminalExecutor:
             command: Command to execute (must be in ALLOWED_COMMANDS)
             args: Command arguments (paths must be in ALLOWED_PATHS)
             timeout: Maximum execution time in seconds (default: 60)
+            memory_limit_bytes: Optional RSS cap on the command's process tree
+                (``wsp.memory_guard``); over it the largest process is killed and
+                a note is appended to stderr.
+            memory_poll_seconds: How often the memory guard samples the tree.
 
         Returns:
             ExecutionResult containing stdout, stderr, and exit code
@@ -610,6 +617,13 @@ class TerminalExecutor:
         stderr_chunks: list[bytes] = []
         stdout_task = asyncio.create_task(_pump_stream(process.stdout, stdout_chunks))
         stderr_task = asyncio.create_task(_pump_stream(process.stderr, stderr_chunks))
+        memory_kills: list[MemoryKill] = []
+        guard = start_memory_guard(
+            process.pid,
+            limit_bytes=memory_limit_bytes,
+            poll_seconds=memory_poll_seconds,
+            on_kill=memory_kills.append,
+        )
         timed_out = False
         try:
             if await _wait_for_exit(process, timeout):
@@ -629,6 +643,8 @@ class TerminalExecutor:
             with contextlib.suppress(asyncio.CancelledError):
                 await _drain_pumps(stdout_task, stderr_task)
             raise
+        finally:
+            await stop_memory_guard(guard)
         if not drained_clean:
             # Orphans may still hold the capture pipes open after the child exits.
             kill_process_group(pgid, process)
@@ -637,6 +653,9 @@ class TerminalExecutor:
         stderr_raw = self._truncate_output(b"".join(stderr_chunks), "stderr")
         stdout = stdout_raw.decode("utf-8", errors="replace")
         stderr = stderr_raw.decode("utf-8", errors="replace")
+        if memory_kills:
+            notes = "\n".join(kill.note() for kill in memory_kills)
+            stderr = f"{stderr.rstrip()}\n{notes}\n" if stderr.strip() else f"{notes}\n"
 
         if timed_out or not drained_clean:
             if timed_out:
@@ -742,6 +761,8 @@ class TerminalExecutor:
         extra_allowed_commands: Sequence[str] | None = None,
         jail_roots: JailRoots | None = None,
         log_dir: Path | None = None,
+        memory_limit_bytes: int | None = None,
+        memory_poll_seconds: float = 2.0,
     ) -> BackgroundJob:
         """Start ``command`` detached. Output is appended to the job log file."""
         effective, hit_ceiling = clamp_job_timeout(timeout, ceiling=self._max_job_seconds)
@@ -763,6 +784,8 @@ class TerminalExecutor:
             exec_args=exec_args,
             exec_cwd=exec_cwd,
             env=env,
+            memory_limit_bytes=memory_limit_bytes,
+            memory_poll_seconds=memory_poll_seconds,
         )
 
     async def get_status(self, job_id: str) -> BackgroundJob:
