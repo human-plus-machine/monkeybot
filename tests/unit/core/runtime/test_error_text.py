@@ -94,6 +94,97 @@ def test_context_overflow_uses_the_fixed_sentence() -> None:
     assert "sk-live" not in client_error_text(exc, request_id="r1")
 
 
+def _botocore_client_error(
+    status: int,
+    *,
+    code: str,
+    message: str,
+    headers: dict[str, str] | None = None,
+) -> BaseException:
+    from botocore.exceptions import ClientError
+
+    metadata: dict[str, object] = {"HTTPStatusCode": status}
+    if headers is not None:
+        metadata["HTTPHeaders"] = headers
+    return ClientError(
+        {
+            "Error": {"Code": code, "Message": message},
+            "ResponseMetadata": metadata,
+        },
+        "Converse",
+    )
+
+
+def test_botocore_client_errors_keep_the_body_off_the_client() -> None:
+    rejected = _botocore_client_error(
+        400,
+        code="ValidationException",
+        message="bad schema sk-live-xyz account 123456789012",
+    )
+    denied = _botocore_client_error(
+        403,
+        code="UnrecognizedClientException",
+        message="security token invalid ASIA-secret",
+    )
+    limited = _botocore_client_error(
+        429,
+        code="ThrottlingException",
+        message="slow down sk-live-rate",
+        headers={"Retry-After": "8"},
+    )
+    down = _botocore_client_error(
+        503,
+        code="ServiceUnavailableException",
+        message="unavailable sk-live-down",
+    )
+
+    assert client_error_text(rejected, request_id="r1") == (
+        "The model provider rejected the request. (HTTP 400, ref r1)"
+    )
+    assert client_error_text(denied, request_id="r1") == (
+        "The model provider rejected the credentials. Check the API key. (HTTP 403, ref r1)"
+    )
+    assert client_error_text(limited, request_id="r1") == (
+        "The model provider is rate-limiting requests. Wait a moment and try again. "
+        "(HTTP 429, ref r1)"
+    )
+    assert client_error_text(down, request_id="r1") == (
+        "The model provider returned a server error. Try again in a moment. (HTTP 503, ref r1)"
+    )
+    for exc in (rejected, denied, limited, down):
+        text = client_error_text(exc, request_id="r1")
+        assert "sk-live" not in text
+        assert "ASIA" not in text
+        assert "123456789012" not in text
+        assert "schema" not in text
+
+
+def test_botocore_credential_exceptions_use_the_credentials_sentence() -> None:
+    from botocore.exceptions import (
+        CredentialRetrievalError,
+        NoCredentialsError,
+        SSOTokenLoadError,
+        TokenRetrievalError,
+        UnauthorizedSSOTokenError,
+    )
+
+    cases = (
+        NoCredentialsError(),
+        UnauthorizedSSOTokenError(),
+        TokenRetrievalError(provider="sso", error_msg="token sk-live-sso arn:aws:iam::1:role/x"),
+        SSOTokenLoadError(error_msg="cache sk-live-cache"),
+        CredentialRetrievalError(provider="sso", error_msg="expired ASIA-token"),
+        RuntimeError("could not resolve credentials from session: arn:aws:iam::9:role/y"),
+    )
+    for exc in cases:
+        text = client_error_text(exc, request_id="r1")
+        assert text == ("The model provider rejected the credentials. Check the API key. (ref r1)")
+        assert "sk-live" not in text
+        assert "ASIA" not in text
+        assert "arn:aws" not in text
+        assert "expired" not in text
+
+
 def test_missing_status_and_request_id_add_no_suffix() -> None:
     assert client_error_text(TimeoutError(), request_id="") == (
         "Lost the connection to the model provider."

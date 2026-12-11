@@ -336,6 +336,8 @@ def _script_turns(
                         error=_exception_class(event.error, where=where),
                         message=event.message or "",
                         after=event.after,
+                        status=event.status,
+                        retry_after=event.retry_after,
                     )
                 )
             else:
