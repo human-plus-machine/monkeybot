@@ -1,0 +1,26 @@
+id: regression/t2/loop/scenarios/loop/bedrock_http_429_retries
+case: T2-LOOP-60
+description: A botocore 429 with Retry-After is retried and the body never reaches the client.
+mode: scripted
+driver: loop
+regression_of: bedrock-botocore-status
+messages:
+- ask bedrock
+script:
+- - type: raise
+    error: RuntimeError
+    message: secret-token-value
+    status: 429
+    retry_after: "0"
+- - type: text
+    text: recovered after throttle
+  - type: done
+assertions:
+  turn_completed: true
+  no_errors: true
+  provider_calls: 2
+  interventions:
+  - intervention: provider_retry
+    detail: rate_limit
+  response_contains: recovered after throttle
+  response_not_contains: secret-token-value
