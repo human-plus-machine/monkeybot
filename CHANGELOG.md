@@ -6,6 +6,22 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [cli v0.15.0] - 2026-12-11
+
+### Changed
+
+- The CLI ships with monkeybot core 3.17.0.
+
+## [core v3.17.0] - 2026-12-11
+
+### Fixed
+
+- Bedrock `ClientError` responses now expose their HTTP status and `Retry-After` header. A 429 or 5xx is retried. A 401, 403, or botocore credential or SSO failure tells the user to check credentials, and the response body is not included.
+
+### Changed
+
+- `amazon.ergo-1.0` does not send `temperature`, and its output cap is 131072 tokens.
+
 ## [cli v0.14.0] - 2026-12-02
 
 ### Changed

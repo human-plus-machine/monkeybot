@@ -25,6 +25,7 @@ UNSUPPORTED_SAMPLING_PARAMS: dict[str, frozenset[str]] = {
     "claude-opus-4-7": frozenset({"temperature", "thinking"}),
     "claude-opus-4-8": frozenset({"temperature", "thinking"}),
     "xai": frozenset({"temperature"}),
+    "amazon.ergo-1.0": frozenset({"temperature"}),
 }
 
 # Bedrock ids: optional ``bedrock/``, geo inference-profile prefix, then
@@ -61,6 +62,7 @@ MAX_OUTPUT_TOKENS: dict[str, int] = {
     "claude-sonnet-4-6": 128_000,
     "claude-haiku-4-5": 64_000,
     "zai.glm-5.3": 128_000,
+    "amazon.ergo-1.0": 131_072,
 }
 
 

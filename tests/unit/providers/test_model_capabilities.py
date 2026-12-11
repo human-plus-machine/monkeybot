@@ -60,6 +60,14 @@ def test_output_cap_override_is_limited_to_three_providers() -> None:
     assert supports_output_cap_override(SimpleNamespace(name="openai")) is False
 
 
+def test_amazon_ergo_rejects_temperature_and_caps_output() -> None:
+    assert supports_param("amazon.ergo-1.0", "temperature") is False
+    assert supports_param("us.amazon.ergo-1.0", "temperature") is False
+    assert supports_param("bedrock/us.amazon.ergo-1.0", "temperature") is False
+    assert max_output_tokens("us.amazon.ergo-1.0") == 131_072
+    assert max_output_tokens("amazon.ergo-1.0") == 131_072
+
+
 def test_xai_grok_rejects_temperature() -> None:
     assert supports_param("us.xai.grok-4.6", "temperature") is False
     assert supports_param("xai.grok-4.6", "temperature") is False

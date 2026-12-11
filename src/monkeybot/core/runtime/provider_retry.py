@@ -11,12 +11,12 @@ from __future__ import annotations
 import importlib
 import logging
 import random
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from monkeybot.core.config.snapshot import env_value_or_current
 from monkeybot.core.logging_utils import kv
@@ -284,15 +284,25 @@ def related_exceptions(exc: BaseException) -> tuple[BaseException, ...]:
     return tuple(ordered)
 
 
-def status_code(exc: BaseException) -> int | None:
-    for attr in ("status_code", "code"):
-        value = getattr(exc, attr, None)
-        if isinstance(value, int) and not isinstance(value, bool):
-            return value
-    response = getattr(exc, "response", None)
-    value = getattr(response, "status_code", None)
+def _http_status(value: object) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool):
         return value
+    return None
+
+
+def status_code(exc: BaseException) -> int | None:
+    for attr in ("status_code", "code"):
+        found = _http_status(getattr(exc, attr, None))
+        if found is not None:
+            return found
+    response = getattr(exc, "response", None)
+    found = _http_status(getattr(response, "status_code", None))
+    if found is not None:
+        return found
+    if isinstance(response, Mapping):
+        metadata = response.get("ResponseMetadata")
+        if isinstance(metadata, Mapping):
+            return _http_status(metadata.get("HTTPStatusCode"))
     return None
 
 
@@ -369,23 +379,48 @@ def _retry_after_s(chain: tuple[BaseException, ...]) -> float | None:
     return None
 
 
-def _retry_after_header(exc: BaseException) -> float | None:
-    response = getattr(exc, "response", None)
-    headers = getattr(response, "headers", None)
-    if headers is None:
-        headers = getattr(exc, "headers", None)
-    if headers is None:
-        return None
+def _header_value(headers: object, name: str) -> object | None:
     getter = getattr(headers, "get", None)
     if not callable(getter):
         return None
-    milliseconds = getter("retry-after-ms")
+    direct = getter(name)
+    if direct is not None:
+        return cast(object, direct)
+    if not isinstance(headers, Mapping):
+        return None
+    target = name.lower()
+    for key, value in headers.items():
+        if isinstance(key, str) and key.lower() == target:
+            return cast(object, value)
+    return None
+
+
+def _response_headers(exc: BaseException) -> object | None:
+    response = getattr(exc, "response", None)
+    headers = getattr(response, "headers", None)
+    if headers is not None:
+        return cast(object, headers)
+    own = getattr(exc, "headers", None)
+    if own is not None:
+        return cast(object, own)
+    if isinstance(response, Mapping):
+        metadata = response.get("ResponseMetadata")
+        if isinstance(metadata, Mapping):
+            return metadata.get("HTTPHeaders")
+    return None
+
+
+def _retry_after_header(exc: BaseException) -> float | None:
+    headers = _response_headers(exc)
+    if headers is None:
+        return None
+    milliseconds = _header_value(headers, "retry-after-ms")
     if milliseconds is not None:
         try:
             return max(0.0, float(str(milliseconds).strip()) / 1000.0)
         except ValueError:
             pass
-    raw = getter("retry-after")
+    raw = _header_value(headers, "retry-after")
     if raw is None:
         return None
     text = str(raw).strip()
