@@ -6,6 +6,7 @@ import asyncio
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -203,6 +204,9 @@ async def test_background_job_survives_turn_and_wakes(monkeypatch: pytest.Monkey
                 await _reply(gateway, "s-job", "r1", "start")
                 await reader.until("TurnComplete")
                 await wait_turn(gateway, "s-job")
+                opts = sandbox.commands.run.call_args.kwargs["opts"]
+                assert opts.background is True
+                assert opts.timeout == timedelta(seconds=3300)
                 jobs = _bus(gateway, "s-job").session_jobs
                 assert jobs.running(), "sandbox job was killed at turn end"
                 status.running = False

@@ -49,12 +49,16 @@ class BackgroundCommandExecutor(Protocol):
         command: str,
         args: list[str],
         *,
-        timeout: int = 60,
+        timeout: int | None = None,
         cwd: Path | str | None = None,
         extra_allowed_commands: Sequence[str] | None = None,
         log_dir: Path | None = None,
     ) -> BackgroundJob:
-        """Start a detached command and return its job handle immediately."""
+        """Start a detached command and return its job handle immediately.
+
+        ``timeout`` is the kill deadline in seconds. ``None`` uses the executor's
+        job ceiling. It is not how long this call blocks.
+        """
         ...
 
     async def get_status(self, job_id: str) -> BackgroundJob:
