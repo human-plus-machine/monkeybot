@@ -254,3 +254,19 @@ def test_head_and_tail_zero_budget_is_empty() -> None:
     from monkeybot.core.runtime.context_budget import _head_and_tail
 
     assert _head_and_tail("abc", 0) == ""
+
+
+def test_fit_per_item_budget_is_monotonic_across_floor() -> None:
+    text = "x" * 40_000
+    above_floor = ContextBudgeter.for_window(window_tokens=10_000, used_tokens=7_900)
+    below_floor = ContextBudgeter.for_window(window_tokens=10_000, used_tokens=8_050)
+
+    above_out, above_needs = above_floor.fit_content_blocks(
+        [ToolResponse(id="1", tool_name="run_command", result=[Text(text=text)])]
+    )
+    below_out, below_needs = below_floor.fit_content_blocks(
+        [ToolResponse(id="1", tool_name="run_command", result=[Text(text=text)])]
+    )
+
+    assert above_needs and below_needs
+    assert len(_text(below_out[0])) <= len(_text(above_out[0]))

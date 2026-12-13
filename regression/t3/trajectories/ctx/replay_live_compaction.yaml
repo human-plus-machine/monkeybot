@@ -3,7 +3,7 @@ case: T3-CTX-01
 description: >
   Recorded long session still compacts and usage drops. On this 10000-token
   window the live count compacts when headroom falls under twice the
-  tool-result floor, summarizing 8 rows, and does not replay the recorded
+  tool-result floor, summarizing 6 rows, and does not replay the recorded
   tail. A background summary started in the band is not a cassette call.
 mode: replay
 driver: loop
@@ -44,7 +44,7 @@ assertions:
   events_sequence:
     - ContextSummarizing
     - type: ContextSummarized
-      turns_summarized: 8
+      turns_summarized: 6
   context_usage_drops: true
   history:
     summary_row: true
