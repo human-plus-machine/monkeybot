@@ -137,6 +137,52 @@ async def test_job_survives_executor_close_and_the_next_executor_reads_it(
 
 
 @pytest.mark.asyncio
+async def test_session_job_omitted_timeout_uses_ceiling_and_survives_peek(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_ENABLED", "false")
+    monkeypatch.setenv("SANDBOX_MAX_JOB_SECONDS", "180")
+    jobs = SessionJobs(max_jobs=4)
+    first = _executor(tmp_path, jobs)
+    try:
+        started = await first.execute(
+            call=ToolCall(
+                call_id="1",
+                name="run_command",
+                args={
+                    "argv": ["python3", "-c", "import time; time.sleep(30)"],
+                    "background": True,
+                },
+            ),
+            ctx=_ctx(tmp_path),
+        )
+        assert started.error is None
+        body = json.loads(started.blocks[0].text)  # type: ignore[index]
+        assert body["timeout_seconds"] == 180
+        assert await first.aclose() == []
+        assert jobs.running()
+
+        second = _executor(tmp_path, jobs)
+        peeked = await second.execute(
+            call=ToolCall(
+                call_id="2",
+                name="await_command",
+                args={"job_id": body["job_id"], "wait_seconds": 0},
+            ),
+            ctx=_ctx(tmp_path),
+        )
+        assert peeked.error is None
+        status = json.loads(peeked.blocks[0].text)  # type: ignore[index]
+        assert status["ok"] is True
+        assert status["status"] == "running"
+        assert status["timeout_seconds"] == 180
+        assert await second.aclose() == []
+        assert jobs.running()
+    finally:
+        await jobs.aclose("session closed")
+
+
+@pytest.mark.asyncio
 async def test_cap_is_per_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SANDBOX_ENABLED", "false")
     monkeypatch.setenv("SANDBOX_MAX_BACKGROUND_JOBS", "1")

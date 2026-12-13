@@ -258,6 +258,11 @@ class SandboxExecutor:
         return self._allowed_commands
 
     @property
+    def max_job_seconds(self) -> int:
+        """Longest a background command may run before it is killed."""
+        return self._config.max_job_seconds
+
+    @property
     def jobs_survive_turn(self) -> bool:
         """True when the caller owns the job table. ``aclose`` leaves those jobs running."""
         return not self._owns_jobs
@@ -472,13 +477,17 @@ class SandboxExecutor:
         command: str,
         args: list[str],
         *,
-        timeout: int = 60,
+        timeout: int | None = None,
         cwd: Path | str | None = None,
         extra_allowed_commands: Sequence[str] | None = None,
         log_dir: Path | None = None,
     ) -> BackgroundJob:
-        """Start a detached sandbox command. Same allowlist as ``execute``."""
-        effective, hit_ceiling = clamp_job_timeout(timeout, ceiling=self._config.max_job_seconds)
+        """Start a detached sandbox command. Same allowlist as ``execute``.
+
+        ``timeout`` is the kill deadline. ``None`` uses ``max_job_seconds``.
+        """
+        requested = self._config.max_job_seconds if timeout is None else timeout
+        effective, hit_ceiling = clamp_job_timeout(requested, ceiling=self._config.max_job_seconds)
         self._screen_command(command, args, cwd=cwd, extra_allowed_commands=extra_allowed_commands)
         sandbox, reused, prewarmed, first = await self._open_for_command()
         job = self._jobs.allocate(

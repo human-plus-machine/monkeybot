@@ -14,6 +14,12 @@ from monkeybot.core.persistence.sqlite import apply_schema, open_connection
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 
 
+def _block_for(seconds: float) -> None:
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        pass
+
+
 async def test_sqlite_load_does_not_stall_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -28,7 +34,7 @@ async def test_sqlite_load_does_not_stall_the_event_loop(
         real = ContentBlock.from_dict
 
         def slow(payload: dict[str, Any]) -> ContentBlock:
-            time.sleep(0.05)
+            _block_for(0.05)
             return real(payload)
 
         monkeypatch.setattr("monkeybot.core.persistence.history.ContentBlock.from_dict", slow)

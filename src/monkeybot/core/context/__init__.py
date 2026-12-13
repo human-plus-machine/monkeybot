@@ -20,6 +20,7 @@ from monkeybot.core.mcp.ports_mcp import MCPClientPort, normalize_catalog_mcp_na
 from monkeybot.core.mcp.session_visibility import MCPSessionVisibility
 from monkeybot.core.memory.subsystem import MemorySubsystem
 from monkeybot.core.runtime.events import AgentEvent
+from monkeybot.core.tools.background_jobs import DEFAULT_MAX_JOB_SECONDS
 from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.core.tools.types import ToolExecutionResult
 from monkeybot.core.tools.workspace_service import AGENT_READ_DEFAULT_LINES
@@ -575,6 +576,7 @@ def _core_tool_defs(
     catalog_mcp_servers: Sequence[str] | None = None,
     background_tasks_available: bool = False,
     background_jobs_survive_turn: bool = False,
+    max_background_job_seconds: int = DEFAULT_MAX_JOB_SECONDS,
 ) -> list[ToolDef]:
     """Static core tools always available before MCP extensions."""
     default_lines = AGENT_READ_DEFAULT_LINES
@@ -768,6 +770,7 @@ def _core_tool_defs(
             "suite, migration) so the call returns immediately with job_id and "
             "log_path. The job keeps running after this turn. Tell the user it is "
             "running and end the turn. A harness note wakes you when it finishes. "
+            f"Omit timeout to run up to the {max_background_job_seconds}s job ceiling. "
             "Pass timeout up to the job ceiling; a job that reaches the ceiling is killed."
         )
     else:
@@ -781,8 +784,9 @@ def _core_tool_defs(
             "suite, migration) so the call returns immediately with job_id and "
             "log_path. Then call await_command until it exits, or kill_command "
             "to stop it. Do not end the turn while a background job is still "
-            "running — running jobs are killed when the turn ends. Pass timeout "
-            "up to the job ceiling; a job that reaches the ceiling is killed."
+            "running — running jobs are killed when the turn ends. "
+            f"Omit timeout to run up to the {max_background_job_seconds}s job ceiling. "
+            "Pass timeout up to the job ceiling; a job that reaches the ceiling is killed."
         )
     run_schema: dict[str, object] = {
         "type": "object",
@@ -806,7 +810,16 @@ def _core_tool_defs(
                     "Use for subdirectory commands (npm, nested pytest, subrepo git) instead of cd."
                 ),
             },
-            "timeout": {"type": "integer"},
+            "timeout": {
+                "type": "integer",
+                "description": (
+                    "Seconds before the command is killed. Foreground default is 60. "
+                    f"Background default is {max_background_job_seconds}, which is also "
+                    "the job ceiling; a background timeout is clamped to that ceiling. "
+                    "Checking a background job with await_command does not use this value "
+                    "and does not kill the job."
+                ),
+            },
             "background": {
                 "type": "boolean",
                 "description": background_field,
@@ -824,7 +837,9 @@ def _core_tool_defs(
             "wait_seconds": {
                 "type": "integer",
                 "description": (
-                    "Block until the job exits or this many seconds pass. Default 300, maximum 600."
+                    "Block until the job exits or this many seconds pass. Default 300, maximum 600. "
+                    "Pass 0 for a non-blocking status and log check. Returning while the job is "
+                    "still running does not kill it."
                 ),
             },
             "cursor": {
@@ -944,8 +959,11 @@ def _core_tool_defs(
             (
                 "Wait for a background command started with run_command background true. "
                 "Blocks until the job exits or wait_seconds elapses (default 300, max 600) "
-                "and returns status, exit_code, the next chunk of new output (up to 16 KiB), "
-                "a cursor, and has_more. Pass the previous cursor to read only output "
+                "and returns status, exit_code, timeout_seconds, the next chunk of new output "
+                "(up to 16 KiB), a cursor, and has_more. Pass wait_seconds 0 for a non-blocking "
+                "status and log check. A result with status running does not kill the job; only "
+                "kill_command, reaching the job's timeout, or session close stops it. "
+                "Pass the previous cursor to read only output "
                 "you have not seen; when has_more is true, call again with the returned "
                 "cursor for the rest (or read log_path). "
                 "Several await_command calls may run in parallel. "
@@ -1352,6 +1370,9 @@ async def build_context(
     personas = tuple((name, registry[name].description) for name in type_names)
     await mcp_client.wait_until_ready()
     catalog_names = normalize_catalog_mcp_names(mcp_client.catalog_names())
+    from monkeybot.core.tools.sandbox_executor import SandboxConfig
+
+    max_job_seconds = SandboxConfig.from_env(config).max_job_seconds
     tools = list(
         _core_tool_defs(
             include_task_tool=include_task_tool,
@@ -1361,6 +1382,7 @@ async def build_context(
             catalog_mcp_servers=catalog_names,
             background_tasks_available=background_tasks_available,
             background_jobs_survive_turn=background_jobs_survive_turn,
+            max_background_job_seconds=max_job_seconds,
         )
     )
     if attachments_enabled_from_env():
