@@ -6,6 +6,8 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.17.2] - 2026-12-14
+
 ### Fixed
 
 - A gateway killed mid-turn (for example when the desktop app quits or restarts) no longer leaves that session's turn lock held in its SQLite database. Every reply to the session was refused with `409 SESSION_BUSY` until the claim went stale after 10 minutes; the gateway now frees leftover claims at startup. Postgres and Firestore, which replicas share, still rely on the stale window.
