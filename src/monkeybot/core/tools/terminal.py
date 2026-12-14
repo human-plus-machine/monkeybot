@@ -373,6 +373,11 @@ class TerminalExecutor:
         return self._allowed_commands
 
     @property
+    def max_job_seconds(self) -> int:
+        """Longest a background command may run before it is killed."""
+        return self._max_job_seconds
+
+    @property
     def allowed_path_prefixes(self) -> tuple[str, ...]:
         return self._allowed_path_prefixes
 
@@ -736,15 +741,19 @@ class TerminalExecutor:
         command: str,
         args: list[str],
         *,
-        timeout: int = 60,
+        timeout: int | None = None,
         cwd: Path | str | None = None,
         env_overrides: Mapping[str, str] | None = None,
         extra_allowed_commands: Sequence[str] | None = None,
         jail_roots: JailRoots | None = None,
         log_dir: Path | None = None,
     ) -> BackgroundJob:
-        """Start ``command`` detached. Output is appended to the job log file."""
-        effective, hit_ceiling = clamp_job_timeout(timeout, ceiling=self._max_job_seconds)
+        """Start ``command`` detached. Output is appended to the job log file.
+
+        ``timeout`` is the kill deadline. ``None`` uses ``max_job_seconds``.
+        """
+        requested = self._max_job_seconds if timeout is None else timeout
+        effective, hit_ceiling = clamp_job_timeout(requested, ceiling=self._max_job_seconds)
         executable, exec_args, exec_cwd, env = await self._prepare_invocation(
             command,
             args,

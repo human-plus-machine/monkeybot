@@ -282,6 +282,7 @@ async def poll_background_job(
         "has_more": log_size(job.log_path) > new_cursor,
         "log_path": str(job.log_path),
         "job_id": job.job_id,
+        "timeout_seconds": job.timeout_seconds,
     }
     if job.error:
         payload["error"] = job.error

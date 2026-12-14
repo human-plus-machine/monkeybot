@@ -1181,6 +1181,7 @@ class CoreToolExecutor(ToolExecutorPort):
         _job_cfg = SandboxConfig.from_env(self._config)
         self._await_default_wait = _job_cfg.await_default_wait_seconds
         self._await_max_wait = _job_cfg.await_max_wait_seconds
+        self._max_job_seconds = _job_cfg.max_job_seconds
         if terminal is not None:
             self._terminal = (
                 terminal.restricted(
@@ -2438,7 +2439,6 @@ class CoreToolExecutor(ToolExecutorPort):
             argv = self._skills_argv(argv)
         except WorkspaceError as exc:
             return None, _workspace_error_envelope(exc)
-        timeout = _coerce_int(args.get("timeout"), 60) or 60
         background = args.get("background", False)
         if not isinstance(background, bool):
             return (
@@ -2462,6 +2462,13 @@ class CoreToolExecutor(ToolExecutorPort):
         executor = self._terminal
         if cmd == "mempalace" and self._host_terminal is not None:
             executor = self._host_terminal
+        requested = _coerce_int(args.get("timeout"), None)
+        if requested is not None and requested > 0:
+            timeout = requested
+        elif background:
+            timeout = int(getattr(executor, "max_job_seconds", self._max_job_seconds))
+        else:
+            timeout = 60
         extra_allowed_commands: set[str] = set(ctx.turn_command_grants)
         if self._grants_cache is not None:
             extra_allowed_commands = extra_allowed_commands | self._grants_cache.command_names()
@@ -2654,6 +2661,7 @@ class CoreToolExecutor(ToolExecutorPort):
                     "job_id": job.job_id,
                     "log_path": self._display_log_path(job.log_path),
                     "status": job.status.value,
+                    "timeout_seconds": job.timeout_seconds,
                 }
             ),
             None,

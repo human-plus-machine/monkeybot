@@ -6,6 +6,19 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [cli v0.15.1] - 2026-12-13
+
+### Changed
+
+- The CLI ships with monkeybot core 3.17.1.
+
+## [core v3.17.1] - 2026-12-13
+
+### Fixed
+
+- Detached `run_command` calls without an explicit `timeout` now default to the executor's `max_job_seconds` job ceiling instead of the 60-second foreground timeout. `run_command` and `await_command` payloads now report `timeout_seconds`, and tool schemas document the background timeout default and ceiling.
+- `ContextBudgeter` now keeps per-item tool-result budgets monotonic when remaining tokens drop to or below `floor_tokens` by applying `safety_fraction` consistently.
+
 ## [cli v0.15.0] - 2026-12-11
 
 ### Changed

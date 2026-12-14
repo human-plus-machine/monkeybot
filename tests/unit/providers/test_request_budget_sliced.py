@@ -46,6 +46,12 @@ def _tools() -> list[ToolDef]:
     return [ToolDef("load_file", "Load a file", {"type": "object"})]
 
 
+def _block_for(seconds: float) -> None:
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        pass
+
+
 async def test_sliced_size_matches_the_sync_count() -> None:
     messages = _messages()
     tools = _tools()
@@ -83,7 +89,7 @@ async def test_sliced_size_does_not_stall_the_event_loop(
     real = request_budget._message_bytes
 
     def slow(message: Message, *, count_file_data: bool) -> int:
-        time.sleep(0.05)
+        _block_for(0.05)
         return real(message, count_file_data=count_file_data)
 
     monkeypatch.setattr(request_budget, "_message_bytes", slow)
