@@ -53,6 +53,26 @@ class SQLiteSessionTurnLockStore:
         return int(cursor.rowcount)
 
     @with_conn_lock
+    async def release_all_claims(self) -> int:
+        """Clear every held claim and return how many were held.
+
+        Call once at gateway startup, before any turn can start. A SQLite
+        database belongs to one gateway process, so a claim still held when a
+        new process opens it was left by a process that was killed mid-turn and
+        never ran ``release``. Without this, that session answers every reply
+        with ``SESSION_BUSY`` until the claim goes stale.
+        """
+        cursor = await self._conn.execute(
+            """
+            UPDATE session_turn_locks
+            SET request_id = NULL, claimed_at_ms = NULL
+            WHERE request_id IS NOT NULL
+            """
+        )
+        await self._conn.commit()
+        return int(cursor.rowcount)
+
+    @with_conn_lock
     async def try_acquire(self, session_id: str, request_id: str) -> bool:
         await self.release_stale_claims(session_turn_stale_ms())
         now_ms = int(time.time() * 1000)

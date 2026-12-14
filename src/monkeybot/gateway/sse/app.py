@@ -1719,6 +1719,13 @@ async def _startup(fastapi_app: FastAPI) -> None:
     except Exception:
         logger.warning("orphaned subagent sweep failed", exc_info=True)
 
+    try:
+        freed = await _release_orphaned_turn_locks(backend)
+        if freed:
+            logger.warning("released %d turn locks left by a previous gateway process", freed)
+    except Exception:
+        logger.warning("orphaned turn lock sweep failed", exc_info=True)
+
     from monkeybot.gateway.sse.scheduler_wiring import (
         GatewaySessionEnsurer,
         GatewayTickInvoker,
@@ -1736,6 +1743,21 @@ async def _startup(fastapi_app: FastAPI) -> None:
             ensure_session=GatewaySessionEnsurer(registry),
         )
         logger.info("scheduled-loop engine enabled (in-process; development-friendly)")
+
+
+async def _release_orphaned_turn_locks(backend: StorageBackend) -> int:
+    """Free turn locks a killed gateway left in this agent's SQLite database.
+
+    Only the SQLite store is swept: its database belongs to this process, so
+    no claim in it can be live yet. Postgres and Firestore are shared by
+    replicas that may be mid-turn, and keep relying on the stale window.
+    """
+    from monkeybot.core.persistence.session_turn_locks import SQLiteSessionTurnLockStore
+
+    turns = backend.session_turns()
+    if not isinstance(turns, SQLiteSessionTurnLockStore):
+        return 0
+    return await turns.release_all_claims()
 
 
 async def _shutdown(fastapi_app: FastAPI) -> None:
