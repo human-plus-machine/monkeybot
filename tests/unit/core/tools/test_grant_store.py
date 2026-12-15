@@ -199,3 +199,15 @@ def test_file_lock_times_out_with_backoff_when_stat_keeps_failing(
 
     assert elapsed < 2.0
     assert sleep_calls >= 1
+
+
+def test_persist_hook_accepts_grant_kind_and_writes_a_write_grant(tmp_path: Path) -> None:
+    path = tmp_path / "grants.json"
+    hook = build_grants_persist_hook(path)
+    assert hook("write_file", "/Users/x/Desktop", "path_write") is True
+    assert hook("write_file", "/Users/x/Docs", grant_kind="path_write") is True
+    grants = load_grants(path)
+    assert {(p.path, p.mode) for p in grants.paths} == {
+        ("/Users/x/Desktop", "write"),
+        ("/Users/x/Docs", "write"),
+    }
