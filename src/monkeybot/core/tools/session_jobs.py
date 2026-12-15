@@ -651,6 +651,7 @@ class SessionJobs:
             limit_bytes=memory_limit_bytes,
             poll_seconds=memory_poll_seconds,
             on_kill=_on_memory_kill,
+            alive=lambda: process.returncode is None,
         )
         local.watcher = asyncio.create_task(
             self._watch_local(job, local),
@@ -664,6 +665,8 @@ class SessionJobs:
                 kill_process_group(local.pgid, local.process)
                 with contextlib.suppress(ProcessLookupError):
                     await wait_for_exit(local.process, STREAM_DRAIN_TIMEOUT_SEC)
+            # The root is reaped: stop before its PID can be recycled.
+            await stop_memory_guard(local.memory_guard)
             exit_code = local.process.returncode
             job.exit_code = exit_code if exit_code is not None else -1
             if local.kill_requested:
@@ -676,10 +679,15 @@ class SessionJobs:
                     hit_ceiling=job.hit_ceiling,
                 )
                 append_log(job.log_path, f"\n[{job.error}]\n")
+            elif any(kill.pid == local.process.pid for kill in local.memory_kills):
+                job.status = JobStatus.KILLED
+                job.error = next(k.note() for k in local.memory_kills if k.pid == local.process.pid)
             else:
                 job.status = JobStatus.EXITED
-            if local.memory_kills and not job.error:
-                job.error = local.memory_kills[-1].note()
+                # A child the guard killed is already noted in the log; it is an error
+                # only when the command failed too, so ``ok`` and ``error`` agree.
+                if local.memory_kills and job.exit_code != 0 and not job.error:
+                    job.error = local.memory_kills[-1].note()
             logger.info(
                 "background job %s",
                 job.status.value,

@@ -647,6 +647,7 @@ class TerminalExecutor:
             limit_bytes=memory_limit_bytes,
             poll_seconds=memory_poll_seconds,
             on_kill=memory_kills.append,
+            alive=lambda: process.returncode is None,
         )
         timed_out = False
         try:
@@ -656,6 +657,8 @@ class TerminalExecutor:
                 # Reap the direct child if it is still listed; ignore if already gone.
                 with contextlib.suppress(ProcessLookupError):
                     await _wait_for_exit(process, _STREAM_DRAIN_TIMEOUT_SEC)
+            # The root is reaped: stop before its PID can be recycled during the drain.
+            await stop_memory_guard(guard)
 
             drained_clean = await _drain_pumps(stdout_task, stderr_task)
         except asyncio.CancelledError:
