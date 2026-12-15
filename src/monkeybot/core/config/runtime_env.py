@@ -271,6 +271,8 @@ TODO_LIST_ENABLED_DIFF_KEY = "todo_list.enabled"
 TODO_LIST_MIRROR_DIFF_KEY = "todo_list.mirror_to_disk"
 # Synthetic diff key for YAML ``computer.enabled`` (not in ENV_MAP). Always REBUILD.
 COMPUTER_ENABLED_DIFF_KEY = "computer.enabled"
+# Synthetic diff key for ``wsp:`` (not in ENV_MAP). Always HOT: read per call from ctx.config.
+WSP_DIFF_KEY = "wsp.*"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.

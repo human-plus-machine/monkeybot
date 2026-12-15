@@ -31,6 +31,13 @@ from regression.t4.gateway import (
     verifier_mode_env,
 )
 from regression.t4.models import EvalRun, Scenario, ScenarioRun
+from regression.t4.paired import (
+    evaluate_guards,
+    guard_messages,
+    guard_table,
+    load_guards,
+    paired_table,
+)
 from regression.t4.persistence import (
     RUNS_DIR,
     BaselineFile,
@@ -536,6 +543,28 @@ def main(argv: list[str] | None = None) -> int:
         "is applied between scenarios rather than within one.",
     )
     parser.add_argument(
+        "--stats",
+        choices=("none", "paired"),
+        default="none",
+        help="'paired' adds a paired-bootstrap table (change vs baseline with a 95%% CI) for the "
+        "pass rate and every judge metric. Report only; never fails the run.",
+    )
+    parser.add_argument(
+        "--guards",
+        type=Path,
+        default=None,
+        help="YAML list of guards (name, metric, limit_pp, bad, scenarios). A guard whose harm "
+        "is past its limit even at the interval bound fails the run (exit 1, with or without "
+        "--fail-on-regression); one past it only at the point estimate is a warning. Needs a "
+        "baseline.",
+    )
+    parser.add_argument(
+        "--cluster-by",
+        choices=("scenario", "category"),
+        default="scenario",
+        help="Bootstrap unit for --stats/--guards: each scenario, or the id prefix before '/'.",
+    )
+    parser.add_argument(
         "--ledger-dir",
         type=Path,
         default=None,
@@ -547,6 +576,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Do not write a failure ledger for this run (MONKEYBOT_TEST_LEDGER=0 does the same).",
     )
     args = parser.parse_args(argv)
+    try:
+        guards = load_guards(args.guards) if args.guards else []
+    except (OSError, ValueError) as exc:
+        print(f"--guards: {exc}", file=sys.stderr)
+        return 2
 
     agent_url = args.agent_url or os.environ.get("AGENT_URL", DEFAULT_AGENT_URL)
     baseline_path = args.baseline or (EVAL_ROOT / "baselines" / f"{args.suite}.json")
@@ -614,9 +648,25 @@ def main(argv: list[str] | None = None) -> int:
 
     baseline = load_baseline(baseline_path)
     hard, warn = compare_to_baseline(baseline, record, require_baseline=args.require_baseline)
-    print(build_markdown_report(record, baseline, hard, warn))
+    sections: list[str] = []
+    guard_hard: list[str] = []
+    if guards and baseline is None:
+        guard_hard = ["--guards needs a baseline; none was found"]
+    elif guards and baseline is not None:
+        results = evaluate_guards(
+            guards, baseline.scenarios, record.scenarios, cluster_by=args.cluster_by
+        )
+        guard_hard, guard_warn = guard_messages(results)
+        warn.extend(guard_warn)
+        sections += guard_table(results)
+    hard.extend(guard_hard)
+    if args.stats == "paired" and baseline is not None:
+        sections += paired_table(baseline.scenarios, record.scenarios, cluster_by=args.cluster_by)
+    report = build_markdown_report(record, baseline, hard, warn)
+    print(report + ("\n" + "\n".join(sections) if sections else ""))
 
-    exit_status = 1 if args.fail_on_regression and hard else 0
+    # Guards are an explicit gate: they fail the run without --fail-on-regression.
+    exit_status = 1 if guard_hard or (args.fail_on_regression and hard) else 0
     _finish_ledger(ledger, None if args.run else record, exit_status)
     return exit_status
 

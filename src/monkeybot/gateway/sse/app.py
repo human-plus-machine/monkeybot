@@ -118,6 +118,7 @@ from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector,
 from monkeybot.core.tools.loop_inspector import LoopStartInspector
 from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import seed_turn_grants, try_load_permission_inspector
+from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 from monkeybot.core.verifier.actuator import NudgeActuator
@@ -277,7 +278,9 @@ class GatewayRuntime:
         )
         self.grants_persist = build_grants_persist_hook(self.grants_path)
         had_policy = self.run_command_allowed_commands is not None
-        inspectors: list[ToolInspector] = []
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        # First, so a call it denies never asks the user to approve its binary.
+        inspectors: list[ToolInspector] = [PythonScreenInspector()]
         try:
             tier_insp = CommandTierInspector(tiers_path, grants_path=self.grants_path)
         except FileNotFoundError as exc:

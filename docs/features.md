@@ -298,6 +298,7 @@ Each section follows: **Purpose** · **Key files** · **How it works** · **Depe
 - Soft spill: large tool results always write the full payload to `.monkeybot/spill/{session_id}/` (and `.monkeybot/spill/subagent:{session_id}:*/` for task subagents) and keep a window-derived inline body in history when headroom allows; cleaned concurrently on session end. Budgets derive from `model.context_window` (no spill YAML/env knobs). Reported `read_file` line metadata is always truthful (`next_offset` when truncated).
 - `run_command` output over the spill threshold is never inlined as a raw-JSON prefix: the result stays valid JSON with `ok`, `exit_code`, `stdout_head`, `stdout_tail`, `stderr_tail`, `stdout_chars`/`stderr_chars` and `output_path` (full streams under `.monkeybot/spill/`). It is in `_SPILL_SKIP_TOOLS` because it self-spills.
 - `run_command` accepts `./…` and workspace-absolute path arguments (the agent's own tree); `../memory` and symlink escapes stay outside. `bash|sh|zsh -c "…"` scripts are split on shell operators and each command is checked against `deny_patterns` (anchored patterns like `^rm\s+-rf` used to miss them).
+- With `wsp.python_screen` on, heredocs in those scripts are screened instead of refused, and `PythonScreenInspector` parses the Python a call runs (`python -c`, `python script.py`, Python on stdin) with `ast`, denying calls such as `subprocess.*`, `os.system` or `shutil.rmtree`. With `wsp.memory_guard` on, a local command's process tree is capped by RSS; the largest process is killed over the limit. Both are best-effort; the jail below is the boundary.
 - `task` omitted in subagent workers (`include_task_tool=False`).
 - Nested `task` disabled inside subagents.
 - Custom tools must not collide with core or MCP names.
@@ -531,7 +532,7 @@ pricing:
 directory that contains `monkeybot_config/`. The discovered agent root loads
 its `.env` before YAML values fill still-unset environment variables.
 
-**Major sections:** `runtime`, `paths`, `model`, `gateway`, `memory`, `subagents`, `tools`, `compression`, `web_search`, `sandbox`, `emission`, `fake_provider`, `includes`.
+**Major sections:** `runtime`, `paths`, `model`, `gateway`, `memory`, `subagents`, `tools`, `compression`, `web_search`, `sandbox`, `emission`, `fake_provider`, `includes`, `wsp`.
 
 **Invariants:**
 - Secrets never belong in yaml.
@@ -806,6 +807,7 @@ Use this when reviewing PRs or designing new features.
 | Parallel `task` concurrency | 10 | code constant (`_MAX_CONCURRENT_SUBAGENTS`) |
 | Coding mode | always on | — (`coding.enabled` retired) |
 | Verification gate | off; 1 refusal per message (loop cap 3) | `coding.verification_gate.{enabled,max_rejections,verify_commands}` |
+| Python screen / memory guard | off; guard 4096 MiB, 2 s poll | `wsp.{enabled,python_screen.*,memory_guard.*}` (YAML only) |
 | Project instructions | 12000 chars, first of `AGENTS.md`, `CLAUDE.md`, `.monkeybot/AGENTS.md` | `coding.project_instructions_files` |
 | Repo overview | ≤ 80 entries | code constant |
 | `list_dir` entries | 300 | code constant |

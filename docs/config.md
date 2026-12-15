@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, `computer.enabled`, and `fake_provider.events_json`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, `computer.enabled`, and `fake_provider.events_json`) or hot (`wsp`, `compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -297,6 +297,26 @@ Coding mode is always on (read-before-edit, project instructions, git notes). Th
 | `coding.verification_gate.verify_commands` | non-empty list of regex strings | `pytest`, `npm`/`pnpm`/`yarn test`, `cargo test`, `go test`, `make test` or `make check`, `ruff`, `mypy`, `tsc` | Replaces the built-in list. An invalid regex is an error. A background start, or a command that masks the exit (`pytest \|\| true`), does not count. |
 | `coding.verification_gate.max_rejections` | integer `>= 0` | `1` | How many times the gate may reject one message. |
 | `coding.project_instructions_files` | non-empty list of strings | `AGENTS.md`, `CLAUDE.md`, `.monkeybot/AGENTS.md` | First file found under `workspace_root` is injected into the prompt. |
+
+### `wsp`
+
+Pieces ported from [wsp_harness](https://github.com/GandharvMahajan/wsp_harness) (MIT), named after where they came from. YAML only. A change is hot: both features read the turn's pinned config, so the next turn uses it. Off unless `wsp.enabled` is `true`; an omitted nested `enabled` follows the parent, and an explicit `enabled: false` opts that feature out.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `wsp.enabled` | bool | `false` | Turns on both features below unless one opts out. |
+| `wsp.python_screen.enabled` | bool | `wsp.enabled` | Screen the Python a `run_command` executes (`python -c`, `python script.py`, Python fed a heredoc, here-string or `< file`) with `ast`, and deny calls that leave the command policy. Also lets `run_command` scripts with heredocs run: bodies are screened instead of the whole call being refused. A body read by `bash`/`sh` is checked against `deny_patterns` like any other script. |
+| `wsp.python_screen.deny_calls` | list of dotted names, each with an optional trailing `*` | `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `subprocess.*`, `pty.spawn`, `shutil.rmtree` | Calls (or references) that deny the command. Import aliases and `from x import *` are resolved. An empty list turns the call check off. |
+| `wsp.python_screen.deny_imports` | list of module names (no `*`) | `[]` | Modules that deny the command when imported. A name also covers its submodules. A literal `__import__`/`importlib.import_module` of a module that holds a denied call (`__import__("os")`) is also denied, since the screen cannot follow the returned module. |
+| `wsp.python_screen.on_unreadable` | `deny`, `allow` | `deny` | What to do with Python the screen cannot judge: code that does not parse, `eval`/`exec` of computed code, `__import__`/`importlib.import_module` of a computed name, a script outside the workspace or over `max_script_bytes`. Inside a shell script also: Python piped in from another command, an unquoted heredoc or here-string with `$` or backticks, a script that does not exist yet, that the same script writes or changes, or that another Python step of the same command names, and a script behind a `cd` to a computed path. |
+| `wsp.python_screen.max_script_bytes` | integer `>= 1024` | `1048576` | Largest script file read for screening. |
+| `wsp.memory_guard.enabled` | bool | `wsp.enabled` | Cap the resident memory of each local `run_command` process tree, foreground and background. Over the limit the largest process in the tree is killed and a `[memory guard]` note goes to stderr or the job log. Not applied to `sandbox.enabled` commands; the container's own limit applies there. Not on Windows. |
+| `wsp.memory_guard.limit_mb` | integer `>= 64` | `4096` | RSS limit for one command's process tree. |
+| `wsp.memory_guard.poll_seconds` | number `>= 0.5` | `2.0` | How often the tree is sampled (one `ps` call). |
+
+An invalid `wsp:` section is an error, not a fallback to defaults: the gateway does not start, and a reload keeps the previous config. With `wsp.python_screen` on, heredoc screening also refuses (under `deny_patterns`) a shell reading its script from a pipe, `< file`, `<> file`, `<&N`, or stdin redirected into a compound command around it (`( bash ) <<EOF`, `a | { b; bash; }`); Python reading stdin that way is unreadable. `$(...)` and backticks in an unquoted heredoc body are screened like any other command. In every mode, `$(...)` is matched with its parentheses balanced, and one the screen cannot model (unbalanced, or holding a `case`) is unscreenable. A shell construct the screen cannot model in a command that mentions no `python` or `uv` is left to `deny_patterns`.
+
+The Python screen is defence in depth, not a sandbox. `getattr` tricks, native extensions and `python -m` are not caught; the filesystem jail around `run_command` stays the boundary.
 
 ### `goals`
 

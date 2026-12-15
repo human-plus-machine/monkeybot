@@ -254,6 +254,19 @@ scheduler:
 #   escalation:
 #     max_severity: nudge
 
+# Pieces ported from wsp_harness (YAML-only, off by default). python_screen parses the
+# Python a run_command runs and denies subprocess/os.system/shutil.rmtree and similar
+# (and screens heredocs instead of refusing them); memory_guard kills the largest process
+# when a local command's tree passes limit_mb. Best-effort; the run_command jail is the
+# boundary. Omitted nested `enabled` follows wsp.enabled.
+# wsp:
+#   enabled: true
+#   python_screen:
+#     on_unreadable: deny      # deny | allow
+#     deny_imports: []
+#   memory_guard:
+#     limit_mb: 4096
+
 # Coding mode is always on: the agent gets an editing & verification protocol in its prompt,
 # edits are refused unless the file was read first (and unchanged since), AGENTS.md / CLAUDE.md
 # and a short repo overview join the cached prompt prefix, and git state appears in runtime
