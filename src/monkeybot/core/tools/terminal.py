@@ -308,11 +308,14 @@ def argv_values(command: str, args: list[str]) -> list[str]:
     """
     values = list(args)
     if command == "bash":
+        scripts: set[int] = set()
         for index, arg in enumerate(args[:-1]):
             if arg not in {"-c", "-lc"}:
                 continue
             with contextlib.suppress(ValueError):
                 values.extend(shlex.split(args[index + 1], posix=True))
+                scripts.add(index + 1)  # tokenised: the raw script is not itself a path
+        values = [v for i, v in enumerate(values) if i not in scripts or i >= len(args)]
     out: list[str] = []
     for value in values:
         candidate = value.split("=", 1)[1] if value.startswith("-") and "=" in value else value
