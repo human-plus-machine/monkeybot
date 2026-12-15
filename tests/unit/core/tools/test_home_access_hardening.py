@@ -492,3 +492,118 @@ class TestInspectorSeesEveryArgumentAlias:
             InspectorToolCall("1", "write_file", {"file_path": str(workspace / "a.txt")}), _ctx()
         )
         assert d.kind == "allow"
+
+
+# ------------------------------------------------------------------- High #6
+
+
+class TestListDirHomeAndGrants:
+    @pytest.fixture
+    def tree(self, home: Path, workspace: Path) -> Path:
+        desktop = home / "Desktop"
+        (desktop / "sub").mkdir(parents=True)
+        (desktop / "a.txt").write_text("x", encoding="utf-8")
+        (desktop / ".env").write_text("SECRET=1", encoding="utf-8")
+        (desktop / "id_rsa").write_text("K", encoding="utf-8")
+        (home / ".ssh").mkdir()
+        (workspace / "w.txt").write_text("w", encoding="utf-8")
+        return desktop
+
+    def test_lists_a_non_credential_home_folder_without_credential_children(
+        self, tree: Path, workspace: Path
+    ) -> None:
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        listed = {e["name"]: e for e in svc.list_directory("~/Desktop")}
+        assert set(listed) == {"sub", "a.txt"}
+        assert listed["a.txt"]["path"] == str((tree / "a.txt").resolve())
+
+    def test_listing_home_hides_credential_directories(
+        self, tree: Path, workspace: Path, home: Path
+    ) -> None:
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        names = {e["name"] for e in svc.list_directory("~")}
+        assert "Desktop" in names
+        assert ".ssh" not in names
+
+    def test_credential_directory_is_refused(self, tree: Path, workspace: Path) -> None:
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        with pytest.raises(WorkspaceError) as exc:
+            svc.list_directory("~/.ssh")
+        assert exc.value.code == "credential_denied"
+
+    def test_granted_folder_outside_home_is_listable_and_ungranted_is_not(
+        self, tmp_path: Path, workspace: Path
+    ) -> None:
+        granted = tmp_path / "granted"
+        granted.mkdir()
+        (granted / "z.txt").write_text("z", encoding="utf-8")
+        (granted / ".env").write_text("S", encoding="utf-8")
+        other = tmp_path / "other"
+        other.mkdir()
+        svc = WorkspaceFileService(workspace, extra_read_roots=[granted])
+        assert [e["name"] for e in svc.list_directory(str(granted))] == ["z.txt"]
+        with pytest.raises(WorkspaceError) as exc:
+            svc.list_directory(str(other))
+        assert exc.value.code == "path_needs_grant"
+
+    def test_a_service_without_home_reads_stays_workspace_only(
+        self, tree: Path, workspace: Path
+    ) -> None:
+        """What ``/api/workspace/list`` builds: no home reads, no grants."""
+        svc = WorkspaceFileService(workspace)
+        assert {e["name"] for e in svc.list_directory(None)} == {"skills", "w.txt"}
+        for raw in ("~/Desktop", str(tree), "../.."):
+            with pytest.raises(WorkspaceError):
+                svc.list_directory(raw)
+
+    def test_workspace_listing_is_unfiltered(self, workspace: Path) -> None:
+        (workspace / ".env").write_text("MINE", encoding="utf-8")
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        assert ".env" in {e["name"] for e in svc.list_directory(None)}
+
+    def test_symlink_to_a_credential_dir_is_not_listed(
+        self, tree: Path, workspace: Path, home: Path
+    ) -> None:
+        (tree / "link_ssh").symlink_to(home / ".ssh")
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        assert "link_ssh" not in {e["name"] for e in svc.list_directory("~/Desktop")}
+
+    @pytest.mark.asyncio
+    async def test_inspector_screens_list_dir_like_the_other_read_tools(
+        self, tree: Path, workspace: Path, home: Path, tmp_path: Path
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        ok = await insp.check(InspectorToolCall("1", "list_dir", {"path": "~/Desktop"}), _ctx())
+        assert ok.kind == "allow"
+        for key, target in (
+            ("path", "~/.ssh"),
+            ("dir", "~/.ssh"),
+            ("root", str(tmp_path / "elsewhere")),
+        ):
+            d = await insp.check(InspectorToolCall("1", "list_dir", {key: target}), _ctx())
+            assert d.kind == "deny", (key, target)
+
+    @pytest.mark.asyncio
+    async def test_executor_lists_home_and_reports_credential_denied(
+        self, tree: Path, workspace: Path, home: Path
+    ) -> None:
+        import json
+
+        ex = CoreToolExecutor(
+            workspace_root=workspace, memory=None, skills_path=workspace / "skills", mcp=NoMCP()
+        )
+
+        async def run(path: str) -> tuple[str | None, str | None]:
+            return unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(call_id="1", name="list_dir", args={"path": path}), ctx=_ctx()
+                )
+            )
+
+        out, err = await run("~/Desktop")
+        assert err is None and out is not None
+        payload = json.loads(out)
+        assert payload["files"] == ["a.txt"] and payload["dirs"] == ["sub"]
+        out, err = await run("~/.ssh")
+        assert out is None and err is not None
+        assert "credential_denied" in err

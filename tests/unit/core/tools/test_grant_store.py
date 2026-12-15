@@ -145,19 +145,18 @@ def test_persist_hook_routes_run_command_to_command_grant(tmp_path: Path) -> Non
 def test_persist_hook_routes_read_file_to_path_grant(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     hook = build_grants_persist_hook(path)
-    for tool in ("read_file", "load_file", "glob", "grep"):
+    tools = ("read_file", "load_file", "glob", "grep", "list_dir")
+    for tool in tools:
         assert hook(tool, f"/Users/x/{tool}") is True
     grants = load_grants(path)
     assert grants.commands == ()
-    assert {p.path for p in grants.paths} == {
-        f"/Users/x/{t}" for t in ("read_file", "load_file", "glob", "grep")
-    }
+    assert {p.path for p in grants.paths} == {f"/Users/x/{t}" for t in tools}
 
 
 def test_persist_hook_noop_for_unowned_tool(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     hook = build_grants_persist_hook(path)
-    assert hook("list_dir", "some/resource") is True
+    assert hook("web_search", "some/resource") is True
     assert not path.exists()
 
 

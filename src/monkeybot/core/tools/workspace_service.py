@@ -1216,9 +1216,14 @@ class WorkspaceFileService:
     def list_directory(self, path: str | None) -> list[dict[str, str]]:
         """List immediate children of a repo-relative directory (dirs first, then files).
 
-        ``path`` may be ``None``, empty, or ``"."`` for the workspace root.
+        ``path`` may be ``None``, empty, or ``"."`` for the workspace root. Like
+        ``glob``/``grep``'s ``root`` it may also be an absolute or ``~`` directory
+        under the home folder or a granted folder; credential entries are left
+        out of such a listing and a credential directory is refused. A service
+        built without home reads or grants (the HTTP file viewer) can only list
+        the workspace.
         """
-        base = self._resolve_root_dir(path)
+        base = self._resolve_read_root_dir(path)
         if not base.is_dir():
             raise WorkspaceError(f"Not a directory: {path or '.'}", code="not_found")
         try:
@@ -1234,6 +1239,8 @@ class WorkspaceFileService:
             if ch.name in (".", ".."):
                 continue
             full = base / ch.name
+            if self._is_denied_extra_root_result(full):
+                continue
             try:
                 rel_p = self._as_repo_rel(full)
             except WorkspaceError:

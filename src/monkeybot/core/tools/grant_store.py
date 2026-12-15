@@ -252,7 +252,7 @@ def remove_path_grant(path: Path, *, folder: str) -> bool:
 # command grant. The single source of truth for "which tools does a folder
 # grant cover" — path_grant_inspector.py and core_tool_executor.py both
 # import this rather than keeping their own copy.
-PATH_GRANT_TOOLS: frozenset[str] = frozenset({"read_file", "load_file", "glob", "grep"})
+PATH_GRANT_TOOLS: frozenset[str] = frozenset({"read_file", "load_file", "glob", "grep", "list_dir"})
 WRITE_PATH_GRANT_TOOLS: frozenset[str] = frozenset(
     {"write_file", "replace_in_file", "apply_patch", "delete_file"}
 )

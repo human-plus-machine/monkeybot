@@ -744,7 +744,10 @@ def _core_tool_defs(
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Repo-relative directory to list (default: the workspace root).",
+                "description": (
+                    "Directory to list: repo-relative, or an absolute / `~` path under the home "
+                    "folder or a granted folder (default: the workspace root)."
+                ),
             },
         },
     }
@@ -1051,9 +1054,10 @@ def _core_tool_defs(
         ),
         ToolDef(
             "list_dir",
-            "List the immediate children of a workspace directory (directory and file names). "
-            "Use it to see a project's layout; use `glob` to find files by pattern and `grep` "
-            "to find content.",
+            "List the immediate children of a directory (directory and file names): the "
+            "workspace, or a non-credential folder under the user's home. Credential entries "
+            "are left out. Use it to see a project's layout; use `glob` to find files by "
+            "pattern and `grep` to find content.",
             list_dir_schema,
             parallel_safe=True,
             read_only=True,

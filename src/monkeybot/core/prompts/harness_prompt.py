@@ -61,7 +61,7 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 - `run_command`: {run_command_exec_note}
 - runtime (inside workspace): `.monkeybot/` — spill and transcripts. Not memory.
 {memory_paths_line}- workspace `data/` (if present) is ordinary project files — **not** the memory store.
-- **A file outside the workspace stays where it is.** `read_file`/`load_file`/`glob`/`grep` read a non-credential home file via an absolute or `~` path. Writing, deleting, patching, or `run_command` there asks the user to grant that folder. Do not copy, move, or symlink a file to route around the ask.
+- **A file outside the workspace stays where it is.** `read_file`/`load_file`/`glob`/`grep`/`list_dir` read a non-credential home file or folder via an absolute or `~` path. Writing, deleting, patching, or `run_command` there asks the user to grant that folder. Do not copy, move, or symlink a file to route around the ask.
 - **Long multi-item tasks:** when a task has more than ~10 enumerable items (question lists, checklists), write incremental results to a workspace file early and update it as you go — context may be compacted mid-task.
 
 ### MCP
