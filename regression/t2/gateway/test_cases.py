@@ -1426,13 +1426,13 @@ async def test_background_task_inherits_session_folder_grant() -> None:
             [
                 {
                     "type": "tool_call",
-                    "call_id": "read1",
-                    "name": "read_file",
-                    "args": {"path": str(notes)},
+                    "call_id": "write1",
+                    "name": "write_file",
+                    "args": {"path": str(notes), "content": "session-grant\n"},
                 },
                 {"type": "done"},
             ],
-            [{"type": "text", "text": "Read it."}, {"type": "done"}],
+            [{"type": "text", "text": "Wrote it."}, {"type": "done"}],
             [
                 {
                     "type": "tool_call",
@@ -1453,7 +1453,7 @@ async def test_background_task_inherits_session_folder_grant() -> None:
         await gateway.create_session("s-grant")
         async with listening(gateway, "s-grant") as reader:
             await reader.until("ActiveRequests")
-            await _reply(gateway, "s-grant", "r1", "read the notes")
+            await _reply(gateway, "s-grant", "r1", "update the notes")
             asked = await reader.until("ToolConfirmationRequest")
             call_id = str(_frame(asked, "ToolConfirmationRequest").get("tool_call_id"))
             approved = await gateway.client.post(

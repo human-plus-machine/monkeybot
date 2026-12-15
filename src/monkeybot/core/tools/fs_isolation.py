@@ -406,6 +406,19 @@ class JailRoots:
         (``MEMORY_PATH``/``MEMORY_STORAGE_URI`` pointing there), and folding
         it into ``deny`` would let the workspace's own ``read_write`` grant
         re-expose it.
+
+    ``credential_scopes``
+        User-granted external folders (a subset of ``read_write``/``read_only``).
+        Inside them, *credential-shaped names* — ``.env*``, ``*.pem``, ``*.key``,
+        ``id_rsa*``, ``credentials.json``, nested ``.ssh``/``.aws``/... — stay
+        hidden even though the folder itself is granted, matching what the file
+        tools already refuse (``computer/safety.py::is_credential_path``). The
+        workspace is deliberately not a scope: its own ``.env`` is the agent's.
+        Enforced by the Seatbelt profile only; the Linux namespace jail cannot
+        hide a *name pattern* without walking the grant at bootstrap, so there
+        ``TerminalExecutor._validate_paths`` and ``PathGrantInspector`` are the
+        only layers (documented parity gap — a shell that builds the filename
+        at runtime can still read it).
     """
 
     read_write: tuple[Path, ...] = ()
@@ -413,6 +426,7 @@ class JailRoots:
     shared_write: tuple[Path, ...] = ()
     deny: tuple[Path, ...] = ()
     always_deny: tuple[Path, ...] = ()
+    credential_scopes: tuple[Path, ...] = ()
 
     def is_empty(self) -> bool:
         return not (
@@ -596,6 +610,54 @@ def chroma_onnx_model_dirs(*, home: Path | None = None) -> tuple[Path, ...]:
     return (resolved,)
 
 
+def _sb_regex_literal(text: str) -> str:
+    """``text`` as a case-insensitive, backslash-free Seatbelt regex fragment.
+
+    Special characters become one-character classes (``[.]``) and letters
+    become ``[aA]`` pairs — APFS is case-insensitive by default, so ``.ENV``
+    must be caught as well as ``.env``.
+    """
+    out: list[str] = []
+    for ch in text:
+        if ch.isalpha():
+            out.append(f"[{ch.lower()}{ch.upper()}]")
+        elif ch in "^$.|?*+()[]{}":
+            out.append(f"[{ch}]")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _sb_fnmatch_regex(pattern: str) -> str:
+    out: list[str] = []
+    for ch in pattern:
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        else:
+            out.append(_sb_regex_literal(ch))
+    return "".join(out)
+
+
+def _seatbelt_credential_name_rules(scopes: Sequence[str]) -> list[str]:
+    """``(deny ...)`` rules hiding credential-shaped names under each granted scope."""
+    if not scopes:
+        return []
+    # Deferred: `monkeybot.computer` imports back into `core.tools` at package init.
+    from monkeybot.computer.safety import credential_name_rules
+
+    basenames, filename_patterns = credential_name_rules()
+    rules: list[str] = []
+    for scope in scopes:
+        prefix = "".join(_sb_regex_literal(ch) for ch in _seatbelt_subpath(scope).rstrip("/"))
+        names = "|".join(_sb_fnmatch_regex(p) for p in filename_patterns)
+        dirs = "|".join(_sb_regex_literal(b) for b in basenames)
+        rules.append(f'(deny file-read* file-write* (regex #"^{prefix}/(.*/)?({names})$"))')
+        rules.append(f'(deny file-read* file-write* (regex #"^{prefix}/(.*/)?({dirs})(/.*)?$"))')
+    return rules
+
+
 def _seatbelt_jail_profile(roots: JailRoots) -> str:
     deny = _resolved_strs(roots.deny)
     read_write = _resolved_strs(roots.read_write)
@@ -675,6 +737,7 @@ def _seatbelt_jail_profile(roots: JailRoots) -> str:
     for p in always_deny:
         subpath = _seatbelt_subpath(p)
         lines.append(f'(deny file-read* file-write* (subpath "{subpath}"))')
+    lines.extend(_seatbelt_credential_name_rules(_resolved_strs(roots.credential_scopes)))
 
     return "\n".join(lines) + "\n"
 

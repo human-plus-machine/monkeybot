@@ -244,7 +244,7 @@ class GatewayRuntime:
     loops_registry: LoopsToolRegistry = field(default_factory=LoopsToolRegistry)
     computer_tools: list[Any] = field(default_factory=list)
     computer_approvals_persist: Callable[[str, str], bool] | None = None
-    grants_persist: Callable[[str, str], bool] | None = None
+    grants_persist: Callable[..., bool] | None = None
     grants_path: Path | None = None
     goal_ledger: GoalLedger | None = None
     progress_tracker: ProgressTracker | None = None
@@ -294,8 +294,14 @@ class GatewayRuntime:
             self.run_command_allowed_commands = list(tier_insp.allowed_commands)
             self.run_command_allowed_path_prefixes = list(tier_insp.allowed_path_prefixes)
 
+        from monkeybot.core.tools.sandbox_executor import SandboxConfig
+
         inspectors.append(
-            PathGrantInspector(workspace_root=layout.workspace_root, grants_path=self.grants_path)
+            PathGrantInspector(
+                workspace_root=layout.workspace_root,
+                grants_path=self.grants_path,
+                sandbox_active=lambda: SandboxConfig.from_env(cfg).enabled,
+            )
         )
 
         denied = _tool_denied_patterns(cfg)

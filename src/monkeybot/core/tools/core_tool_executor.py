@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -125,7 +125,11 @@ from monkeybot.core.tools.fs_isolation import (
     toolchain_cache_env,
 )
 from monkeybot.core.tools.fs_worker import FsCancel, run_fs
-from monkeybot.core.tools.grant_store import PATH_GRANT_TOOLS, GrantStoreCache
+from monkeybot.core.tools.grant_store import (
+    PATH_GRANT_TOOLS,
+    WRITE_PATH_GRANT_TOOLS,
+    GrantStoreCache,
+)
 from monkeybot.core.tools.inspector import norm_run_command_line, parse_run_command
 from monkeybot.core.tools.read_ledger import FileReadLedger, WriteProblem, stamp_of
 from monkeybot.core.tools.sandbox_executor import SandboxConfig, SandboxExecutor
@@ -153,6 +157,7 @@ from monkeybot.core.tools.workspace_service import (
     WorkspaceError,
     WorkspaceFileService,
     WorkspaceSettings,
+    expand_user_path,
 )
 from monkeybot.core.types.content_blocks import File, Image
 from monkeybot.scheduler.interval import parse_interval_ms, parse_optional_duration_ms
@@ -1078,6 +1083,15 @@ def _str_arg(args: dict[str, Any], *keys: str) -> str | None:
     return None
 
 
+def _expanded_grants(grants: Iterable[str]) -> list[Path]:
+    """Granted folders as resolved absolute paths; unexpandable entries are dropped."""
+    out: list[Path] = []
+    for grant in grants:
+        with contextlib.suppress(OSError, WorkspaceError):
+            out.append(expand_user_path(str(grant)))
+    return list(dict.fromkeys(out))
+
+
 class CoreToolExecutor(ToolExecutorPort):
     """Executes built-in tools and delegates ``server__tool`` calls to :class:`MCPClient`."""
 
@@ -1116,6 +1130,7 @@ class CoreToolExecutor(ToolExecutorPort):
             settings=ws_settings,
             skills_root=self._skills_path,
             artifacts_root=self._artifacts_path,
+            allow_home_reads=True,
         )
         self._memory = memory
         self._mcp = mcp
@@ -1350,12 +1365,17 @@ class CoreToolExecutor(ToolExecutorPort):
         clear the copy a scan is already walking. Tools that do not take path
         grants share the executor's service, which has no extra roots.
         """
-        if name not in PATH_GRANT_TOOLS:
+        if name not in PATH_GRANT_TOOLS | WRITE_PATH_GRANT_TOOLS:
             return self._workspace
         read_roots: set[str] = set(ctx.turn_path_grants)
+        write_roots: set[str] = set(ctx.turn_write_path_grants)
         if self._grants_cache is not None:
-            read_roots |= {p.path for p in self._grants_cache.get().paths}
-        return self._workspace.with_read_roots(read_roots)
+            for grant in self._grants_cache.get().paths:
+                read_roots.add(grant.path)
+                if grant.mode == "write":
+                    write_roots.add(grant.path)
+        read_roots |= write_roots
+        return self._workspace.with_read_roots(read_roots, write_roots=write_roots)
 
     async def _off_loop(
         self,
@@ -2221,6 +2241,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 if isinstance(skill, str) and skill.strip()
             ),
             path_grants=tuple(sorted(ctx.turn_path_grants)),
+            write_path_grants=tuple(sorted(ctx.turn_write_path_grants)),
             command_grants=tuple(sorted(ctx.turn_command_grants)),
             sandbox_id=(
                 self._sandbox_session.sandbox_id if self._sandbox_session is not None else None
@@ -2336,26 +2357,60 @@ class CoreToolExecutor(ToolExecutorPort):
                 await self._run_store.record_failed(run_id, "; ".join(str(e) for e in errors))
         return (_j(payload), None)
 
-    def _resolve_run_command_cwd(self, args: dict[str, Any]) -> Path:
-        """Workspace-relative cwd for ``run_command`` (defaults to repo root)."""
+    def _resolve_run_command_cwd(self, args: dict[str, Any], ctx: TurnContext) -> Path:
+        """Workspace-relative cwd, or a granted / temp directory outside it."""
         raw = args.get("cwd")
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             return self._workspace.repo_root
         if not isinstance(raw, str):
             raise WorkspaceError("cwd must be a string", code="invalid_cwd")
-        try:
-            cwd = self._workspace._resolve_root_dir(raw)
-        except WorkspaceError as exc:
-            raise WorkspaceError(
-                f"Invalid cwd: {raw.strip()} is outside the workspace",
-                code="invalid_cwd",
-            ) from exc
+        stripped = raw.strip()
+        if stripped.startswith("~") or stripped.startswith("/"):
+            cwd = expand_user_path(stripped)
+            if not self._command_cwd_allowed(cwd, ctx):
+                raise WorkspaceError(
+                    f"Invalid cwd: {stripped} is outside the workspace and not granted",
+                    code="invalid_cwd",
+                )
+            if not self._in_workspace(cwd):
+                from monkeybot.computer.safety import is_credential_path
+
+                # A broad grant (``~/Library``) must not make a credential store a cwd.
+                if is_credential_path(cwd):
+                    raise WorkspaceError(
+                        f"Invalid cwd: {stripped} is inside a protected directory",
+                        code="credential_denied",
+                    )
+        else:
+            try:
+                cwd = self._workspace._resolve_root_dir(stripped)
+            except WorkspaceError as exc:
+                raise WorkspaceError(
+                    f"Invalid cwd: {stripped} is outside the workspace",
+                    code="invalid_cwd",
+                ) from exc
         if not cwd.is_dir():
             raise WorkspaceError(
-                f"cwd is not an existing directory: {raw.strip()}",
+                f"cwd is not an existing directory: {stripped}",
                 code="invalid_cwd",
             )
         return cwd
+
+    def _in_workspace(self, path: Path) -> bool:
+        root = self._workspace.repo_root
+        return path == root or root in path.parents
+
+    def _command_cwd_allowed(self, cwd: Path, ctx: TurnContext) -> bool:
+        roots = [self._workspace.repo_root]
+        if not isinstance(self._terminal, SandboxExecutor):
+            # The container mounts only the workspace: a granted host folder
+            # would be accepted here and then be missing inside it.
+            roots.extend(self._granted_command_paths(ctx))
+        for extra in (Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")):
+            if extra.is_dir():
+                with contextlib.suppress(OSError):
+                    roots.append(extra.resolve())
+        return any(cwd == root or root in cwd.parents for root in roots)
 
     def _jail_roots(self, ctx: TurnContext, cmd: str) -> JailRoots:
         """Deny-by-default filesystem policy for one `run_command` call.
@@ -2402,11 +2457,23 @@ class CoreToolExecutor(ToolExecutorPort):
         for prefix in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix):
             read_only.append(Path(prefix))
         read_only.append(Path(sys.executable).resolve().parent)
-        for grant in ctx.turn_path_grants:
-            read_only.append(Path(grant))
+        # Grants are stored as the user typed them (``~/Desktop`` included). Expand
+        # them once, here, with the same helper the inspector and file tools use:
+        # the jail mounts exactly what those layers approved, and an entry that
+        # cannot be expanded (``~bob``) is dropped rather than mounted.
+        write_granted = _expanded_grants(ctx.turn_write_path_grants)
+        read_granted = _expanded_grants(ctx.turn_path_grants)
         if self._grants_cache is not None:
             for path_grant in self._grants_cache.get().paths:
-                read_only.append(Path(path_grant.path))
+                target = write_granted if path_grant.mode == "write" else read_granted
+                target.extend(_expanded_grants([path_grant.path]))
+        read_write.extend(write_granted)
+        for grant in read_granted:
+            if any(grant == root or root in grant.parents for root in write_granted):
+                continue
+            read_only.append(grant)
+
+        credential_scopes = [*write_granted, *read_granted]
 
         deny: list[Path] = []
         with contextlib.suppress(RuntimeError):
@@ -2416,12 +2483,48 @@ class CoreToolExecutor(ToolExecutorPort):
         if cmd == "mempalace":
             read_only.extend(chroma_onnx_model_dirs())
 
+        resolved_read_write = tuple(dict.fromkeys(p.resolve() for p in read_write))
+        resolved_read_only = tuple(dict.fromkeys(p.resolve() for p in read_only if p.exists()))
         return JailRoots(
-            read_write=tuple(dict.fromkeys(p.resolve() for p in read_write)),
-            read_only=tuple(dict.fromkeys(p.resolve() for p in read_only if p.exists())),
+            read_write=resolved_read_write,
+            read_only=resolved_read_only,
             shared_write=tuple(dict.fromkeys(p.resolve() for p in shared_write)),
             deny=tuple(dict.fromkeys(p.resolve() for p in deny)),
+            always_deny=tuple(
+                self._credential_jail_denies(resolved_read_write, resolved_read_only)
+            ),
+            credential_scopes=tuple(dict.fromkeys(credential_scopes)),
         )
+
+    def _credential_jail_denies(
+        self, read_write: Sequence[Path], read_only: Sequence[Path]
+    ) -> list[Path]:
+        """Credential directories, unless hiding one would also hide a jail root.
+
+        A write grant on ``~/Library`` must not reopen ``Library/Keychains``.
+        The workspace often lives under ``~/.monkeybot``, which is itself a
+        credential directory: denying that parent would hide the workspace.
+        """
+        from monkeybot.computer.safety import credential_directories, is_within
+
+        keep = [path for path in (*read_write, *read_only) if path.exists()]
+        denied: list[Path] = []
+        for cred in credential_directories():
+            if any(cred == root or is_within(root, cred) for root in keep):
+                continue
+            denied.append(cred)
+        return denied
+
+    def _granted_command_paths(self, ctx: TurnContext) -> list[Path]:
+        folders = [Path(p) for p in ctx.turn_path_grants]
+        folders.extend(Path(p) for p in ctx.turn_write_path_grants)
+        if self._grants_cache is not None:
+            folders.extend(Path(grant.path) for grant in self._grants_cache.get().paths)
+        resolved: list[Path] = []
+        for folder in folders:
+            with contextlib.suppress(OSError, WorkspaceError):
+                resolved.append(expand_user_path(str(folder)))
+        return resolved
 
     async def _tool_run_command(
         self,
@@ -2435,7 +2538,7 @@ class CoreToolExecutor(ToolExecutorPort):
         except ValueError as exc:
             return None, _run_command_parse_envelope(exc)
         try:
-            cwd = self._resolve_run_command_cwd(args)
+            cwd = self._resolve_run_command_cwd(args, ctx)
             argv = self._skills_argv(argv)
         except WorkspaceError as exc:
             return None, _workspace_error_envelope(exc)
@@ -2483,6 +2586,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 # runs in a container that already isolates the host filesystem.
                 jail_roots = self._jail_roots(ctx, cmd)
                 execute_kwargs["jail_roots"] = jail_roots
+                execute_kwargs["extra_allowed_paths"] = self._granted_command_paths(ctx)
                 # Same boundary: default caches live under the denied home.
                 # The container path keeps the host environment instead, and so
                 # does a host where the jail fails open (~/.cache is reachable).

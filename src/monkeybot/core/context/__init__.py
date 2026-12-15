@@ -144,7 +144,7 @@ class TurnContext:
     to ``permission.remember_always_approval`` as its ``persist`` kwarg by
     ``tool_dispatch.py`` / ``realtime_loop.py``. None when no such hook is wired
     (the default for every deployment that doesn't enable computer tools)."""
-    grants_persist: Callable[[str, str], bool] | None = None
+    grants_persist: Callable[..., bool] | None = None
     """Durable persist hook for command/path grants (``core/tools/grant_store.py``),
     distinct from ``approvals_persist`` (the ``computer_*``-only overlay).
     Selected by ``tool_dispatch.py`` when ``Decision.grant_kind`` is set,
@@ -160,7 +160,10 @@ class TurnContext:
     turn_path_grants: set[str] = dataclasses.field(default_factory=set)
     """Folders approved for out-of-workspace reads during this turn — same
     turn-scoped role as ``turn_command_grants``, checked by
-    ``PathGrantInspector``."""
+    ``PathGrantInspector``. A write grant is also recorded here so reads see it."""
+    turn_write_path_grants: set[str] = dataclasses.field(default_factory=set)
+    """Folders approved for out-of-workspace writes during this turn.
+    Checked by ``PathGrantInspector`` and mounted read-write in the shell jail."""
     config: RuntimeConfig | None = None
     """Pinned ``RuntimeConfig`` for this turn. Mid-turn store reloads must not
     change this object; ``None`` when the caller did not pin a snapshot."""
@@ -741,7 +744,10 @@ def _core_tool_defs(
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Repo-relative directory to list (default: the workspace root).",
+                "description": (
+                    "Directory to list: repo-relative, or an absolute / `~` path under the home "
+                    "folder or a granted folder (default: the workspace root)."
+                ),
             },
         },
     }
@@ -940,14 +946,15 @@ def _core_tool_defs(
         ToolDef(
             "run_command",
             (
-                "Run an allowlisted shell command with optional timeout. Confined "
-                "to the workspace — it cannot read or write outside it by any "
-                "spelling of the path, including `$HOME`-style expansion; do not "
-                "try to reach an outside file this way, and do not copy/move one "
-                "in first, ask for folder access instead (see read_file). "
+                "Run an allowlisted shell command with optional timeout. Paths "
+                "inside the workspace run directly. A path under the user's home "
+                "outside the workspace asks the user to grant that folder for "
+                "writing; pass an absolute or `~` path. Credential paths and "
+                "paths outside the home stay denied. Do not copy or move a file "
+                "into the workspace to avoid the ask. "
                 'Pass argv as a list with the binary first (e.g. ["ls", "."]); '
                 "do not pass a combined string as the binary. Shell starts in "
-                "workspace root unless cwd (workspace-relative) is set. "
+                "workspace root unless cwd (workspace-relative, or a granted folder) is set. "
                 "cd is a builtin and is not a valid command — pass cwd or "
                 "workspace-relative paths to the binary instead. "
                 f"{background_run_text}"
@@ -982,16 +989,16 @@ def _core_tool_defs(
         ToolDef(
             "read_file",
             (
-                f"Read a UTF-8 text file from the workspace with path validation. "
+                f"Read a UTF-8 text file with path validation. Workspace paths and "
+                f"non-credential files under the user's home (absolute or `~`) "
+                f"are readable in place. "
                 f"Without limit, returns up to {default_lines} lines from offset. "
                 f"Prefer that default (or a larger limit) over many small reads; "
                 f"use offset+limit only to continue from next_offset when truncated. "
                 f"When several paths are already known and the reads do not depend "
                 f"on each other, issue one read_file call per path in the same "
                 f"response. Do not take one file per turn. "
-                f"An absolute path outside the workspace is read in place once the "
-                f"user grants that folder — pass it directly rather than copying "
-                f"or moving the file into the workspace first."
+                f"Do not copy or move an outside file into the workspace first."
             ),
             read_schema,
             parallel_safe=True,
@@ -1000,7 +1007,9 @@ def _core_tool_defs(
         ToolDef(
             "write_file",
             (
-                "Write or replace a UTF-8 text file under the workspace root. "
+                "Write or replace a UTF-8 text file in the workspace, or in a home "
+                "folder the user has granted for writing. An ungranted folder "
+                "under the user's home asks first. "
                 "You have a writable workspace — do not claim you lack filesystem "
                 "access or are chat-only; use this tool for file deliverables."
             ),
@@ -1010,12 +1019,15 @@ def _core_tool_defs(
             "replace_in_file",
             "Replace old_string with new_string in an existing file. Requires a unique match "
             "unless replace_all is true. Uses exact match first, then light fuzzy fallbacks. "
+            "A path under the user's home outside the workspace asks for a folder write grant. "
             "Returns `line` and a numbered `snippet` of the edited region.",
             replace_schema,
         ),
         ToolDef(
             "glob",
-            "List workspace file paths matching a glob pattern; noise directories "
+            "List file paths matching a glob pattern. Defaults to the workspace; "
+            "an absolute or `~` root under the user's home searches that folder "
+            "(credential paths are skipped). Noise directories "
             "(node_modules, .git, build, ...) are skipped unless the pattern names them. "
             "Prefer over run_command+ls for discovery. For content questions ('how does X work?'), use `grep`, then `read_file`. "
             "A path list is evidence of absence only when the call succeeds with ok:true "
@@ -1026,7 +1038,9 @@ def _core_tool_defs(
         ),
         ToolDef(
             "grep",
-            "Search workspace file contents with a Python regex. Prefer over run_command+grep. "
+            "Search file contents with a Python regex. Prefer over run_command+grep. "
+            "Defaults to the workspace; an absolute or `~` root under the user's home "
+            "searches that folder (credential paths are skipped). "
             "Use this for exact identifiers and for conceptual or cross-file questions: pick "
             "distinctive terms, then `read_file` the matching paths in the same "
             "response once you have them. "
@@ -1040,9 +1054,10 @@ def _core_tool_defs(
         ),
         ToolDef(
             "list_dir",
-            "List the immediate children of a workspace directory (directory and file names). "
-            "Use it to see a project's layout; use `glob` to find files by pattern and `grep` "
-            "to find content.",
+            "List the immediate children of a directory (directory and file names): the "
+            "workspace, or a non-credential folder under the user's home. Credential entries "
+            "are left out. Use it to see a project's layout; use `glob` to find files by "
+            "pattern and `grep` to find content.",
             list_dir_schema,
             parallel_safe=True,
             read_only=True,
@@ -1050,6 +1065,7 @@ def _core_tool_defs(
         ToolDef(
             "apply_patch",
             "Apply a multi-file Codex-style patch (Add / Update / Delete / Move). "
+            "A path under the user's home outside the workspace asks for a folder write grant. "
             "Fail-closed: nothing is written if any hunk fails to validate.",
             apply_patch_schema,
         ),
@@ -1296,7 +1312,7 @@ async def build_context(
     loops_advertised: bool = False,
     todo_store: TodoListStore | None = None,
     approvals_persist: Callable[[str, str], bool] | None = None,
-    grants_persist: Callable[[str, str], bool] | None = None,
+    grants_persist: Callable[..., bool] | None = None,
     config: RuntimeConfig | None = None,
     goal_ledger: GoalLedger | None = None,
     verdict_mailbox: VerdictMailbox | None = None,
