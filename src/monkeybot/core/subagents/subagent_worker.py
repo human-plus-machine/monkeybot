@@ -385,7 +385,9 @@ async def _async_main() -> None:
         except OSError as exc:
             logger.info("MCP config skipped (%s): %s", mcp_config, exc)
 
-        inspectors: list[ToolInspector] = []
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        # First, so a call it denies never asks the user to approve its binary.
+        inspectors: list[ToolInspector] = [PythonScreenInspector()]
         run_allow_cmds: list[str] | None = None
         run_allow_paths: list[str] | None = None
         grants_path_str = current_env("MONKEYBOT_GRANTS_CONFIG", "").strip()
@@ -403,8 +405,6 @@ async def _async_main() -> None:
             logger.info("command tiers missing (%s); allowing all tool calls", tiers_path)
         except Exception:
             logger.exception("command tier load failed")
-        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
-        inspectors.append(PythonScreenInspector())
 
         rules_patterns = resolve_tool_denied_patterns(get_config_store().current_or_none())
         if rules_patterns:

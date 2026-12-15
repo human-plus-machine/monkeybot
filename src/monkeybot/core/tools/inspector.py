@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 import shlex
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -255,34 +257,98 @@ class UnscreenableScript(ValueError):
 
 @dataclass(frozen=True)
 class StdinSource:
-    """Text a shell feeds to a command's stdin: a heredoc, a here-string, or ``< file``.
+    """What a shell feeds to a command's stdin: a heredoc, a here-string, ``< file`` or a pipe.
 
-    ``owner`` is the prefix-stripped argv of the command that reads it; exactly one
-    of ``text`` / ``path`` is set.
+    ``owner`` is the prefix-stripped argv of the command that reads it. At most one
+    of ``text`` / ``path`` is set; neither is set when ``piped`` (the text comes from
+    another command and cannot be known). ``expands`` marks text the shell rewrites
+    before the reader sees it (``$var``, ``$(...)`` and backticks in an unquoted
+    heredoc or a here-string).
     """
 
     owner: tuple[str, ...]
     text: str | None = None
     path: str | None = None
+    expands: bool = False
+    piped: bool = False
 
 
-_HEREDOC_PLACEHOLDER = "__MB_HEREDOC_{}__"
-_HEREDOC_PLACEHOLDER_RE = re.compile(r"^__MB_HEREDOC_(\d+)__$")
-_HEREDOC_DELIM_RE = re.compile(r"""-?[ \t]*(?:'([^'\n]*)'|"([^"\n]*)"|([^\s;&|<>()'"]+))""")
+@dataclass
+class ShellIO:
+    """Filled by :func:`shell_script_segments` when heredocs are screened, not refused."""
+
+    stdin: list[StdinSource] = field(default_factory=list)
+    writes: list[str] = field(default_factory=list)  # ``>`` / ``>>`` redirect targets
 
 
-def split_heredocs(script: str) -> tuple[str, list[str]]:
+@dataclass(frozen=True)
+class Heredoc:
+    text: str
+    expands: bool  # unquoted delimiter: ``$`` and backticks in the body are live
+
+
+@dataclass(frozen=True)
+class HeredocSplit:
+    script: str
+    bodies: list[Heredoc]
+    token: str  # placeholder prefix; ``f"{token}{i}__"`` stands for ``bodies[i]``
+
+    def body_at(self, word: str) -> Heredoc | None:
+        if not self.bodies or not word.startswith(self.token) or not word.endswith("__"):
+            return None
+        index = word[len(self.token) : -2]
+        if not index.isdigit() or int(index) >= len(self.bodies):
+            return None
+        return self.bodies[int(index)]
+
+
+# The delimiter word of ``<<WORD``: any mix of plain, quoted and backslash-escaped parts.
+_HEREDOC_WORD_RE = re.compile(r"""-?[ \t]*((?:[^\s;&|<>()'"\\]|\\.|'[^'\n]*'|"[^"\n]*")+)""")
+# Characters after which an unquoted ``#`` starts a comment (it starts a word).
+_WORD_BREAK = frozenset(" \t\n;&|()")
+
+
+def _unquote_word(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch in "'\"":
+            end = raw.index(ch, i + 1)
+            out.append(raw[i + 1 : end])
+            i = end + 1
+        elif ch == "\\" and i + 1 < len(raw):
+            out.append(raw[i + 1])
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _line_end(script: str, i: int) -> int:
+    end = script.find("\n", i)
+    return len(script) if end == -1 else end
+
+
+def split_heredocs(script: str) -> HeredocSplit:
     """Cut heredoc bodies out of ``script``.
 
-    Each ``<<DELIM`` / ``<<-DELIM`` operator becomes a placeholder token so the
-    command that owns it can be found after lexing; the body lines are dropped
-    from the returned script and returned in order. Here-strings (``<<<``) are
-    left alone. An unterminated heredoc raises ``UnscreenableScript``.
+    Each ``<<DELIM`` / ``<<-DELIM`` operator (with any ``0`` fd prefix) becomes a
+    placeholder word so the command that owns it can be found after lexing; the body
+    lines are dropped from the returned script and returned in order. A body is
+    ``expands`` when the delimiter is unquoted, as bash then runs ``$(...)`` and
+    backticks inside it. Comments and here-strings (``<<<``) are left alone. An
+    unterminated heredoc raises ``UnscreenableScript``.
     """
+    token = f"__MB_HEREDOC_{secrets.token_hex(4)}_"
+    while token in script:
+        token = f"__MB_HEREDOC_{secrets.token_hex(4)}_"
     out: list[str] = []
-    bodies: list[str] = []
-    pending: list[tuple[str, bool]] = []  # (delimiter, strip leading tabs)
+    bodies: list[Heredoc] = []
+    pending: list[tuple[str, bool, bool]] = []  # (delimiter, strip leading tabs, expands)
     quote = ""
+    word_start = True
     i = 0
     n = len(script)
     while i < n:
@@ -291,63 +357,88 @@ def split_heredocs(script: str) -> tuple[str, list[str]]:
             if ch == "'":
                 quote = ""
             out.append(ch)
+            word_start = False
         elif ch == "\\" and i + 1 < n:
             out.append(script[i : i + 2])
             i += 2
+            word_start = False
+            continue
+        elif not quote and ch == "#" and word_start:
+            end = _line_end(script, i)
+            out.append(script[i:end])  # a comment: ``<<`` in it is not an operator
+            i = end
             continue
         elif not quote and script.startswith("<<<", i):
             out.append("<<<")
             i += 3
+            word_start = False
             continue
         elif not quote and script.startswith("<<", i):
-            match = _HEREDOC_DELIM_RE.match(script, i + 2)
+            match = _HEREDOC_WORD_RE.match(script, i + 2)
             if match is None:
                 raise UnscreenableScript("heredoc without a delimiter")
-            delim = match[1] if match[1] is not None else match[2] or match[3] or ""
-            pending.append((delim, script[i + 2 : i + 3] == "-"))
-            out.append(" " + _HEREDOC_PLACEHOLDER.format(len(bodies) + len(pending) - 1) + " ")
+            raw = match[1]
+            # ``0<<EOF``: the fd prefix belongs to the operator, not the command.
+            j = i
+            while j > 0 and script[j - 1].isdigit():
+                j -= 1
+            if j < i and (j == 0 or script[j - 1] in _WORD_BREAK):
+                del out[len(out) - (i - j) :]
+            pending.append(
+                (
+                    _unquote_word(raw),
+                    script[i + 2 : i + 3] == "-",
+                    not any(c in raw for c in "'\"\\"),
+                )
+            )
+            out.append(f" {token}{len(bodies) + len(pending) - 1}__ ")
             i = match.end()
+            word_start = False
             continue
         elif ch == "\n" and not quote and pending:
             out.append("\n")
             i += 1
-            for delim, strip_tabs in pending:
+            for delim, strip_tabs, expands in pending:
                 body: list[str] = []
                 while True:
                     if i >= n:
                         raise UnscreenableScript("unterminated heredoc")
-                    end = script.find("\n", i)
-                    line = script[i:] if end == -1 else script[i:end]
-                    i = n if end == -1 else end + 1
+                    end = _line_end(script, i)
+                    line = script[i:end]
+                    i = min(end + 1, n)
                     if strip_tabs:
                         line = line.lstrip("\t")  # ``<<-`` strips leading tabs, as bash does
                     if line == delim:
                         break
                     body.append(line)
-                bodies.append("\n".join(body))
+                bodies.append(Heredoc("\n".join(body), expands))
             pending = []
+            word_start = True
             continue
         else:
             if ch in "'\"" and (not quote or quote == ch):
                 quote = "" if quote else ch
             out.append(ch)
+            word_start = not quote and ch in _WORD_BREAK
         i += 1
     if pending:
         raise UnscreenableScript("unterminated heredoc")
-    return "".join(out), bodies
+    return HeredocSplit("".join(out), bodies, token)
 
 
 def _scan_script(script: str) -> tuple[str, str]:
     """``(separated, substitutable)`` views of ``script`` from one quote-aware pass.
 
     ``separated`` turns unquoted newlines into ``;`` so a quoted string spanning lines
-    stays whole when lexed. ``substitutable`` blanks single-quoted text and escaped
-    ``$``/backticks, where ``$(...)`` is literal. Constructs this screen cannot judge
-    (heredocs, ``$'...'``) raise ``UnscreenableScript`` so the call fails closed.
+    stays whole when lexed, and drops comments (a ``#`` that starts a word runs to the
+    end of its line, not of the script). ``substitutable`` blanks single-quoted text and
+    escaped ``$``/backticks, where ``$(...)`` is literal. Constructs this screen cannot
+    judge (heredocs, ``$'...'``) raise ``UnscreenableScript`` so the call fails closed.
     """
     sep: list[str] = []
     sub: list[str] = []
     quote = ""
+    word_start = True
     i = 0
     while i < len(script):
         ch = script[i]
@@ -356,6 +447,7 @@ def _scan_script(script: str) -> tuple[str, str]:
                 quote = ""
             sep.append(ch)
             sub.append(" " if ch != "'" else ch)
+            word_start = False
         elif ch == "\\" and i + 1 < len(script):
             nxt = script[i + 1]
             if nxt == "\n" and not quote:
@@ -365,61 +457,99 @@ def _scan_script(script: str) -> tuple[str, str]:
                 sep.extend((ch, nxt))
                 # An escaped ``$`` or backtick is literal, not a substitution.
                 sub.extend((" ", " ") if nxt in "$`" else (ch, nxt))
+            word_start = False
             i += 1
+        elif not quote and ch == "#" and word_start:
+            i = _line_end(script, i)  # the newline itself still separates commands
+            continue
         elif not quote and ch == "$" and script[i + 1 : i + 2] == "'":
             raise UnscreenableScript("ANSI-C $'...' quoting")
         elif not quote and ch == "<" and script[i : i + 3] == "<<<":
             sep.append("<<<")
             sub.append("<<<")
+            word_start = False
             i += 2
         elif not quote and ch == "<" and script[i : i + 2] == "<<":
             raise UnscreenableScript("heredoc")
         elif ch == "\n" and not quote:
             sep.append(";")
             sub.append("\n")
+            word_start = True
         else:
             if ch in "'\"" and (not quote or quote == ch):
                 quote = "" if quote else ch
             sep.append(ch)
             sub.append(ch)
+            word_start = not quote and ch in _WORD_BREAK
         i += 1
     return "".join(sep), "".join(sub)
 
 
-def _split_shell_script(
-    script: str, depth: int = 0, inputs: list[StdinSource] | None = None
-) -> list[str]:
+def _expanded_substitutions(body: str) -> list[str]:
+    """``$(...)`` / backtick commands bash runs in an unquoted heredoc body.
+
+    Quotes do not quote inside a heredoc; only ``\\$``, ``\\``` and ``\\\\`` are escapes.
+    """
+    blanked = re.sub(r"\\[$`\\]", "  ", body)
+    return [m[1] or m[2] or "" for m in _SUBSTITUTION_RE.finditer(blanked)]
+
+
+@dataclass(frozen=True)
+class _Fed:
+    text: str | None = None
+    path: str | None = None
+    expands: bool = False
+
+
+def _is_pipe(token: str) -> bool:
+    return "|" in token and "||" not in token
+
+
+def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) -> list[str]:
     """Return each simple command in ``script`` as its own normalized line.
 
-    With ``inputs`` (a list to fill), heredocs are cut out instead of failing
-    closed: a body read by a shell is split as a script of its own, every other
-    body, here-string and ``< file`` is recorded in ``inputs`` for its reader.
+    With ``io`` (filled in place), heredocs are cut out instead of failing closed:
+    a body read by a shell is split as a script of its own, every other body,
+    here-string, ``< file`` and pipe is recorded in ``io.stdin`` for its reader,
+    and ``>`` targets in ``io.writes``.
     """
     segments: list[str] = []
-    bodies: list[str] = []
-    if inputs is not None:
-        script, bodies = split_heredocs(script)
+    split: HeredocSplit | None = None
+    if io is not None:
+        split = split_heredocs(script)
+        script = split.script
+        for body in split.bodies:
+            commands = _expanded_substitutions(body.text) if body.expands else []
+            if commands and depth >= _MAX_SHELL_NESTING:
+                raise UnscreenableScript("deeply nested shell")
+            for command in commands:
+                segments.extend(_split_shell_script(command, depth + 1, io))
     separated, substitutable = _scan_script(script)
     if depth < _MAX_SHELL_NESTING:
         # ``$(...)`` and backticks run even inside double quotes.
         for match in _SUBSTITUTION_RE.finditer(substitutable):
-            segments.extend(_split_shell_script(match[1] or match[2] or "", depth + 1, inputs))
+            segments.extend(_split_shell_script(match[1] or match[2] or "", depth + 1, io))
     lexer = shlex.shlex(separated, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
+    lexer.commenters = ""  # ``_scan_script`` already dropped the real comments
     try:
         tokens = list(lexer)
     except ValueError as exc:
         raise UnscreenableScript("unparseable quoting") from exc
     current: list[str] = []
-    fed: list[tuple[str | None, str | None]] = []  # (text, path) for ``current``'s stdin
+    fed: list[_Fed] = []  # what ``current`` reads on stdin
+    piped = False  # ``current`` reads the previous command's output
     skip_target = ""
     for token in [*tokens, ";"]:
         if skip_target:
             # Redirect target, not a command word.
             if skip_target == "<<<":
-                fed.append((token, None))
-            elif skip_target == "<":
-                fed.append((None, token))
+                fed.append(_Fed(text=token, expands=True))
+            elif ">" in skip_target:
+                if io is not None:
+                    io.writes.append(token)
+            elif skip_target.endswith("<"):
+                fed.append(_Fed(path=token))
             skip_target = ""
             continue
         if token and all(ch in _SHELL_PUNCTUATION for ch in token):
@@ -429,42 +559,75 @@ def _split_shell_script(
                 skip_target = token
                 continue
             if current or fed:
-                segments.extend(_finish_command(current, fed, bodies, depth, inputs))
+                segments.extend(_finish_command(current, fed, depth, io, piped=piped))
+                piped = _is_pipe(token)
+            else:
+                piped = piped or _is_pipe(token)  # ``a | ( b )``
             current = []
             fed = []
         else:
-            placeholder = _HEREDOC_PLACEHOLDER_RE.match(token) if bodies else None
-            if placeholder is not None:
-                fed.append((bodies[int(placeholder[1])], None))
+            heredoc = split.body_at(token) if split is not None else None
+            if heredoc is not None:
+                fed.append(_Fed(text=heredoc.text, expands=heredoc.expands))
             else:
                 current.append(token)
     return segments
 
 
+def _shell_reads_stdin(argv: Sequence[str]) -> bool:
+    """``bash``, ``bash -s`` or ``bash -``: the shell runs whatever arrives on stdin."""
+    if shell_script_arg(list(argv)) is not None:
+        return False
+    i = 1
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "-":
+            return True
+        if arg == "--":
+            return i + 1 >= len(argv)
+        if arg in _SHELL_VALUE_OPTS:
+            i += 2
+            continue
+        if arg.startswith(("-", "+")):
+            if arg.startswith("-") and not arg.startswith("--") and "s" in arg[1:]:
+                return True
+            i += 1
+            continue
+        return False  # a script file operand: stdin is data for it
+    return True
+
+
 def _finish_command(
     argv: list[str],
-    fed: list[tuple[str | None, str | None]],
-    bodies: list[str],
+    fed: list[_Fed],
     depth: int,
-    inputs: list[StdinSource] | None,
+    io: ShellIO | None,
+    *,
+    piped: bool,
 ) -> list[str]:
     """Lines for one simple command, plus whatever its stdin runs (shell) or feeds (others)."""
-    lines = _command_lines(argv, depth, inputs) if argv else []
-    if inputs is None or not fed:
+    lines = _command_lines(argv, depth, io) if argv else []
+    if io is None:
         return lines
     owner = tuple(_strip_command_prefixes(argv))
     reads_script = (
-        bool(owner)
-        and Path(owner[0]).name in _SHELL_BINARIES
-        and shell_script_arg(list(owner)) is None
+        bool(owner) and Path(owner[0]).name in _SHELL_BINARIES and _shell_reads_stdin(owner)
     )
-    for text, path in fed:
-        if text is not None and reads_script:
+    if reads_script and piped:
+        raise UnscreenableScript("a pipe into a shell")
+    if piped and owner:
+        io.stdin.append(StdinSource(owner=owner, piped=True))
+    for item in fed:
+        if item.text is not None and reads_script:
             if depth >= _MAX_SHELL_NESTING:
                 raise UnscreenableScript("deeply nested shell")
-            lines.extend(_split_shell_script(text, depth + 1, inputs))
+            lines.extend(_split_shell_script(item.text, depth + 1, io))
+        elif item.path is not None and reads_script:
+            raise UnscreenableScript("a shell reading its script from a file")
         else:
-            inputs.append(StdinSource(owner=owner, text=text, path=path))
+            io.stdin.append(
+                StdinSource(owner=owner, text=item.text, path=item.path, expands=item.expands)
+            )
     return lines
 
 
@@ -501,9 +664,7 @@ def _strip_command_prefixes(argv: list[str]) -> list[str]:
     return [arg for arg in argv[i:] if arg != ""]
 
 
-def _command_lines(
-    argv: list[str], depth: int, inputs: list[StdinSource] | None = None
-) -> list[str]:
+def _command_lines(argv: list[str], depth: int, io: ShellIO | None = None) -> list[str]:
     lines = [shlex.join(argv)]
     inner = _strip_command_prefixes(argv)
     if inner and inner != argv:
@@ -515,17 +676,15 @@ def _command_lines(
     if nested is not None:
         if depth >= _MAX_SHELL_NESTING:
             raise UnscreenableScript("deeply nested shell")
-        lines.extend(_split_shell_script(nested, depth + 1, inputs))
+        lines.extend(_split_shell_script(nested, depth + 1, io))
     if inner and Path(inner[0]).name in ("eval", "source", ".") and len(inner) > 1:
         raise UnscreenableScript(f"{Path(inner[0]).name} runs dynamic code")
     if inner and Path(inner[0]).name == "find" and depth < _MAX_SHELL_NESTING:
-        lines.extend(_find_exec_lines(inner, depth, inputs))
+        lines.extend(_find_exec_lines(inner, depth, io))
     return lines
 
 
-def _find_exec_lines(
-    argv: list[str], depth: int, inputs: list[StdinSource] | None = None
-) -> list[str]:
+def _find_exec_lines(argv: list[str], depth: int, io: ShellIO | None = None) -> list[str]:
     """Commands run by ``find -exec|-execdir|-ok|-okdir <cmd> ;|+``."""
     lines: list[str] = []
     for i, arg in enumerate(argv):
@@ -536,7 +695,7 @@ def _find_exec_lines(
                     break
                 cmd.append(tok)
             if cmd:
-                lines.extend(_command_lines(cmd, depth + 1, inputs))
+                lines.extend(_command_lines(cmd, depth + 1, io))
     return lines
 
 
@@ -558,23 +717,22 @@ def shell_script_arg(argv: list[str]) -> str | None:
     return None
 
 
-def shell_script_segments(
-    args: dict[str, object], *, inputs: list[StdinSource] | None = None
-) -> list[str]:
+def shell_script_segments(args: dict[str, object], *, io: ShellIO | None = None) -> list[str]:
     """The commands a ``run_command`` call really runs, one normalized line each.
 
     The whole-call line from ``norm_run_command_line`` quotes a ``bash -c`` script
     as a single token and keeps wrappers like ``env``/``timeout`` in front, so
     line-anchored deny patterns never see the command that runs.
 
-    Pass ``inputs=[]`` to screen heredocs instead of refusing them; the list is
-    filled with what each command reads on stdin (see :func:`_split_shell_script`).
+    Pass ``io=ShellIO()`` to screen heredocs instead of refusing them; it is filled
+    with what each command reads on stdin and the files redirects write (see
+    :func:`_split_shell_script`).
     """
     try:
         binary, rest = parse_run_command(args)
     except ValueError:
         return []
-    return _command_lines([binary, *rest], 0, inputs)
+    return _command_lines([binary, *rest], 0, io)
 
 
 def heredoc_screening_enabled(ctx: TurnContext) -> bool:
@@ -749,7 +907,7 @@ class CommandTierInspector:
 
         try:
             segments = shell_script_segments(
-                call.args, inputs=[] if heredoc_screening_enabled(ctx) else None
+                call.args, io=ShellIO() if heredoc_screening_enabled(ctx) else None
             )
         except UnscreenableScript as exc:
             if self._deny_regexes:

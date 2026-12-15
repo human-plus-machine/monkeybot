@@ -7,9 +7,17 @@ Python that will actually run, then parses it with :mod:`ast` and refuses calls 
 leave the command policy (``wsp.python_screen.deny_calls``) and denied imports.
 
 Sources it reads:
-  * ``python -c CODE``
-  * ``python script.py`` (resolved under the workspace root and ``cwd``)
+  * ``python -c CODE`` (also ``-cCODE`` and combined flags such as ``-uc``)
+  * ``python script.py`` / ``python dir`` (``dir/__main__.py``), resolved under the
+    workspace root, ``cwd`` and any ``cd`` in the same script; ``uv run [opts] python``
+    and ``uv run script.py`` too
   * ``python`` / ``python -`` fed by a heredoc, a here-string or ``< file`` inside a shell
+
+Inside a shell script, Python whose code the screen cannot pin down is "unreadable"
+(``on_unreadable`` decides): code piped in from another command, an unquoted heredoc
+or here-string with ``$`` or backticks (the shell rewrites it first), a script that
+does not exist yet, one the same script writes or changes, or one behind a ``cd`` the
+screen cannot follow.
 
 Only executed code is judged: comments, strings and text that is only printed never
 trigger a finding. ``python -m module`` is not screened. This is defence in depth,
@@ -32,17 +40,95 @@ from monkeybot.core.context import TurnContext
 from monkeybot.core.tools.inspector import (
     Decision,
     InspectorToolCall,
-    StdinSource,
+    ShellIO,
     UnscreenableScript,
     _strip_command_prefixes,
+    parse_run_command,
+    shell_script_arg,
     shell_script_segments,
 )
 
 _PYTHON_NAME_RE = re.compile(r"^python(\d+(\.\d+)?)?$")
-# Interpreter options that take a value (``-W ignore``, ``-X dev``).
-_PY_VALUE_OPTS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
-_DYNAMIC_IMPORTERS = frozenset({"__import__", "importlib.import_module"})
-_DYNAMIC_EXEC = frozenset({"exec", "eval", "compile"})
+# Short interpreter options that take a value, attached (``-cCODE``) or next (``-c CODE``).
+_PY_SHORT_VALUE_FLAGS = frozenset("cmWX")
+_PY_LONG_VALUE_OPTS = frozenset({"--check-hash-based-pycs"})
+# ``uv run`` options that take a value (``uv run --with rich python x.py``).
+_UV_RUN_VALUE_OPTS = frozenset(
+    {
+        "--with",
+        "--with-editable",
+        "--with-requirements",
+        "-p",
+        "--python",
+        "--package",
+        "--extra",
+        "--group",
+        "--no-group",
+        "--only-group",
+        "--env-file",
+        "--directory",
+        "--project",
+        "--index",
+        "--default-index",
+        "-i",
+        "--index-url",
+        "--extra-index-url",
+        "-f",
+        "--find-links",
+        "-C",
+        "--config-setting",
+        "--config-file",
+        "--cache-dir",
+        "--color",
+        "--index-strategy",
+        "--keyring-provider",
+        "--resolution",
+        "--prerelease",
+        "--link-mode",
+        "--exclude-newer",
+        "--python-platform",
+        "--allow-insecure-host",
+        "--refresh-package",
+        "--reinstall-package",
+        "--upgrade-package",
+        "-P",
+    }
+)
+_DYNAMIC_IMPORTERS = frozenset(
+    {"__import__", "builtins.__import__", "importlib.import_module", "importlib.__import__"}
+)
+_DYNAMIC_EXEC = frozenset(
+    {"exec", "eval", "compile", "builtins.exec", "builtins.eval", "builtins.compile"}
+)
+# Keyword that carries the module name / source when not passed positionally.
+_FIRST_ARG_KEYWORDS = ("name", "source")
+# Commands that only read the files they name, so naming the script is harmless.
+_READ_ONLY_COMMANDS = frozenset(
+    {
+        "[",
+        "[[",
+        "basename",
+        "cat",
+        "diff",
+        "dirname",
+        "echo",
+        "file",
+        "grep",
+        "head",
+        "ls",
+        "md5sum",
+        "printf",
+        "readlink",
+        "realpath",
+        "rg",
+        "sha256sum",
+        "shasum",
+        "stat",
+        "tail",
+        "test",
+        "wc",
+    }
+)
 _MAX_EXEC_NESTING = 3
 
 
@@ -65,22 +151,40 @@ class PythonSource:
     problem: str | None = None
 
 
-def is_python_interpreter(argv: Sequence[str]) -> int | None:
-    """Index of the Python interpreter in a prefix-stripped argv, or ``None``.
+def python_args(argv: Sequence[str]) -> list[str] | None:
+    """The arguments a Python interpreter gets from a prefix-stripped argv, or ``None``.
 
-    Recognises ``python``, ``python3.12``, ``./python``, ``.venv/bin/python`` and
-    ``uv run [opts] python``.
+    Recognises ``python``, ``python3.12``, ``./python``, ``.venv/bin/python``,
+    ``uv run [opts] python ...`` and ``uv run [opts] script.py ...`` (returned as
+    ``["script.py", ...]``) and ``uv run -m mod`` (``["-m", "mod", ...]``).
     """
     if not argv:
         return None
     if _PYTHON_NAME_RE.match(Path(argv[0]).name):
-        return 0
-    if Path(argv[0]).name == "uv" and len(argv) > 2 and argv[1] == "run":
-        for i in range(2, len(argv)):
-            if _PYTHON_NAME_RE.match(Path(argv[i]).name):
-                return i
-            if not argv[i].startswith("-"):
-                return None
+        return list(argv[1:])
+    if Path(argv[0]).name != "uv" or len(argv) < 3 or argv[1] != "run":
+        return None
+    i = 2
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--":
+            i += 1
+            break
+        if arg in ("-m", "--module"):
+            return ["-m", *argv[i + 1 :]]
+        if arg in _UV_RUN_VALUE_OPTS:
+            i += 2
+            continue
+        if arg.startswith("-"):
+            i += 1  # a flag, or ``--opt=value`` / ``-pVALUE``
+            continue
+        break
+    if i >= len(argv):
+        return None
+    if _PYTHON_NAME_RE.match(Path(argv[i]).name):
+        return list(argv[i + 1 :])
+    if argv[i].endswith((".py", ".pyw")):
+        return list(argv[i:])
     return None
 
 
@@ -90,41 +194,105 @@ def _interpreter_target(args: Sequence[str]) -> tuple[str, str | None]:
     i = 0
     while i < len(args):
         arg = args[i]
-        if arg == "-c":
-            return "code", args[i + 1] if i + 1 < len(args) else ""
-        if arg == "-m":
-            return "module", args[i + 1] if i + 1 < len(args) else ""
         if arg == "-":
             return "stdin", None
-        if arg in _PY_VALUE_OPTS:
-            i += 2
+        if arg == "--":
+            return ("script", args[i + 1]) if i + 1 < len(args) else ("stdin", None)
+        if arg.startswith("--"):
+            i += 2 if arg in _PY_LONG_VALUE_OPTS else 1
             continue
         if arg.startswith("-"):
-            i += 1
+            # Combined short flags: ``-uc CODE``, ``-cCODE``, ``-Wignore``, ``-Bm mod``.
+            step = 1
+            for k in range(1, len(arg)):
+                flag = arg[k]
+                if flag not in _PY_SHORT_VALUE_FLAGS:
+                    continue
+                attached = arg[k + 1 :]
+                value = attached or (args[i + 1] if i + 1 < len(args) else "")
+                if flag == "c":
+                    return "code", value
+                if flag == "m":
+                    return "module", value
+                step = 1 if attached else 2
+                break
+            i += step
             continue
         return "script", arg
     return "stdin", None
 
 
-def _read_script(
-    rel: str, *, workspace_root: Path | None, cwd: str | None, max_bytes: int
-) -> PythonSource | None:
-    """Read a script the call names. ``None`` when it does not exist (Python fails itself)."""
-    if workspace_root is None:
-        return PythonSource(rel, None, "no workspace root to resolve the script against")
-    root = workspace_root.resolve()
-    base = (root / cwd) if cwd else root
-    path = (base / rel).resolve()
-    if path != root and root not in path.parents:
-        return PythonSource(rel, None, "script is outside the workspace")
-    if not path.is_file():
-        return None
-    if path.stat().st_size > max_bytes:
-        return PythonSource(rel, None, f"script is larger than {max_bytes} bytes")
-    try:
-        return PythonSource(rel, path.read_text(encoding="utf-8", errors="replace"))
-    except OSError as exc:
-        return PythonSource(rel, None, f"cannot read script: {exc}")
+def _resolve_script(
+    rel: str,
+    *,
+    root: Path,
+    bases: Sequence[Path],
+    max_bytes: int,
+) -> list[PythonSource] | None:
+    """Every existing file ``rel`` names under ``bases``; ``None`` when it names none.
+
+    A directory runs its ``__main__.py``.
+    """
+    out: list[PythonSource] = []
+    seen: set[Path] = set()
+    for base in bases:
+        path = (base / rel).resolve()
+        if path != root and root not in path.parents:
+            return [PythonSource(rel, None, "script is outside the workspace")]
+        if path.is_dir():
+            path = path / "__main__.py"
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        if path.stat().st_size > max_bytes:
+            out.append(PythonSource(rel, None, f"script is larger than {max_bytes} bytes"))
+            continue
+        try:
+            out.append(PythonSource(rel, path.read_text(encoding="utf-8", errors="replace")))
+        except OSError as exc:
+            out.append(PythonSource(rel, None, f"cannot read script: {exc}"))
+    return out or None
+
+
+@dataclass(frozen=True)
+class _ShellFacts:
+    """What the rest of a shell script does that changes which file a script name means."""
+
+    cd_targets: tuple[str, ...]
+    cd_unknown: bool  # a ``cd`` to a computed, ``~`` or ``-`` target
+    touched_names: frozenset[str]  # file names other commands write or may change
+
+
+def _shell_facts(argvs: Sequence[Sequence[str]], io: ShellIO) -> _ShellFacts:
+    cd_targets: list[str] = []
+    cd_unknown = False
+    touched = {Path(target).name for target in io.writes}
+    for argv in argvs:
+        if not argv:
+            continue
+        name = Path(argv[0]).name
+        if name in ("cd", "pushd"):
+            target = next((a for a in argv[1:] if not a.startswith("-")), None)
+            if target is None or target.startswith("~") or any(c in target for c in "$`"):
+                cd_unknown = True
+            else:
+                cd_targets.append(target)
+            continue
+        if python_args(argv) is not None or name in _READ_ONLY_COMMANDS:
+            continue
+        touched.update(Path(arg).name for arg in argv[1:] if not arg.startswith("-"))
+    return _ShellFacts(tuple(cd_targets), cd_unknown, frozenset(touched))
+
+
+def _script_bases(base: Path, cd_targets: Sequence[str]) -> list[Path]:
+    """``base``, each ``cd`` target from it, and the chain of all of them in order."""
+    bases = [base]
+    chained = base
+    for target in cd_targets:
+        bases.append(base / target)
+        chained = chained / target
+        bases.append(chained)
+    return bases
 
 
 def python_sources(
@@ -137,48 +305,89 @@ def python_sources(
 
     Raises ``UnscreenableScript`` when the shell around it cannot be parsed.
     """
-    inputs: list[StdinSource] = []
-    lines = shell_script_segments(args, inputs=inputs)
+    io = ShellIO()
+    lines = shell_script_segments(args, io=io)
     raw_cwd = args.get("cwd")
     cwd = raw_cwd if isinstance(raw_cwd, str) and raw_cwd.strip() else None
-
-    def script(rel: str) -> PythonSource | None:
-        return _read_script(rel, workspace_root=workspace_root, cwd=cwd, max_bytes=max_script_bytes)
+    try:
+        binary, rest = parse_run_command(args)
+        in_shell = shell_script_arg(_strip_command_prefixes([binary, *rest])) is not None
+    except ValueError:
+        in_shell = False
+    argvs: list[list[str]] = []
+    for line in lines:
+        try:
+            argvs.append(_strip_command_prefixes(shlex.split(line)))
+        except ValueError:
+            continue
+    facts = _shell_facts(argvs, io)
 
     out: list[PythonSource] = []
     seen: set[tuple[str, str | None]] = set()
 
-    def add(source: PythonSource | None) -> None:
-        if source is None or (source.label, source.code) in seen:
+    def add(source: PythonSource) -> None:
+        if (source.label, source.code) in seen:
             return
         seen.add((source.label, source.code))
         out.append(source)
 
-    for line in lines:
-        try:
-            argv = _strip_command_prefixes(shlex.split(line))
-        except ValueError:
+    def script(rel: str) -> None:
+        if workspace_root is None:
+            add(PythonSource(rel, None, "no workspace root to resolve the script against"))
+            return
+        root = workspace_root.resolve()
+        base = (root / cwd) if cwd else root
+        relative = not Path(rel).is_absolute()
+        if in_shell and Path(rel).name in facts.touched_names:
+            add(PythonSource(rel, None, "the same command writes or changes the script"))
+            return
+        if in_shell and relative and facts.cd_unknown:
+            add(PythonSource(rel, None, "the script path depends on a cd the screen cannot follow"))
+            return
+        bases = _script_bases(base, facts.cd_targets) if in_shell and relative else [base]
+        found = _resolve_script(rel, root=root, bases=bases, max_bytes=max_script_bytes)
+        if found is None:
+            # A lone ``python missing.py`` fails by itself; inside a script, an earlier
+            # step may create it.
+            if in_shell:
+                add(PythonSource(rel, None, "script does not exist yet"))
+            return
+        for source in found:
+            add(source)
+
+    for argv in argvs:
+        py_args = python_args(argv)
+        if py_args is None:
             continue
-        index = is_python_interpreter(argv)
-        if index is None:
-            continue
-        kind, value = _interpreter_target(argv[index + 1 :])
+        kind, value = _interpreter_target(py_args)
         if kind == "code":
             add(PythonSource("python -c", value or ""))
         elif kind == "script" and value is not None:
-            add(script(value))
-        # ``module`` is not screened; ``stdin`` is covered by ``inputs`` below.
-    for fed in inputs:
-        index = is_python_interpreter(fed.owner)
-        if index is None:
+            script(value)
+        # ``module`` is not screened; ``stdin`` is covered by ``io.stdin`` below.
+    for fed in io.stdin:
+        py_args = python_args(fed.owner)
+        if py_args is None:
             continue
-        kind, _value = _interpreter_target(fed.owner[index + 1 :])
+        kind, _value = _interpreter_target(py_args)
         if kind != "stdin":
             continue  # stdin is data for a script or -c program, not code
-        if fed.text is not None:
-            add(PythonSource("python stdin", fed.text))
+        if fed.piped:
+            add(PythonSource("python stdin", None, "code is piped in from another command"))
+        elif fed.text is not None:
+            if fed.expands and any(c in fed.text for c in "$`"):
+                add(
+                    PythonSource(
+                        "python stdin",
+                        None,
+                        "the shell expands $ and backticks in it first; quote the heredoc "
+                        "delimiter (<<'EOF')",
+                    )
+                )
+            else:
+                add(PythonSource("python stdin", fed.text))
         elif fed.path is not None:
-            add(script(fed.path))
+            script(fed.path)
     return out
 
 
@@ -200,25 +409,29 @@ class _Screen(ast.NodeVisitor):
         self.deny_imports = tuple(deny_imports)
         self.label = label
         self.depth = depth
-        self.aliases: dict[str, str] = {}
+        self.aliases: dict[str, set[str]] = {}
         self.star_modules: list[str] = []
         self.findings: list[Finding] = []
 
     def collect_aliases(self, tree: ast.AST) -> None:
         for node in ast.walk(tree):
+            # Every binding of a name is kept: a later ``import math as subprocess``
+            # must not hide an earlier ``import subprocess``.
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if alias.asname:
-                        self.aliases[alias.asname] = alias.name
+                        self.aliases.setdefault(alias.asname, set()).add(alias.name)
                     else:
                         head = alias.name.split(".", 1)[0]
-                        self.aliases[head] = head
+                        self.aliases.setdefault(head, set()).add(head)
             elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
                 for alias in node.names:
                     if alias.name == "*":
                         self.star_modules.append(node.module)
                     else:
-                        self.aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
+                        self.aliases.setdefault(alias.asname or alias.name, set()).add(
+                            f"{node.module}.{alias.name}"
+                        )
 
     def _resolve(self, node: ast.AST) -> list[str]:
         """Dotted names an expression may refer to (several when a star import is in play)."""
@@ -230,7 +443,7 @@ class _Screen(ast.NodeVisitor):
             return []
         tail = list(reversed(parts))
         if node.id in self.aliases:
-            return [".".join([self.aliases[node.id], *tail])]
+            return [".".join([target, *tail]) for target in sorted(self.aliases[node.id])]
         names = [".".join([node.id, *tail])]
         names.extend(".".join([mod, node.id, *tail]) for mod in self.star_modules)
         return names
@@ -271,9 +484,27 @@ class _Screen(ast.NodeVisitor):
                 self._add("violation", name, node)
                 return
 
+    def _module_denied(self, module: str) -> bool:
+        """A dynamically imported module the screen cannot follow past the call.
+
+        ``__import__("os").system(...)`` or ``m = import_module("subprocess")`` hides
+        every later call, so a module (or any parent: ``__import__("os.path")``
+        returns ``os``) that holds a denied call is denied outright.
+        """
+        parts = module.split(".")
+        for k in range(1, len(parts) + 1):
+            prefix = ".".join(parts[:k])
+            if _matches(prefix, self.deny_imports) or _matches(prefix, self.deny_calls):
+                return True
+            if any(p.startswith(prefix + ".") for p in self.deny_calls):
+                return True
+        return False
+
     def visit_Call(self, node: ast.Call) -> None:
         names = self._resolve(node.func)
-        first = node.args[0] if node.args else None
+        first: ast.expr | None = node.args[0] if node.args else None
+        if first is None:
+            first = next((kw.value for kw in node.keywords if kw.arg in _FIRST_ARG_KEYWORDS), None)
         literal = (
             first.value
             if isinstance(first, ast.Constant) and isinstance(first.value, str)
@@ -282,9 +513,9 @@ class _Screen(ast.NodeVisitor):
         if any(n in _DYNAMIC_IMPORTERS for n in names):
             if literal is None:
                 self._add("needs_review", f"{names[0]} with a computed module name", node)
-            elif _matches(literal, self.deny_imports) or _matches(literal, self.deny_calls):
+            elif self._module_denied(literal):
                 self._add("violation", f"import {literal}", node)
-        elif any(n in _DYNAMIC_EXEC for n in names) and first is not None:
+        elif any(n in _DYNAMIC_EXEC for n in names):
             if literal is None or self.depth >= _MAX_EXEC_NESTING:
                 self._add("needs_review", f"{names[0]} of computed code", node)
             else:

@@ -134,8 +134,8 @@ def test_build_inspectors_always_adds_python_screen(
     runtime = _build(tmp_path, monkeypatch, command_allowlist=policy, denied="")
     kinds = [type(i) for i in runtime.inspectors]
     assert kinds.count(PythonScreenInspector) == 1
-    if policy_present:
-        assert kinds.index(PythonScreenInspector) == kinds.index(CommandTierInspector) + 1
+    # First: a call it denies must not first prompt for its binary's approval.
+    assert kinds[0] is PythonScreenInspector
 
 
 def _write_verifier_yaml(tmp_path: Path, body: str) -> Path:

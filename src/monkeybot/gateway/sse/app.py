@@ -278,7 +278,9 @@ class GatewayRuntime:
         )
         self.grants_persist = build_grants_persist_hook(self.grants_path)
         had_policy = self.run_command_allowed_commands is not None
-        inspectors: list[ToolInspector] = []
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        # First, so a call it denies never asks the user to approve its binary.
+        inspectors: list[ToolInspector] = [PythonScreenInspector()]
         try:
             tier_insp = CommandTierInspector(tiers_path, grants_path=self.grants_path)
         except FileNotFoundError as exc:
@@ -294,8 +296,6 @@ class GatewayRuntime:
             inspectors.append(tier_insp)
             self.run_command_allowed_commands = list(tier_insp.allowed_commands)
             self.run_command_allowed_path_prefixes = list(tier_insp.allowed_path_prefixes)
-        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
-        inspectors.append(PythonScreenInspector())
 
         from monkeybot.core.tools.sandbox_executor import SandboxConfig
 
