@@ -335,3 +335,98 @@ class TestChangeStoreIgnoresOutOfWorkspaceWrites:
         store = ChangeStore(workspace)
         with pytest.raises(ChangeRevertError):
             store._restore("s1", "/etc/hosts", {"action": "modify", "before_sha": "x"})
+
+
+# ------------------------------------------------------------------- High #2
+
+
+class TestSharedTildeExpansion:
+    def test_expand_user_tilde_only_accepts_own_home_forms(self, home: Path) -> None:
+        from monkeybot.computer.safety import expand_user_tilde
+
+        assert expand_user_tilde("~") == home
+        assert expand_user_tilde("~/Desktop") == home / "Desktop"
+        assert expand_user_tilde("/abs/x") == Path("/abs/x")
+        assert expand_user_tilde("rel/x") == Path("rel/x")
+        for bad in ("~bob", "~bob/x", "~nosuchuser/../../etc/hosts", "~\\x"):
+            with pytest.raises(ValueError):
+                expand_user_tilde(bad)
+
+    def test_tilde_grants_expand_against_home_not_cwd(
+        self, home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(workspace)
+        (home / "Desktop").mkdir()
+        want = (home / "Desktop").resolve()
+        svc = WorkspaceFileService(
+            workspace, extra_read_roots=["~/Desktop"], extra_write_roots=["~/Desktop"]
+        )
+        assert svc._extra_read_roots == (want,)
+        assert svc._extra_write_roots == (want,)
+        svc.sync_extra_read_roots(["~/Desktop", "~bob/x"])
+        svc.sync_extra_write_roots(["~/Desktop", "~bob/x"])
+        assert svc._extra_read_roots == (want,)
+        assert svc._extra_write_roots == (want,)
+        svc.write_file("~/Desktop/out.txt", "ok")
+        assert (home / "Desktop" / "out.txt").read_text(encoding="utf-8") == "ok"
+
+    def test_jail_roots_mount_the_expanded_grant(
+        self, home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(workspace)
+        (home / "Desktop").mkdir()
+        ex = CoreToolExecutor(
+            workspace_root=workspace, memory=None, skills_path=workspace / "skills", mcp=NoMCP()
+        )
+        ctx = _ctx(write={"~/Desktop", "~bob/x"})
+        ctx.turn_path_grants.add("~/Desktop")
+        roots = ex._jail_roots(ctx, "cat")
+        want = (home / "Desktop").resolve()
+        assert want in roots.read_write
+        assert want in roots.credential_scopes
+        assert want not in roots.read_only  # read grant covered by the write grant
+        assert not [p for p in roots.read_write if "~" in str(p)]
+
+    @pytest.mark.parametrize("raw", ["~nosuchuser/x.txt", "~nosuchuser/../../etc/hosts"])
+    def test_workspace_service_rejects_other_user_tilde_cleanly(
+        self, home: Path, workspace: Path, raw: str
+    ) -> None:
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        for call in (
+            lambda: svc.read_file(raw),
+            lambda: svc.write_file(raw, "x"),
+            lambda: svc.glob_paths("*", root=raw),
+        ):
+            with pytest.raises(WorkspaceError) as exc:
+                call()
+            assert exc.value.code == "invalid_path"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("tool", ["read_file", "write_file", "glob"])
+    async def test_inspector_denies_other_user_tilde(
+        self, home: Path, workspace: Path, tool: str
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        key = "root" if tool == "glob" else "path"
+        d = await insp.check(
+            InspectorToolCall("1", tool, {key: "~nosuchuser/../../etc/hosts", "pattern": "*"}),
+            _ctx(),
+        )
+        assert d.kind == "deny"
+
+    @pytest.mark.asyncio
+    async def test_inspector_denies_other_user_tilde_cwd_for_run_command(
+        self, home: Path, workspace: Path
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "run_command", {"argv": ["ls"], "cwd": "~nosuchuser/x"}),
+            _ctx(),
+        )
+        assert d.kind == "deny"
+
+    def test_terminal_treats_other_user_tilde_arg_as_a_plain_name(
+        self, home: Path, workspace: Path
+    ) -> None:
+        term = TerminalExecutor(allowed_path_prefixes=[workspace])
+        term._validate_paths(["~nosuchuser"], command="echo", cwd=workspace, extra_allowed_paths=[])

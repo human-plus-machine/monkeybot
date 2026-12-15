@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from monkeybot.computer.safety import is_credential_path, is_within
+from monkeybot.computer.safety import expand_user_tilde, is_credential_path, is_within
 from monkeybot.core.context import TurnContext
 from monkeybot.core.tools.grant_store import (
     PATH_GRANT_TOOLS,
@@ -47,6 +47,17 @@ _HOME_ROOT_DENY = Decision(
     ),
     error_code="path_needs_grant",
 )
+
+
+def _resolve_user_path(raw: str) -> Path | None:
+    """``raw`` expanded (``~``/``~/...`` only) and resolved, or None when it names
+    another user's home (``~bob``) or cannot be resolved — callers deny those
+    rather than let them resolve against the gateway's cwd.
+    """
+    try:
+        return expand_user_tilde(raw).resolve()
+    except (ValueError, RuntimeError, OSError):
+        return None
 
 
 def _home() -> Path | None:
@@ -111,11 +122,10 @@ class PathGrantInspector:
         self._grants_cache = GrantStoreCache(grants_path) if grants_path is not None else None
 
     def _write_granted(self, folder: Path, ctx: TurnContext) -> bool:
-        granted = {Path(p).expanduser().resolve() for p in ctx.turn_write_path_grants}
+        names = list(ctx.turn_write_path_grants)
         if self._grants_cache is not None:
-            granted |= {
-                Path(p).expanduser().resolve() for p in self._grants_cache.write_path_names()
-            }
+            names.extend(self._grants_cache.write_path_names())
+        granted = {r for r in (_resolve_user_path(p) for p in names) if r is not None}
         return any(folder == root or is_within(folder, root) for root in granted)
 
     def _in_workspace(self, resolved: Path) -> bool:
@@ -147,10 +157,20 @@ class PathGrantInspector:
             grant_kind="path_write",
         )
 
+    def _write_decision(self, raw: str, ctx: TurnContext) -> Decision:
+        if not _looks_absolute_or_home(raw):
+            return Decision(kind="allow")
+        resolved = _resolve_user_path(raw)
+        if resolved is None:
+            return _OUTSIDE_HOME_DENY
+        return self._write_folder_decision(resolved, ctx)
+
     def _read_decision(self, raw: str) -> Decision:
         if not _looks_absolute_or_home(raw):
             return Decision(kind="allow")
-        resolved = Path(raw).expanduser().resolve()
+        resolved = _resolve_user_path(raw)
+        if resolved is None:
+            return _OUTSIDE_HOME_DENY
         if self._in_workspace(resolved):
             return Decision(kind="allow")
         if is_credential_path(resolved):
@@ -170,8 +190,8 @@ class PathGrantInspector:
         raw_cwd = call.args.get("cwd")
         if not (isinstance(raw_cwd, str) and _looks_absolute_or_home(raw_cwd.strip())):
             return False  # no cwd, or a workspace-relative one: workspace files are the agent's
-        cwd = Path(raw_cwd.strip()).expanduser().resolve()
-        if self._in_workspace(cwd):
+        cwd = _resolve_user_path(raw_cwd.strip())
+        if cwd is None or self._in_workspace(cwd):
             return False
         try:
             cmd, rest = parse_run_command(call.args)
@@ -209,14 +229,7 @@ class PathGrantInspector:
             )
             if not raws:
                 return Decision(kind="allow")
-            return self._first_decision(
-                [
-                    self._write_folder_decision(Path(raw).expanduser().resolve(), ctx)
-                    if _looks_absolute_or_home(raw)
-                    else Decision(kind="allow")
-                    for raw in raws
-                ]
-            )
+            return self._first_decision([self._write_decision(raw, ctx) for raw in raws])
 
         if call.name == "run_command":
             if self._relative_credential_arg(call):
@@ -225,7 +238,9 @@ class PathGrantInspector:
             for raw in _run_command_paths(call):
                 if not _looks_absolute_or_home(raw):
                     continue
-                resolved = Path(raw).expanduser().resolve()
+                resolved = _resolve_user_path(raw)
+                if resolved is None:
+                    return _OUTSIDE_HOME_DENY
                 if self._in_workspace(resolved):
                     continue
                 if is_credential_path(resolved):

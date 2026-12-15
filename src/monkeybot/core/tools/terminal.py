@@ -323,7 +323,14 @@ def argv_values(command: str, args: list[str]) -> list[str]:
 
 def _resolved_path(value: str, *, cwd: Path) -> Path:
     """Expand and resolve ``value`` against ``cwd`` — shared with ``SandboxExecutor``."""
-    path = Path(value).expanduser()
+    from monkeybot.computer.safety import expand_user_tilde
+
+    try:
+        path = expand_user_tilde(value)
+    except ValueError:
+        # ``~someone`` is not this user's home: exec'd without a shell it is just
+        # a (relative) file name, never a path elsewhere.
+        path = Path(value)
     return path.resolve() if path.is_absolute() else (cwd / path).resolve()
 
 
@@ -904,8 +911,8 @@ class TerminalExecutor:
         allowed_roots = [_resolved_path(prefix, cwd=base) for prefix in self._allowed_path_prefixes]
         prefix_roots = list(allowed_roots)
         for extra in extra_allowed_paths or ():
-            with contextlib.suppress(OSError):
-                allowed_roots.append(Path(extra).expanduser().resolve())
+            with contextlib.suppress(OSError, ValueError, RuntimeError):
+                allowed_roots.append(_resolved_path(str(extra), cwd=base))
         for arg in _path_candidates(command, args):
             candidate = _resolved_path(arg, cwd=base)
             if any(candidate == root or root in candidate.parents for root in allowed_roots):

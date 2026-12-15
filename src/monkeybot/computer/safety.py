@@ -242,6 +242,24 @@ def _expand_tilde(raw: str) -> Path:
     return Path(raw)
 
 
+def expand_user_tilde(raw: str | os.PathLike[str]) -> Path:
+    """Strict, shared ``~`` expansion for every path-policy boundary.
+
+    ``~`` and ``~/...`` expand against :func:`Path.home` (see
+    :func:`_expand_tilde` for why not ``expanduser``). Any *other* leading
+    ``~`` (``~otheruser/...``, ``~nosuchuser/../..``) raises ``ValueError``
+    instead of being left relative — a relative result would later be
+    ``resolve()``d against the gateway's own cwd (and ``Path.expanduser()``
+    raises ``RuntimeError`` for an unknown user), so each boundary would
+    answer differently for the same string. Callers translate the error into
+    their own "invalid path" / deny result.
+    """
+    text = os.fspath(raw)
+    if text.startswith("~") and text != "~" and not text.startswith("~/"):
+        raise ValueError(f"unsupported home-directory form: {text!r}")
+    return _expand_tilde(text)
+
+
 def _app_home() -> Path | None:
     raw = os.environ.get(_ENV_APP_HOME)
     if not raw or not raw.strip():

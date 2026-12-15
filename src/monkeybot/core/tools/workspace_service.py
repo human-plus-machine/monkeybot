@@ -10,8 +10,8 @@ import re
 import shutil
 import subprocess
 import time
-from copy import copy
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -231,6 +231,35 @@ class WorkspaceSettings:
 # Agent ``read_file`` default when ``limit`` is omitted (harness-fixed; not YAML/env).
 # Gateway file-viewer keeps the generous ``WorkspaceSettings`` default above.
 AGENT_READ_DEFAULT_LINES = 2000
+
+
+def expand_user_path(raw: str) -> Path:
+    """``raw`` with ``~``/``~/...`` expanded against ``Path.home()``, then resolved.
+
+    The same expansion the path-grant inspector and the jail use
+    (``computer.safety.expand_user_tilde``), so every boundary sees one canonical
+    path. ``~someone`` and other unsupported forms are an invalid path, never a
+    cwd-relative one.
+    """
+    from monkeybot.computer.safety import expand_user_tilde
+
+    try:
+        return expand_user_tilde(raw).resolve()
+    except (ValueError, RuntimeError) as exc:
+        raise WorkspaceError(
+            "Invalid path: unsupported home-directory form", code="invalid_path"
+        ) from exc
+
+
+def _grant_roots(roots: Iterable[Path | str]) -> tuple[Path, ...]:
+    """Resolved, de-duplicated grant folders; an entry that cannot be resolved is dropped."""
+    out: list[Path] = []
+    for raw in roots:
+        try:
+            out.append(expand_user_path(str(raw)))
+        except (WorkspaceError, OSError):
+            continue
+    return tuple(dict.fromkeys(out))
 
 
 class WorkspaceError(Exception):
@@ -832,12 +861,8 @@ class WorkspaceFileService:
         # see core/tools/path_grant_inspector.py). Read-only, by construction:
         # nothing here ever reaches require_writable_path / _resolve_under_root,
         # so a grant can never widen what write_file/replace_in_file can touch.
-        self._extra_read_roots: tuple[Path, ...] = tuple(
-            Path(p).resolve() for p in (extra_read_roots or ())
-        )
-        self._extra_write_roots: tuple[Path, ...] = tuple(
-            Path(p).resolve() for p in (extra_write_roots or ())
-        )
+        self._extra_read_roots: tuple[Path, ...] = _grant_roots(extra_read_roots or ())
+        self._extra_write_roots: tuple[Path, ...] = _grant_roots(extra_write_roots or ())
         self._settings = _coerce_workspace_settings(settings)
 
     def sync_extra_read_roots(self, roots: Iterable[Path | str]) -> None:
@@ -855,11 +880,11 @@ class WorkspaceFileService:
         bounds a stale grant), so a merge-only ``sync`` would let an "Allow
         once" survive an entire voice session after the user revoked it.
         """
-        self._extra_read_roots = tuple(dict.fromkeys(Path(p).resolve() for p in roots))
+        self._extra_read_roots = _grant_roots(roots)
 
     def sync_extra_write_roots(self, roots: Iterable[Path | str]) -> None:
         """Replace the granted write-folder set with ``roots``."""
-        self._extra_write_roots = tuple(dict.fromkeys(Path(p).resolve() for p in roots))
+        self._extra_write_roots = _grant_roots(roots)
 
     def with_read_roots(
         self,
@@ -945,7 +970,7 @@ class WorkspaceFileService:
             raise WorkspaceError(f"{label} is required", code="missing_path")
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
-            candidate = Path(s).expanduser().resolve()
+            candidate = expand_user_path(s)
             if self._skills_root is not None and (
                 candidate == self._skills_root or self._is_under(candidate, self._skills_root)
             ):
@@ -1087,7 +1112,7 @@ class WorkspaceFileService:
             raise WorkspaceError(f"{label} is required", code="missing_path")
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
-            candidate = Path(s).expanduser().resolve()
+            candidate = expand_user_path(s)
             mounted = self._mounted_read_root(candidate)
             if mounted is not None:
                 return self._assert_realpath_under(candidate, mounted, label=label)
@@ -1119,7 +1144,7 @@ class WorkspaceFileService:
             return self._root
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
-            candidate = Path(s).expanduser().resolve()
+            candidate = expand_user_path(s)
             mounted = self._mounted_read_root(candidate)
             if mounted is not None:
                 # The workspace/skills/artifacts roots are mounted by

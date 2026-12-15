@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
@@ -157,6 +157,7 @@ from monkeybot.core.tools.workspace_service import (
     WorkspaceError,
     WorkspaceFileService,
     WorkspaceSettings,
+    expand_user_path,
 )
 from monkeybot.core.types.content_blocks import File, Image
 from monkeybot.scheduler.interval import parse_interval_ms, parse_optional_duration_ms
@@ -1080,6 +1081,15 @@ def _str_arg(args: dict[str, Any], *keys: str) -> str | None:
         if isinstance(v, str) and v.strip():
             return v.strip()
     return None
+
+
+def _expanded_grants(grants: Iterable[str]) -> list[Path]:
+    """Granted folders as resolved absolute paths; unexpandable entries are dropped."""
+    out: list[Path] = []
+    for grant in grants:
+        with contextlib.suppress(OSError, WorkspaceError):
+            out.append(expand_user_path(str(grant)))
+    return list(dict.fromkeys(out))
 
 
 class CoreToolExecutor(ToolExecutorPort):
@@ -2356,7 +2366,7 @@ class CoreToolExecutor(ToolExecutorPort):
             raise WorkspaceError("cwd must be a string", code="invalid_cwd")
         stripped = raw.strip()
         if stripped.startswith("~") or stripped.startswith("/"):
-            cwd = Path(stripped).expanduser().resolve()
+            cwd = expand_user_path(stripped)
             if not self._command_cwd_allowed(cwd, ctx):
                 raise WorkspaceError(
                     f"Invalid cwd: {stripped} is outside the workspace and not granted",
@@ -2443,30 +2453,23 @@ class CoreToolExecutor(ToolExecutorPort):
         for prefix in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix):
             read_only.append(Path(prefix))
         read_only.append(Path(sys.executable).resolve().parent)
-        write_granted: list[Path] = [Path(grant) for grant in ctx.turn_write_path_grants]
-        read_granted: list[Path] = [Path(grant) for grant in ctx.turn_path_grants]
+        # Grants are stored as the user typed them (``~/Desktop`` included). Expand
+        # them once, here, with the same helper the inspector and file tools use:
+        # the jail mounts exactly what those layers approved, and an entry that
+        # cannot be expanded (``~bob``) is dropped rather than mounted.
+        write_granted = _expanded_grants(ctx.turn_write_path_grants)
+        read_granted = _expanded_grants(ctx.turn_path_grants)
         if self._grants_cache is not None:
             for path_grant in self._grants_cache.get().paths:
                 target = write_granted if path_grant.mode == "write" else read_granted
-                target.append(Path(path_grant.path))
+                target.extend(_expanded_grants([path_grant.path]))
         read_write.extend(write_granted)
-        write_resolved = []
-        for path in write_granted:
-            with contextlib.suppress(OSError):
-                write_resolved.append(path.expanduser().resolve())
         for grant in read_granted:
-            try:
-                resolved = grant.expanduser().resolve()
-            except OSError:
-                continue
-            if any(resolved == root or root in resolved.parents for root in write_resolved):
+            if any(grant == root or root in grant.parents for root in write_granted):
                 continue
             read_only.append(grant)
 
-        credential_scopes: list[Path] = []
-        for grant in (*write_granted, *read_granted):
-            with contextlib.suppress(OSError, RuntimeError):
-                credential_scopes.append(grant.expanduser().resolve())
+        credential_scopes = [*write_granted, *read_granted]
 
         deny: list[Path] = []
         with contextlib.suppress(RuntimeError):
@@ -2515,8 +2518,8 @@ class CoreToolExecutor(ToolExecutorPort):
             folders.extend(Path(grant.path) for grant in self._grants_cache.get().paths)
         resolved: list[Path] = []
         for folder in folders:
-            with contextlib.suppress(OSError):
-                resolved.append(folder.expanduser().resolve())
+            with contextlib.suppress(OSError, WorkspaceError):
+                resolved.append(expand_user_path(str(folder)))
         return resolved
 
     async def _tool_run_command(
