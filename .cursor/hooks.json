@@ -4,9 +4,17 @@
     "beforeShellExecution": [
       {
         "command": ".cursor/hooks/pre-pr.py",
-        "matcher": "gh\\s+pr\\s+create",
+        "matcher": "gh\\s+pr\\s+create(?!.*--no-verify)",
         "timeout": 2400,
         "failClosed": true
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": ".cursor/hooks/pre-pr.py",
+        "matcher": "Shell",
+        "timeout": 30,
+        "failClosed": false
       }
     ],
     "beforeMCPExecution": [
