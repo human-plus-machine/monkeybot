@@ -671,3 +671,71 @@ class TestOpenSandboxRunCommandPaths:
         )
         assert "or a folder the user has granted" not in text
         assert "granted home folders are not mounted" in text
+
+
+# ---------------------------------------------------------------- Medium #2
+
+
+class TestAbsoluteGrantedSymlinks:
+    @pytest.fixture
+    def tree(self, home: Path, workspace: Path) -> tuple[Path, Path]:
+        desk, other = home / "Desktop", home / "Other"
+        desk.mkdir()
+        other.mkdir()
+        (desk / "important.txt").write_text("KEEP", encoding="utf-8")
+        (desk / "link").symlink_to(desk / "important.txt")
+        (other / "secret.txt").write_text("OTHER", encoding="utf-8")
+        (desk / "link_other").symlink_to(other / "secret.txt")
+        (desk / "link_cred").symlink_to(desk / "important.txt")
+        return desk, other
+
+    def test_delete_unlinks_the_link_not_its_target(
+        self, tree: tuple[Path, Path], workspace: Path
+    ) -> None:
+        desk, _ = tree
+        svc = WorkspaceFileService(workspace, extra_write_roots=[desk])
+        result = svc.delete_file(str(desk / "link"))
+        assert not (desk / "link").is_symlink()
+        assert (desk / "important.txt").read_text(encoding="utf-8") == "KEEP"
+        assert result["path"] == str(desk.resolve() / "link")
+
+    def test_delete_through_a_link_to_an_ungranted_target_is_refused(
+        self, tree: tuple[Path, Path], workspace: Path
+    ) -> None:
+        desk, other = tree
+        svc = WorkspaceFileService(workspace, extra_write_roots=[desk])
+        with pytest.raises(WorkspaceError) as exc:
+            svc.delete_file(str(desk / "link_other"))
+        assert exc.value.code == "path_needs_grant"
+        assert (desk / "link_other").is_symlink()
+        assert (other / "secret.txt").exists()
+
+    def test_write_through_a_link_out_of_the_grant_is_refused(
+        self, tree: tuple[Path, Path], workspace: Path
+    ) -> None:
+        desk, other = tree
+        svc = WorkspaceFileService(workspace, extra_write_roots=[desk])
+        with pytest.raises(WorkspaceError) as exc:
+            svc.write_file(str(desk / "link_other"), "WIDENED")
+        assert exc.value.code == "path_needs_grant"
+        assert (other / "secret.txt").read_text(encoding="utf-8") == "OTHER"
+
+    def test_delete_without_a_grant_is_still_refused(
+        self, tree: tuple[Path, Path], workspace: Path
+    ) -> None:
+        desk, _ = tree
+        svc = WorkspaceFileService(workspace)
+        with pytest.raises(WorkspaceError) as exc:
+            svc.delete_file(str(desk / "link"))
+        assert exc.value.code == "path_needs_grant"
+        assert (desk / "link").is_symlink()
+
+    def test_absolute_in_workspace_symlink_behaves_like_a_relative_one(
+        self, workspace: Path
+    ) -> None:
+        (workspace / "real.txt").write_text("W", encoding="utf-8")
+        (workspace / "wlink").symlink_to(workspace / "real.txt")
+        svc = WorkspaceFileService(workspace)
+        svc.delete_file(str(workspace / "wlink"))
+        assert not (workspace / "wlink").is_symlink()
+        assert (workspace / "real.txt").exists()

@@ -964,13 +964,54 @@ class WorkspaceFileService:
         if self._is_skills_path(rel):
             raise WorkspaceError("skills are read-only", code="skills_read_only")
 
-    def _resolve_write_path(self, rel: str, *, label: str = "path") -> Path:
-        """Writable path: workspace (including an absolute in-workspace path) or a write grant."""
+    def _final_symlink(self, s: str) -> Path | None:
+        """``s`` (absolute or ``~``) when its last component is a symlink, with the
+        parent resolved but the link itself left in place; else ``None``.
+
+        ``expand_user_path`` resolves the whole path, so for an absolute path the
+        link is already gone by the time the grant check runs. A workspace-relative
+        path keeps it (``_assert_realpath_under`` returns the unresolved path);
+        ``delete_file`` needs the same for absolute paths so it removes the link and
+        not whatever it points at.
+        """
+        from monkeybot.computer.safety import expand_user_tilde
+
+        lexical = expand_user_tilde(s)
+        if lexical.name in ("", ".", ".."):
+            return None
+        link = lexical.parent.resolve() / lexical.name
+        return link if link.is_symlink() else None
+
+    def _resolve_write_path(
+        self, rel: str, *, label: str = "path", keep_final_symlink: bool = False
+    ) -> Path:
+        """Writable path: workspace (including an absolute in-workspace path) or a write grant.
+
+        ``keep_final_symlink`` returns an absolute path's own symlink rather than its
+        target (for ``delete_file``). The target must still pass every check, and the
+        link must itself sit in the workspace or a write grant.
+        """
         if rel is None or not str(rel).strip():
             raise WorkspaceError(f"{label} is required", code="missing_path")
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
             candidate = expand_user_path(s)
+            link = self._final_symlink(s) if keep_final_symlink else None
+            if link is not None:
+                self._resolve_write_path(str(candidate), label=label)  # target: same checks
+                parent = link.parent
+                if not (
+                    parent == self._root
+                    or self._is_under(parent, self._root)
+                    or self._granted_write_path(parent) is not None
+                ):
+                    raise WorkspaceError(
+                        f"Invalid {label}: outside the workspace and not granted for writing",
+                        code="path_needs_grant",
+                    )
+                if not (parent == self._root or self._is_under(parent, self._root)):
+                    self._reject_credential(link, label=label)
+                return link
             if self._skills_root is not None and (
                 candidate == self._skills_root or self._is_under(candidate, self._skills_root)
             ):
@@ -987,10 +1028,10 @@ class WorkspaceFileService:
             return granted
         return self._resolve_under_root(s, label=label)
 
-    def require_writable_path(self, rel: str) -> Path:
+    def require_writable_path(self, rel: str, *, keep_final_symlink: bool = False) -> Path:
         """Validate a virtual path is writable and return its safe physical path."""
         self._require_writable_path(rel)
-        fp = self._resolve_write_path(rel)
+        fp = self._resolve_write_path(rel, keep_final_symlink=keep_final_symlink)
         if fp == self._root or self._is_under(fp, self._root):
             self._require_under_write_scope(fp)
         return fp
@@ -1384,18 +1425,24 @@ class WorkspaceFileService:
         }
 
     def delete_file(self, path: str) -> DeleteResult:
-        fp = self.require_writable_path(path)
+        fp = self.require_writable_path(path, keep_final_symlink=True)
         if not fp.exists():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
         if fp.is_dir():
             raise WorkspaceError(f"Path is a directory, not a file: {path}", code="is_directory")
         if not fp.is_file():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
+        # Report the path that goes away. For a symlink that is the link, not
+        # its target (``_as_repo_rel`` resolves granted paths).
+        shown = self._as_repo_rel(fp)
+        if fp.is_symlink():
+            parent_rel = self._as_repo_rel(fp.parent)
+            shown = fp.name if parent_rel == "." else f"{parent_rel.rstrip('/')}/{fp.name}"
         try:
             fp.unlink()
         except OSError as e:
             raise WorkspaceError(f"Delete failed: {e}", code="delete_failed") from e
-        return {"ok": True, "path": self._as_repo_rel(fp)}
+        return {"ok": True, "path": shown}
 
     def replace_in_file(
         self,
