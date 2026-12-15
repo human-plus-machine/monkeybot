@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -230,6 +231,35 @@ class WorkspaceSettings:
 # Agent ``read_file`` default when ``limit`` is omitted (harness-fixed; not YAML/env).
 # Gateway file-viewer keeps the generous ``WorkspaceSettings`` default above.
 AGENT_READ_DEFAULT_LINES = 2000
+
+
+def expand_user_path(raw: str) -> Path:
+    """``raw`` with ``~``/``~/...`` expanded against ``Path.home()``, then resolved.
+
+    The same expansion the path-grant inspector and the jail use
+    (``computer.safety.expand_user_tilde``), so every boundary sees one canonical
+    path. ``~someone`` and other unsupported forms are an invalid path, never a
+    cwd-relative one.
+    """
+    from monkeybot.computer.safety import expand_user_tilde
+
+    try:
+        return expand_user_tilde(raw).resolve()
+    except (ValueError, RuntimeError) as exc:
+        raise WorkspaceError(
+            "Invalid path: unsupported home-directory form", code="invalid_path"
+        ) from exc
+
+
+def _grant_roots(roots: Iterable[Path | str]) -> tuple[Path, ...]:
+    """Resolved, de-duplicated grant folders; an entry that cannot be resolved is dropped."""
+    out: list[Path] = []
+    for raw in roots:
+        try:
+            out.append(expand_user_path(str(raw)))
+        except (WorkspaceError, OSError):
+            continue
+    return tuple(dict.fromkeys(out))
 
 
 class WorkspaceError(Exception):
@@ -817,20 +847,22 @@ class WorkspaceFileService:
         skills_root: Path | None = None,
         artifacts_root: Path | None = None,
         extra_read_roots: Sequence[Path] | None = None,
+        extra_write_roots: Sequence[Path] | None = None,
+        allow_home_reads: bool = False,
     ) -> None:
         self._root = Path(repo_root).resolve()
         self._skills_root = Path(skills_root).resolve() if skills_root is not None else None
         self._artifacts_root = (
             Path(artifacts_root).resolve() if artifacts_root is not None else None
         )
+        self._allow_home_reads = allow_home_reads
         # Folders the user has explicitly granted read access to outside the
         # workspace (Settings > Privacy & access, or an in-chat approval —
         # see core/tools/path_grant_inspector.py). Read-only, by construction:
         # nothing here ever reaches require_writable_path / _resolve_under_root,
         # so a grant can never widen what write_file/replace_in_file can touch.
-        self._extra_read_roots: tuple[Path, ...] = tuple(
-            Path(p).resolve() for p in (extra_read_roots or ())
-        )
+        self._extra_read_roots: tuple[Path, ...] = _grant_roots(extra_read_roots or ())
+        self._extra_write_roots: tuple[Path, ...] = _grant_roots(extra_write_roots or ())
         self._settings = _coerce_workspace_settings(settings)
 
     def sync_extra_read_roots(self, roots: Iterable[Path | str]) -> None:
@@ -848,22 +880,27 @@ class WorkspaceFileService:
         bounds a stale grant), so a merge-only ``sync`` would let an "Allow
         once" survive an entire voice session after the user revoked it.
         """
-        self._extra_read_roots = tuple(dict.fromkeys(Path(p).resolve() for p in roots))
+        self._extra_read_roots = _grant_roots(roots)
 
-    def with_read_roots(self, roots: Iterable[Path | str]) -> WorkspaceFileService:
+    def sync_extra_write_roots(self, roots: Iterable[Path | str]) -> None:
+        """Replace the granted write-folder set with ``roots``."""
+        self._extra_write_roots = _grant_roots(roots)
+
+    def with_read_roots(
+        self,
+        roots: Iterable[Path | str],
+        *,
+        write_roots: Iterable[Path | str] | None = None,
+    ) -> WorkspaceFileService:
         """A copy of this service whose granted read roots are exactly ``roots``.
 
         Parallel file tools each scan through their own copy. A grant revoked
         on a later call replaces the roots on that call's copy only, so it
         cannot widen a scan that is already running.
         """
-        clone = WorkspaceFileService(
-            self._root,
-            self._settings,
-            skills_root=self._skills_root,
-            artifacts_root=self._artifacts_root,
-        )
+        clone = copy(self)
         clone.sync_extra_read_roots(roots)
+        clone.sync_extra_write_roots(write_roots or ())
         return clone
 
     @property
@@ -927,10 +964,77 @@ class WorkspaceFileService:
         if self._is_skills_path(rel):
             raise WorkspaceError("skills are read-only", code="skills_read_only")
 
-    def require_writable_path(self, rel: str) -> Path:
+    def _final_symlink(self, s: str) -> Path | None:
+        """``s`` (absolute or ``~``) when its last component is a symlink, with the
+        parent resolved but the link itself left in place; else ``None``.
+
+        ``expand_user_path`` resolves the whole path, so for an absolute path the
+        link is already gone by the time the grant check runs. A workspace-relative
+        path keeps it (``_assert_realpath_under`` returns the unresolved path);
+        ``delete_file`` needs the same for absolute paths so it removes the link and
+        not whatever it points at.
+        """
+        from monkeybot.computer.safety import expand_user_tilde
+
+        lexical = expand_user_tilde(s)
+        if lexical.name in ("", ".", ".."):
+            return None
+        link = lexical.parent.resolve() / lexical.name
+        return link if link.is_symlink() else None
+
+    def _resolve_write_path(
+        self, rel: str, *, label: str = "path", keep_final_symlink: bool = False
+    ) -> Path:
+        """Writable path: workspace (including an absolute in-workspace path) or a write grant.
+
+        ``keep_final_symlink`` returns an absolute path's own symlink rather than its
+        target (for ``delete_file``). The target must still pass every check, and the
+        link must itself sit in the workspace or a write grant.
+        """
+        if rel is None or not str(rel).strip():
+            raise WorkspaceError(f"{label} is required", code="missing_path")
+        s = str(rel).strip().replace("\\", "/")
+        if s.startswith("~") or s.startswith("/"):
+            candidate = expand_user_path(s)
+            link = self._final_symlink(s) if keep_final_symlink else None
+            if link is not None:
+                self._resolve_write_path(str(candidate), label=label)  # target: same checks
+                parent = link.parent
+                if not (
+                    parent == self._root
+                    or self._is_under(parent, self._root)
+                    or self._granted_write_path(parent) is not None
+                ):
+                    raise WorkspaceError(
+                        f"Invalid {label}: outside the workspace and not granted for writing",
+                        code="path_needs_grant",
+                    )
+                if not (parent == self._root or self._is_under(parent, self._root)):
+                    self._reject_credential(link, label=label)
+                return link
+            if self._skills_root is not None and (
+                candidate == self._skills_root or self._is_under(candidate, self._skills_root)
+            ):
+                raise WorkspaceError("skills are read-only", code="skills_read_only")
+            if candidate == self._root or self._is_under(candidate, self._root):
+                return candidate
+            granted = self._granted_write_path(candidate)
+            if granted is None:
+                raise WorkspaceError(
+                    f"Invalid {label}: outside the workspace and not granted for writing",
+                    code="path_needs_grant",
+                )
+            self._reject_credential(granted, label=label)
+            return granted
+        return self._resolve_under_root(s, label=label)
+
+    def require_writable_path(self, rel: str, *, keep_final_symlink: bool = False) -> Path:
         """Validate a virtual path is writable and return its safe physical path."""
         self._require_writable_path(rel)
-        return self._resolve_under_root(rel)
+        fp = self._resolve_write_path(rel, keep_final_symlink=keep_final_symlink)
+        if fp == self._root or self._is_under(fp, self._root):
+            self._require_under_write_scope(fp)
+        return fp
 
     def _resolve_under_root(self, rel: str, *, label: str = "path") -> Path:
         if rel is None or not str(rel).strip():
@@ -946,6 +1050,48 @@ class WorkspaceFileService:
     def resolve_workspace_path(self, rel: str, *, label: str = "path") -> Path:
         """Public path preflight: repo-relative → absolute path under the workspace root."""
         return self._resolve_under_root(rel, label=label)
+
+    @staticmethod
+    def _is_under(path: Path, root: Path) -> bool:
+        try:
+            path.relative_to(root)
+        except ValueError:
+            return False
+        return True
+
+    def _mounted_read_root(self, path: Path) -> Path | None:
+        """Workspace, skills, or artifacts root that already contains ``path``."""
+        for root in (self._root, self._skills_root, self._artifacts_root):
+            if root is not None and (path == root or self._is_under(path, root)):
+                return root
+        return None
+
+    def _home(self) -> Path | None:
+        try:
+            return Path.home().resolve()
+        except RuntimeError:
+            return None
+
+    def _under_home(self, path: Path) -> bool:
+        home = self._home()
+        return home is not None and (path == home or self._is_under(path, home))
+
+    def _reject_credential(self, path: Path, *, label: str) -> None:
+        from monkeybot.computer.safety import is_credential_path
+
+        if is_credential_path(path):
+            raise WorkspaceError(
+                f"Invalid {label}: inside a protected directory "
+                "(credentials, keychains, browser profiles, or "
+                "app-internal state) and always denied",
+                code="credential_denied",
+            )
+
+    def _granted_write_path(self, candidate: Path) -> Path | None:
+        for root in self._extra_write_roots:
+            if candidate == root or root in candidate.parents:
+                return candidate
+        return None
 
     def _granted_read_path(self, candidate: Path) -> Path | None:
         """``candidate`` (already expanded+resolved) if it falls under an
@@ -974,12 +1120,10 @@ class WorkspaceFileService:
         ``$HOME``. Workspace/skills/artifacts results never reach this check
         since they aren't under a granted root.
 
-        ``extra_read_roots`` is empty for the overwhelming majority of calls
-        (no folder ever granted), so bail before the ``resolve()`` syscall
-        rather than paying a realpath lookup per file to answer a question
-        that's always "no" there.
+        When nothing outside the workspace is readable, bail before the
+        ``resolve()`` syscall.
         """
-        if not self._extra_read_roots:
+        if not (self._allow_home_reads or self._extra_read_roots or self._extra_write_roots):
             return False
         # Deferred import: `monkeybot.computer` (a package, not just this
         # submodule) imports back into `core.tools` at package-init time, so
@@ -987,7 +1131,9 @@ class WorkspaceFileService:
         from monkeybot.computer.safety import is_credential_path
 
         resolved = fp.resolve()
-        return self._granted_read_path(resolved) is not None and is_credential_path(resolved)
+        if self._mounted_read_root(resolved) is not None:
+            return False
+        return is_credential_path(resolved)
 
     def _resolve_read_path(self, rel: str, *, label: str = "path") -> Path:
         """Same as ``_resolve_under_root``, except an absolute/``~`` path is
@@ -1007,16 +1153,16 @@ class WorkspaceFileService:
             raise WorkspaceError(f"{label} is required", code="missing_path")
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
-            candidate = Path(s).expanduser().resolve()
+            candidate = expand_user_path(s)
+            mounted = self._mounted_read_root(candidate)
+            if mounted is not None:
+                return self._assert_realpath_under(candidate, mounted, label=label)
+            if self._allow_home_reads and self._under_home(candidate):
+                self._reject_credential(candidate, label=label)
+                return candidate
             granted = self._granted_read_path(candidate)
             if granted is not None:
-                if self._is_denied_extra_root_result(granted):
-                    raise WorkspaceError(
-                        f"Invalid {label}: inside a protected directory "
-                        "(credentials, keychains, browser profiles, or "
-                        "app-internal state) and always denied",
-                        code="credential_denied",
-                    )
+                self._reject_credential(granted, label=label)
                 return granted
             raise WorkspaceError(
                 f"Invalid {label}: outside the workspace and not granted",
@@ -1039,12 +1185,26 @@ class WorkspaceFileService:
             return self._root
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
-            candidate = Path(s).expanduser().resolve()
-            granted = self._granted_read_path(candidate)
-            if granted is not None:
-                if not granted.is_dir():
+            candidate = expand_user_path(s)
+            mounted = self._mounted_read_root(candidate)
+            if mounted is not None:
+                # The workspace/skills/artifacts roots are mounted by
+                # construction. ``is_credential_path`` also lists the
+                # configured workspace root (for the ``computer_*`` tools), so
+                # running it here would reject the workspace itself — same
+                # exemption ``_resolve_read_path`` and
+                # ``_is_denied_extra_root_result`` already make.
+                if not candidate.is_dir():
                     raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
-                return granted
+                return candidate
+            allowed = (
+                self._allow_home_reads and self._under_home(candidate)
+            ) or self._granted_read_path(candidate) is not None
+            if allowed:
+                self._reject_credential(candidate, label="root")
+                if not candidate.is_dir():
+                    raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
+                return candidate
             raise WorkspaceError(
                 "Invalid root: outside the workspace and not granted",
                 code="path_needs_grant",
@@ -1097,9 +1257,14 @@ class WorkspaceFileService:
     def list_directory(self, path: str | None) -> list[dict[str, str]]:
         """List immediate children of a repo-relative directory (dirs first, then files).
 
-        ``path`` may be ``None``, empty, or ``"."`` for the workspace root.
+        ``path`` may be ``None``, empty, or ``"."`` for the workspace root. Like
+        ``glob``/``grep``'s ``root`` it may also be an absolute or ``~`` directory
+        under the home folder or a granted folder; credential entries are left
+        out of such a listing and a credential directory is refused. A service
+        built without home reads or grants (the HTTP file viewer) can only list
+        the workspace.
         """
-        base = self._resolve_root_dir(path)
+        base = self._resolve_read_root_dir(path)
         if not base.is_dir():
             raise WorkspaceError(f"Not a directory: {path or '.'}", code="not_found")
         try:
@@ -1115,6 +1280,8 @@ class WorkspaceFileService:
             if ch.name in (".", ".."):
                 continue
             full = base / ch.name
+            if self._is_denied_extra_root_result(full):
+                continue
             try:
                 rel_p = self._as_repo_rel(full)
             except WorkspaceError:
@@ -1236,9 +1403,7 @@ class WorkspaceFileService:
                 f"Content exceeds WORKSPACE_WRITE_MAX_BYTES ({self._settings.WORKSPACE_WRITE_MAX_BYTES})",
                 code="payload_too_large",
             )
-        self._require_writable_path(path)
-        fp = self._resolve_under_root(path)
-        self._require_under_write_scope(fp)
+        fp = self.require_writable_path(path)
         created = not fp.exists()
         fp.parent.mkdir(parents=True, exist_ok=True)
         tmp = fp.with_suffix(fp.suffix + ".workspace_tmp")
@@ -1260,20 +1425,24 @@ class WorkspaceFileService:
         }
 
     def delete_file(self, path: str) -> DeleteResult:
-        self._require_writable_path(path)
-        fp = self._resolve_under_root(path)
-        self._require_under_write_scope(fp)
+        fp = self.require_writable_path(path, keep_final_symlink=True)
         if not fp.exists():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
         if fp.is_dir():
             raise WorkspaceError(f"Path is a directory, not a file: {path}", code="is_directory")
         if not fp.is_file():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
+        # Report the path that goes away. For a symlink that is the link, not
+        # its target (``_as_repo_rel`` resolves granted paths).
+        shown = self._as_repo_rel(fp)
+        if fp.is_symlink():
+            parent_rel = self._as_repo_rel(fp.parent)
+            shown = fp.name if parent_rel == "." else f"{parent_rel.rstrip('/')}/{fp.name}"
         try:
             fp.unlink()
         except OSError as e:
             raise WorkspaceError(f"Delete failed: {e}", code="delete_failed") from e
-        return {"ok": True, "path": self._as_repo_rel(fp)}
+        return {"ok": True, "path": shown}
 
     def replace_in_file(
         self,
@@ -1298,9 +1467,7 @@ class WorkspaceFileService:
                 "Provide the exact text to replace, or use write_file for a full rewrite.",
                 code="empty_old_string",
             )
-        self._require_writable_path(path)
-        fp = self._resolve_under_root(path)
-        self._require_under_write_scope(fp)
+        fp = self.require_writable_path(path)
         if not fp.is_file():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
         text = fp.read_text(encoding="utf-8", errors="replace")
@@ -1364,13 +1531,19 @@ class WorkspaceFileService:
             if skipped is not None:
                 skipped.add(name)
 
+        def denied(path: Path) -> bool:
+            # Never walk into a credential store reached through a granted /
+            # home folder: results are filtered later, but walking would still
+            # trigger TCC prompts (``~/Library/Mail``) and burn the scan budget.
+            return self._is_denied_extra_root_result(path)
+
         def descendable(entry: os.DirEntry[str]) -> bool:
             if not entry.is_dir(follow_symlinks=False):
                 return False
             if entry.name in _GREP_IGNORE_DIRS and entry.name not in explicit:
                 note_skipped(entry.name)
                 return False
-            return True
+            return not denied(Path(entry.path))
 
         def descendants(directory: Path) -> Iterator[Path]:
             for entry in children(directory):
@@ -1397,7 +1570,7 @@ class WorkspaceFileService:
             if not _GLOB_MAGIC_RE.search(seg):
                 child = directory / seg
                 if rest:
-                    if child.is_dir():
+                    if child.is_dir() and not denied(child):
                         yield from walk(child, rest)
                 elif child.exists():
                     yield child
@@ -1409,7 +1582,7 @@ class WorkspaceFileService:
                     note_skipped(entry.name)
                     continue
                 if rest:
-                    if entry.is_dir():
+                    if entry.is_dir() and not denied(Path(entry.path)):
                         yield from walk(Path(entry.path), rest)
                 else:
                     yield Path(entry.path)
@@ -1847,6 +2020,15 @@ class WorkspaceFileService:
         if globs:
             for g in globs:
                 filter_args.extend(["--glob", g])
+        # Outside the mounted roots (workspace/skills/artifacts) rg must never
+        # open a credential file or walk a credential store: post-filtering its
+        # output still leaks match counts and triggers TCC prompts.
+        external = self._mounted_read_root(base.resolve()) is None
+        if external:
+            from monkeybot.computer.safety import credential_exclude_globs
+
+            for g in credential_exclude_globs():
+                filter_args.extend(["--iglob", f"!{g}"])
         # Search from the workspace root as cwd so path-style --glob patterns
         # (e.g. src/**/*.py) match the same relative paths as the Python walker.
         search_root = self._root.resolve()
@@ -1950,13 +2132,17 @@ class WorkspaceFileService:
                 if context and not files_only:
                     file_matches.append(entry)
             elif etype == "summary":
-                stats = data.get("stats") or {}
-                searches = stats.get("searches")
-                if isinstance(searches, int):
-                    files_scanned = searches
-                matched_lines = stats.get("matched_lines")
-                if isinstance(matched_lines, int):
-                    total_match_count = matched_lines
+                # rg's summary counts every file it saw. Outside the mounted roots
+                # that includes entries our per-result filter dropped, so trust
+                # only our own post-filtered tally there.
+                if not external:
+                    stats = data.get("stats") or {}
+                    searches = stats.get("searches")
+                    if isinstance(searches, int):
+                        files_scanned = searches
+                    matched_lines = stats.get("matched_lines")
+                    if isinstance(matched_lines, int):
+                        total_match_count = matched_lines
 
         # rg's summary can under-count on some builds. ``--files`` sees the same
         # candidates as the search (no ``--max-filesize``), so stat is enough to
@@ -2048,6 +2234,12 @@ class WorkspaceFileService:
         # repo-relative form — report the real absolute path rather than
         # raising, so a read_file/glob/grep result on a granted file doesn't
         # masquerade as a workspace-escape error.
-        if self._granted_read_path(p.resolve()) is not None:
-            return str(p.resolve())
+        resolved = p.resolve()
+        if (
+            self._granted_read_path(resolved) is not None
+            or self._granted_write_path(resolved) is not None
+        ):
+            return str(resolved)
+        if self._allow_home_reads and self._under_home(resolved):
+            return str(resolved)
         raise WorkspaceError("path escapes workspace root", code="path_escape")

@@ -29,15 +29,25 @@ HARNESS_TOOL_CALL_PROTOCOL = """
 
 
 _RUN_COMMAND_EXEC_NOTE_HOST = (
-    "**Execution:** on the **gateway host**, confined to the workspace and the "
-    "binary allowlist (no OpenSandbox / no extra VM). Confined means what it says: "
-    "a shell or interpreter cannot read or write outside the workspace by any "
-    "spelling of the path, including `$HOME`-style expansion."
+    "**Execution:** on the **gateway host**, confined to the workspace, granted "
+    "home folders, and the binary allowlist (no OpenSandbox / no extra VM). "
+    "A home path outside the workspace asks for write access to that folder. "
+    "Pass an absolute or `~` path; `$HOME` expansion does not ask. "
+    "Credential paths and paths outside home stay denied."
+)
+_RUN_COMMAND_CWD_NOTE_HOST = (
+    "`run_command` may set a workspace-relative `cwd`, or a folder the user has granted."
+)
+_RUN_COMMAND_CWD_NOTE_SANDBOX = (
+    "`run_command` may set a workspace-relative `cwd`; granted home folders are not "
+    "mounted in the container, so use the file tools for those."
 )
 _RUN_COMMAND_EXEC_NOTE_SANDBOX = (
     "**Execution:** via **OpenSandbox** (Docker-backed session container). "
     "The workspace root is bind-mounted at the **same absolute path**; still confined "
-    "to the workspace and subject to the binary allowlist. "
+    "to the workspace and subject to the binary allowlist. A home folder outside the "
+    "workspace is not mounted: a `run_command` path there is denied (read or write it "
+    "with the file tools). "
     "The container lasts for the session. A background job keeps running after this "
     "turn, and a harness note wakes you when it finishes."
 )
@@ -56,11 +66,11 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 - **Spill / partial artifacts:** on timeout, truncation, interrupt, or any result that mentions a spill path / `details.partial_output_path` / `partial_paths`, **`read_file` that path** (or the spill inventory under `.monkeybot/`) **before** changing args or re-issuing the tool.
 
 ### Runtime paths
-- workspace root (cwd): `{workspace_root}` — file and shell tools start here; `run_command` may set a workspace-relative `cwd`.
+- workspace root (cwd): `{workspace_root}` — file and shell tools start here; {run_command_cwd_note}
 - `run_command`: {run_command_exec_note}
 - runtime (inside workspace): `.monkeybot/` — spill and transcripts. Not memory.
 {memory_paths_line}- workspace `data/` (if present) is ordinary project files — **not** the memory store.
-- **A file outside the workspace is read by requesting access, never by relocating it.** `read_file`/`load_file`/`glob`/`grep` accept an absolute path outside the workspace and will ask the user to grant that folder — say so and let the ask happen. Do not copy, move, or symlink an outside file into the workspace to route around this, and do not tell the user you are doing so as if it were the sanctioned recovery: that is a policy violation, not a workaround, and it will not work for `run_command` regardless (see above).
+- **A file outside the workspace stays where it is.** `read_file`/`load_file`/`glob`/`grep`/`list_dir` read a non-credential home file or folder via an absolute or `~` path. Writing, deleting, patching, or `run_command` there asks the user to grant that folder. Do not copy, move, or symlink a file to route around the ask.
 - **Long multi-item tasks:** when a task has more than ~10 enumerable items (question lists, checklists), write incremental results to a workspace file early and update it as you go — context may be compacted mid-task.
 
 ### MCP
@@ -197,6 +207,9 @@ def harness_fixed_context(
     exec_note = (
         _RUN_COMMAND_EXEC_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_EXEC_NOTE_HOST
     )
+    cwd_note = (
+        _RUN_COMMAND_CWD_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_CWD_NOTE_HOST
+    )
     catalog = normalize_catalog_mcp_names(catalog_mcp_servers)
     if catalog:
         names = ", ".join(f"`{n}`" for n in catalog)
@@ -219,6 +232,7 @@ def harness_fixed_context(
     )
     body = _HARNESS_BODY.format(
         run_command_exec_note=exec_note,
+        run_command_cwd_note=cwd_note,
         catalog_mcp_line=catalog_mcp_line,
         enable_loops_line=enable_loops_line,
         memory_paths_line=_memory_paths_line(

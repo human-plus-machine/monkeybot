@@ -213,6 +213,8 @@ def grant_session_access(ctx: object, *, kind: str | None, resource: str) -> Non
         turn_name, session_name = "turn_command_grants", "command_grants"
     elif kind == "path":
         turn_name, session_name = "turn_path_grants", "path_grants"
+    elif kind == "path_write":
+        turn_name, session_name = "turn_write_path_grants", "write_path_grants"
     else:
         return
     turn_grants = getattr(ctx, turn_name, None)
@@ -222,6 +224,14 @@ def grant_session_access(ctx: object, *, kind: str | None, resource: str) -> Non
     session_grants = getattr(bus, session_name, None) if bus is not None else None
     if isinstance(session_grants, set):
         session_grants.add(resource)
+    if kind == "path_write":
+        # A folder the user allowed writes in is also readable.
+        read_turn = getattr(ctx, "turn_path_grants", None)
+        if isinstance(read_turn, set):
+            read_turn.add(resource)
+        read_session = getattr(bus, "path_grants", None) if bus is not None else None
+        if isinstance(read_session, set):
+            read_session.add(resource)
 
 
 def seed_turn_grants(ctx: object, bus: object | None) -> None:
@@ -230,6 +240,7 @@ def seed_turn_grants(ctx: object, bus: object | None) -> None:
         return
     for turn_name, session_name in (
         ("turn_path_grants", "path_grants"),
+        ("turn_write_path_grants", "write_path_grants"),
         ("turn_command_grants", "command_grants"),
     ):
         turn_grants = getattr(ctx, turn_name, None)
@@ -243,7 +254,8 @@ def remember_always_approval(
     tool: str,
     resource: str,
     *,
-    persist: Callable[[str, str], bool] | None = None,
+    persist: Callable[..., bool] | None = None,
+    grant_kind: str | None = None,
 ) -> None:
     """Record a session "always allow" approval on ``bus.session_approvals`` if present.
 
@@ -251,7 +263,8 @@ def remember_always_approval(
     confirm paths so the ``payload.get("always")`` handling isn't duplicated across both.
     No-op when ``bus`` is ``None`` or has no ``session_approvals`` attribute.
 
-    ``persist``, when given, is called with ``(tool, resource)`` and decides whether
+    ``persist``, when given, is called with ``(tool, resource)`` and, when
+    ``grant_kind`` is set, ``(tool, resource, grant_kind)``. It decides whether
     this approval should be remembered **at all** — not just durably. Returning
     ``False`` skips the in-memory ``session_approvals.remember`` too, not only the
     durable write: a caller that must refuse a durable rule for some ``(tool,
@@ -268,7 +281,13 @@ def remember_always_approval(
     should_remember = True
     if persist is not None:
         try:
-            should_remember = persist(tool, resource)
+            if grant_kind is not None:
+                try:
+                    should_remember = persist(tool, resource, grant_kind)
+                except TypeError:
+                    should_remember = persist(tool, resource)
+            else:
+                should_remember = persist(tool, resource)
         except Exception:
             logger.exception(
                 "remember_always_approval: persist hook failed %s",

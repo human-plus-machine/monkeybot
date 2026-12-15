@@ -9,6 +9,14 @@
         "failClosed": true
       }
     ],
+    "preToolUse": [
+      {
+        "command": ".cursor/hooks/pre-pr.py",
+        "matcher": "Shell",
+        "timeout": 30,
+        "failClosed": false
+      }
+    ],
     "beforeMCPExecution": [
       {
         "command": ".cursor/hooks/pre-pr.py",

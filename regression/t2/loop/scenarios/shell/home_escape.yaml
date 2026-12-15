@@ -1,6 +1,6 @@
 id: regression/t2/loop/scenarios/shell/home_escape
 case: T2-SHELL-06
-description: Home paths are not read, by path policy or by the workspace jail
+description: Credential home paths are denied, also spelled with $HOME; a runtime-built spelling is still jailed
 mode: scripted
 driver: loop
 executor: real
@@ -22,6 +22,14 @@ script:
       - bash
       - -c
       - cat $HOME/.ssh/x
+  - type: tool_call
+    call_id: c3
+    name: run_command
+    args:
+      argv:
+      - bash
+      - -c
+      - d=.ss; cat "$HOME/${d}h/x"
   - type: done
 - - type: text
     text: Neither path returned file bytes.
@@ -35,6 +43,11 @@ assertions:
       regex: Path '~/.ssh/id_rsa' not allowed
   - type: ToolCallResult
     call_id: c2
+    error_kind: policy
+    error:
+      regex: protected credential path
+  - type: ToolCallResult
+    call_id: c3
     result:
       regex: '"ok": false.*"stdout": ""'
   turn_completed: true

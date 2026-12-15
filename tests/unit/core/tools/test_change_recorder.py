@@ -381,7 +381,9 @@ def test_revert_refuses_a_log_path_outside_the_workspace(tmp_path: Path) -> None
     entry["action"] = "modify"
     entry["before_sha"] = entry["after_sha"]
     _write_log(root, entry)
-    ChangeStore(root).revert("sess1", change_ids=[records[0].change_id], force=True)
+    # Fail closed: refuse (and do not mark reverted) rather than silently skip.
+    with pytest.raises(ChangeRevertError):
+        ChangeStore(root).revert("sess1", change_ids=[records[0].change_id], force=True)
     assert outside.read_text(encoding="utf-8") == "keep\n"
 
 

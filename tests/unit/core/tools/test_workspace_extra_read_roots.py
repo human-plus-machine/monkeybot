@@ -116,7 +116,7 @@ class TestReadFileWithGrant:
 
         with pytest.raises(WorkspaceError) as exc:
             svc.write_file(str(desktop / "new.txt"), "hi")
-        assert exc.value.code == "invalid_path"
+        assert exc.value.code == "path_needs_grant"
         assert not (desktop / "new.txt").exists()
 
     def test_sync_extra_read_roots_replaces_the_granted_set(self, tmp_path: Path) -> None:
@@ -251,3 +251,47 @@ class TestGlobAndGrepWithGrant:
         with pytest.raises(WorkspaceError) as exc:
             svc._resolve_root_dir(str(desktop))
         assert exc.value.code == "invalid_path"
+
+
+def test_allow_home_reads_opens_non_credential_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    desktop = home / "Desktop"
+    desktop.mkdir(parents=True)
+    (desktop / "notes.txt").write_text("HOME-NOTES", encoding="utf-8")
+    (desktop / ".env").write_text("SECRET=1", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "inside.txt").write_text("INSIDE", encoding="utf-8")
+    svc = WorkspaceFileService(workspace, allow_home_reads=True)
+
+    assert "HOME-NOTES" in svc.read_file(str(desktop / "notes.txt"))["content"]
+    assert "INSIDE" in svc.read_file(str(workspace / "inside.txt"))["content"]
+    with pytest.raises(WorkspaceError) as exc:
+        svc.read_file(str(desktop / ".env"))
+    assert exc.value.code == "credential_denied"
+    listed = svc.glob_paths("*", root=str(desktop))["paths"]
+    assert str((desktop / "notes.txt").resolve()) in listed
+    assert str((desktop / ".env").resolve()) not in listed
+
+
+def test_extra_write_roots_allow_write_replace_and_delete(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    target = desktop / "notes.txt"
+    target.write_text("old", encoding="utf-8")
+    svc = WorkspaceFileService(workspace, extra_write_roots=[desktop])
+
+    svc.write_file(str(desktop / "new.txt"), "fresh")
+    svc.replace_in_file(str(target), "old", "new")
+    assert (desktop / "new.txt").read_text(encoding="utf-8") == "fresh"
+    assert target.read_text(encoding="utf-8") == "new"
+    svc.delete_file(str(target))
+    assert not target.exists()
+    with pytest.raises(WorkspaceError) as exc:
+        svc.write_file(str(tmp_path / "elsewhere.txt"), "nope")
+    assert exc.value.code == "path_needs_grant"

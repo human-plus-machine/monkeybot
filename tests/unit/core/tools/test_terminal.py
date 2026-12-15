@@ -192,6 +192,19 @@ class TestTerminalExecutorSecurity:
         assert "explicitly allowed" in result.stdout
 
     @pytest.mark.asyncio
+    async def test_extra_allowed_paths_cover_a_granted_folder(self, tmp_path):
+        granted = tmp_path / "Desktop"
+        granted.mkdir()
+        target = granted / "notes.txt"
+        target.write_text("granted folder", encoding="utf-8")
+        executor = TerminalExecutor(allowed_path_prefixes=[])
+
+        result = await executor.execute("cat", [str(target)], extra_allowed_paths=[granted])
+
+        assert result.exit_code == 0
+        assert "granted folder" in result.stdout
+
+    @pytest.mark.asyncio
     async def test_subdirectory_of_allowed_path_succeeds(self, executor, test_data_dir):
         """SECURITY: Test that subdirectories of allowed paths are accessible."""
         # Create nested directory structure
