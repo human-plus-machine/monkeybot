@@ -6,6 +6,25 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.17.3] - 2026-12-15
+
+### Added
+
+- The agent can read non-credential files in the home directory in place. A write or a shell path outside the workspace asks for a folder grant, and the seatbelt jail enforces that grant.
+- `list_dir` reads home directories and granted folders the same way `glob` and `grep` do, and leaves credential-named entries out. The HTTP workspace list stays limited to the workspace.
+- `DELETE /sessions/{session_id}/todos` clears that session's todo list, in the chat and on the voice session, so a dismissed list is not carried into the next prompt.
+
+### Fixed
+
+- Home reads, commands in a granted folder, and undo no longer expose credential files. Grep and glob skip credential names, a command cannot name a credential path or use one as its working directory, and an out-of-workspace write is not recorded for revert.
+- `~` and `~/...` expand the same way in the path inspector, file tools, and jail. `~bob` is rejected.
+- Path checks cover every argument the tools accept (`path`, `file_path`, `file`, and `root` or `dir` on reads).
+- A `bash -c` script is screened token by token, so the script text is not treated as a single path.
+- While OpenSandbox is on, `run_command` refuses a host-folder path or a granted folder as its working directory, because the container mounts only the workspace.
+- `delete_file` on an absolute symlink inside a write grant removes the link rather than the target, and still refuses a credential-named link.
+- A symlink inside a granted folder does not extend that grant.
+- A computer tool asks for confirmation once.
+
 ## [core v3.17.2] - 2026-12-14
 
 ### Fixed

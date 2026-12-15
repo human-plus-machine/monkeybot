@@ -45,6 +45,7 @@ from monkeybot.core.tools.fs_worker import run_fs
 from monkeybot.core.tools.workspace_service import WorkspaceError, WorkspaceFileService
 from monkeybot.core.types.content_blocks import ContentBlock
 from monkeybot.core.verifier.rewrite_effects import VerifierRewriteEffects
+from monkeybot.todo_list.store import TodoListStore
 
 from .goal_routes import build_goals_router
 from .loop_port import LoopPort, UsagePort
@@ -130,6 +131,31 @@ def _require_bus(reg: SessionRegistry, session_id: str) -> SessionBus:
             uuid.uuid4().hex,
         )
     return bus
+
+
+async def clear_session_todo_list(
+    *,
+    session_id: str,
+    bus: SessionBus | None,
+    workspace_root: Path,
+    realtime: Any | None,
+) -> None:
+    """Empty the session todo list in memory and on the debug mirror.
+
+    A live chat store is cleared in place so its id counter survives. When the
+    chat has no store yet, the list is rebuilt from ``todos.json`` and then
+    cleared, and attached to the bus so the next turn keeps that counter.
+    A voice store for the same session is cleared too.
+    """
+    if realtime is not None:
+        await realtime.clear_todo_store(session_id)
+    store = bus.todo_store if bus is not None else None
+    if store is None:
+        store = TodoListStore(session_id, workspace_root=workspace_root)
+        await store.hydrate_from_disk()
+        if bus is not None:
+            bus.todo_store = store
+    await store.clear()
 
 
 def _parse_user_content(
@@ -762,6 +788,21 @@ def create_app(
             deleted=result.deleted,
             transcript_dir=result.transcript_dir,
         )
+
+    @api.delete("/sessions/{session_id}/todos")
+    async def clear_session_todos(
+        session_id: str,
+        request: Request,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> dict[str, bool]:
+        """Drop the session todo list. Idempotent when it is already empty."""
+        await clear_session_todo_list(
+            session_id=session_id,
+            bus=reg_dep.get(session_id),
+            workspace_root=_api_workspace_root(),
+            realtime=getattr(request.app.state, "realtime_manager", None),
+        )
+        return {"ok": True}
 
     @api.post("/sessions/{session_id}/reply", response_model=ReplyResponse)
     async def post_reply(
