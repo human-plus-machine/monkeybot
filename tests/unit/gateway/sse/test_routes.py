@@ -849,3 +849,145 @@ async def test_chat_history_delete_removes_change_records(
         assert not (tmp_path / ".monkeybot" / "changes" / "sess-1").exists()
     finally:
         await backend.close()
+
+
+def _todos_mirror(root, session_id: str) -> dict:
+    import json
+
+    matches = sorted((root / ".monkeybot" / "transcripts").glob(f"*_{session_id}/todos.json"))
+    assert matches, f"todos.json missing for {session_id}"
+    return json.loads(matches[-1].read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
+async def test_delete_todos_clears_live_store_and_keeps_ids(
+    client: AsyncClient,
+    registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from monkeybot.todo_list.store import TodoListStore
+
+    _pin_workspace(monkeypatch, tmp_path)
+    created = await client.post("/sessions", json={"session_id": "todo-live"})
+    assert created.status_code == 201
+    bus = registry.get("todo-live")
+    assert bus is not None
+    store = TodoListStore("todo-live", workspace_root=tmp_path, mirror_to_disk=True)
+    added = await store.add("Write notes")
+    assert not isinstance(added, str)
+    assert added.id == "t1"
+    bus.todo_store = store
+
+    cleared = await client.delete("/sessions/todo-live/todos")
+    assert cleared.status_code == 200
+    assert cleared.json() == {"ok": True}
+    assert store.items == ()
+    mirror = _todos_mirror(tmp_path, "todo-live")
+    assert mirror["items"] == []
+    assert mirror["next_n"] == 2
+
+    again = await client.delete("/sessions/todo-live/todos")
+    assert again.status_code == 200
+    nxt = await store.add("Fresh task")
+    assert not isinstance(nxt, str)
+    assert nxt.id == "t2"
+
+
+@pytest.mark.asyncio
+async def test_delete_todos_hydrates_disk_before_a_turn(
+    client: AsyncClient,
+    registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from monkeybot.todo_list.store import TodoListStore
+
+    _pin_workspace(monkeypatch, tmp_path)
+    created = await client.post("/sessions", json={"session_id": "todo-disk"})
+    assert created.status_code == 201
+    bus = registry.get("todo-disk")
+    assert bus is not None
+    assert bus.todo_store is None
+    seeded = TodoListStore("todo-disk", workspace_root=tmp_path, mirror_to_disk=True)
+    added = await seeded.add("Write notes")
+    assert not isinstance(added, str)
+
+    cleared = await client.delete("/sessions/todo-disk/todos")
+    assert cleared.status_code == 200
+    assert bus.todo_store is not None
+    assert bus.todo_store is not seeded
+    assert bus.todo_store.items == ()
+    mirror = _todos_mirror(tmp_path, "todo-disk")
+    assert mirror["items"] == []
+    assert mirror["next_n"] == 2
+    nxt = await bus.todo_store.add("Fresh task")
+    assert not isinstance(nxt, str)
+    assert nxt.id == "t2"
+
+
+@pytest.mark.asyncio
+async def test_delete_todos_unknown_session_clears_disk_and_is_idempotent(
+    client: AsyncClient,
+    registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from monkeybot.todo_list.store import TodoListStore
+
+    _pin_workspace(monkeypatch, tmp_path)
+    seeded = TodoListStore("todo-missing", workspace_root=tmp_path, mirror_to_disk=True)
+    added = await seeded.add("Write notes")
+    assert not isinstance(added, str)
+
+    cleared = await client.delete("/sessions/todo-missing/todos")
+    assert cleared.status_code == 200
+    assert cleared.json() == {"ok": True}
+    assert registry.get("todo-missing") is None
+    mirror = _todos_mirror(tmp_path, "todo-missing")
+    assert mirror["items"] == []
+    assert mirror["next_n"] == 2
+
+    empty = await client.delete("/sessions/nobody/todos")
+    assert empty.status_code == 200
+    assert empty.json() == {"ok": True}
+
+
+@pytest.mark.asyncio
+async def test_delete_todos_clears_realtime_cache(
+    client: AsyncClient,
+    app,
+    registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    from monkeybot.core.config.realtime_config import RealtimeConfig
+    from monkeybot.gateway.realtime.manager import RealtimeSessionManager
+    from monkeybot.todo_list.store import TodoListStore
+
+    _pin_workspace(monkeypatch, tmp_path)
+    created = await client.post("/sessions", json={"session_id": "todo-voice"})
+    assert created.status_code == 201
+    bus = registry.get("todo-voice")
+    assert bus is not None
+    chat = TodoListStore("todo-voice", workspace_root=tmp_path, mirror_to_disk=True)
+    added = await chat.add("Chat task")
+    assert not isinstance(added, str)
+    bus.todo_store = chat
+    manager = RealtimeSessionManager(config=RealtimeConfig())
+    voice = TodoListStore("todo-voice", workspace_root=tmp_path, mirror_to_disk=True)
+    voiced = await voice.add("Voice task")
+    assert not isinstance(voiced, str)
+    manager._todo_stores["todo-voice"] = voice
+    app.state.realtime_manager = manager
+
+    cleared = await client.delete("/sessions/todo-voice/todos")
+    assert cleared.status_code == 200
+    assert chat.items == ()
+    assert voice.items == ()
+    nxt = await chat.add("Next chat task")
+    assert not isinstance(nxt, str)
+    assert nxt.id == "t2"
+    voice_next = await voice.add("Next voice task")
+    assert not isinstance(voice_next, str)
+    assert voice_next.id == "t2"
