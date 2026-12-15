@@ -484,6 +484,7 @@ async def _async_main() -> None:
             mcp_visibility=MCPSessionVisibility(),
         )
         ctx.turn_path_grants.update(envelope.path_grants)
+        ctx.turn_write_path_grants.update(envelope.write_path_grants)
         ctx.turn_command_grants.update(envelope.command_grants)
 
         sandbox_session = _attached_sandbox_session(

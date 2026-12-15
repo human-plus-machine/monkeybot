@@ -547,6 +547,7 @@ class TerminalExecutor:
         cwd: Path | str | None = None,
         env_overrides: Mapping[str, str] | None = None,
         extra_allowed_commands: Sequence[str] | None = None,
+        extra_allowed_paths: Sequence[Path] | None = None,
         jail_roots: JailRoots | None = None,
     ) -> ExecutionResult:
         """
@@ -587,6 +588,7 @@ class TerminalExecutor:
             cwd=cwd,
             env_overrides=env_overrides,
             extra_allowed_commands=extra_allowed_commands,
+            extra_allowed_paths=extra_allowed_paths,
             jail_roots=jail_roots,
         )
 
@@ -703,6 +705,7 @@ class TerminalExecutor:
         cwd: Path | str | None,
         env_overrides: Mapping[str, str] | None,
         extra_allowed_commands: Sequence[str] | None,
+        extra_allowed_paths: Sequence[Path] | None,
         jail_roots: JailRoots | None,
     ) -> tuple[str, list[str], str | None, dict[str, str]]:
         """Allowlist, path, and jail checks shared by foreground and background runs."""
@@ -711,7 +714,9 @@ class TerminalExecutor:
             self._validate_mempalace_args(args)
         elif command == "rg":
             self._validate_rg_args(args)
-        self._validate_paths(args, command=command, cwd=cwd)
+        self._validate_paths(
+            args, command=command, cwd=cwd, extra_allowed_paths=extra_allowed_paths
+        )
         logger.info(
             f"Executing command: {command} {' '.join(args)}",
             extra={"component": "terminal_executor", "command": command, "args_count": len(args)},
@@ -745,6 +750,7 @@ class TerminalExecutor:
         cwd: Path | str | None = None,
         env_overrides: Mapping[str, str] | None = None,
         extra_allowed_commands: Sequence[str] | None = None,
+        extra_allowed_paths: Sequence[Path] | None = None,
         jail_roots: JailRoots | None = None,
         log_dir: Path | None = None,
     ) -> BackgroundJob:
@@ -760,6 +766,7 @@ class TerminalExecutor:
             cwd=cwd,
             env_overrides=env_overrides,
             extra_allowed_commands=extra_allowed_commands,
+            extra_allowed_paths=extra_allowed_paths,
             jail_roots=jail_roots,
         )
         return await self._jobs.spawn(
@@ -863,6 +870,7 @@ class TerminalExecutor:
         *,
         command: str = "",
         cwd: Path | str | None = None,
+        extra_allowed_paths: Sequence[Path] | None = None,
     ) -> None:
         """
         Validate file paths in arguments against allowlist.
@@ -886,9 +894,10 @@ class TerminalExecutor:
         """
 
         base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
-        allowed_roots = tuple(
-            _resolved_path(prefix, cwd=base) for prefix in self._allowed_path_prefixes
-        )
+        allowed_roots = [_resolved_path(prefix, cwd=base) for prefix in self._allowed_path_prefixes]
+        for extra in extra_allowed_paths or ():
+            with contextlib.suppress(OSError):
+                allowed_roots.append(Path(extra).expanduser().resolve())
         for arg in _path_candidates(command, args):
             candidate = _resolved_path(arg, cwd=base)
             if any(candidate == root or root in candidate.parents for root in allowed_roots):

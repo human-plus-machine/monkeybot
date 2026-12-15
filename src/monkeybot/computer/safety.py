@@ -404,6 +404,11 @@ def resolve_user_path(
     return resolved
 
 
+def credential_directories() -> tuple[Path, ...]:
+    """Resolved directories that stay hidden even inside a folder write grant."""
+    return _denied_dirs()
+
+
 def is_credential_path(path: Path) -> bool:
     """Non-raising credential/keychain/browser-profile/app-state denylist check.
 

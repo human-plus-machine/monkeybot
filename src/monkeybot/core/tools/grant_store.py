@@ -51,7 +51,7 @@ class CommandGrant:
 @dataclass(frozen=True)
 class PathGrant:
     path: str
-    mode: str  # "read" today; reserved for future "write"
+    mode: str  # "read" or "write"; "write" implies read
     created_at: str
 
 
@@ -155,7 +155,7 @@ def _parse_grants(path: Path) -> Grants | None:
         if not isinstance(raw_path, str) or not raw_path.strip():
             continue
         mode = item.get("mode", "read")
-        if mode not in ("read",):
+        if mode not in ("read", "write"):
             mode = "read"
         paths.append(
             PathGrant(path=raw_path.strip(), mode=mode, created_at=str(item.get("created_at", "")))
@@ -225,8 +225,13 @@ def add_path_grant(path: Path, *, folder: str, mode: str, created_at: str) -> bo
         grants = _parse_grants(path)
         if grants is None:
             return False
+        stored_mode = mode if mode in ("read", "write") else "read"
+        existing = next((p for p in grants.paths if p.path == folder), None)
+        # A write grant already covers reads. Don't narrow it back to read.
+        if existing is not None and existing.mode == "write" and stored_mode == "read":
+            return True
         paths = [p for p in grants.paths if p.path != folder]
-        paths.append(PathGrant(path=folder, mode=mode, created_at=created_at))
+        paths.append(PathGrant(path=folder, mode=stored_mode, created_at=created_at))
         _write_atomic(path, Grants(commands=grants.commands, paths=tuple(paths)))
         return True
 
@@ -248,24 +253,35 @@ def remove_path_grant(path: Path, *, folder: str) -> bool:
 # grant cover" — path_grant_inspector.py and core_tool_executor.py both
 # import this rather than keeping their own copy.
 PATH_GRANT_TOOLS: frozenset[str] = frozenset({"read_file", "load_file", "glob", "grep"})
+WRITE_PATH_GRANT_TOOLS: frozenset[str] = frozenset(
+    {"write_file", "replace_in_file", "apply_patch", "delete_file"}
+)
 
 
 def build_grants_persist_hook(grants_path: Path) -> Callable[[str, str], bool]:
     """Build the ``persist`` callback for ``permission.remember_always_approval``,
     wired onto ``TurnContext.grants_persist``.
 
-    Dispatches purely on ``tool`` name (the callback signature carries no
-    ``grant_kind``): ``run_command`` writes a command grant, the read-path
-    tools write a folder grant, anything else is a no-op (``True``, changing
-    nothing) — same contract as ``computer/permissions.py::build_persist_hook``,
-    which this mirrors and is independent from.
+    ``grant_kind`` selects the store: ``command`` writes a command grant,
+    ``path`` a read-only folder grant, ``path_write`` a folder that may also
+    be written. When ``grant_kind`` is omitted (older callers), ``run_command``
+    is still a command grant and the read-path tools are still a read grant.
+    Anything else is a no-op (``True``, changing nothing).
     """
 
-    def _persist(tool: str, resource: str) -> bool:
+    def _persist(tool: str, resource: str, grant_kind: str | None = None) -> bool:
         created_at = datetime.datetime.now(datetime.UTC).isoformat()
-        if tool == "run_command":
+        kind = grant_kind
+        if kind is None:
+            if tool == "run_command":
+                kind = "command"
+            elif tool in PATH_GRANT_TOOLS or tool in WRITE_PATH_GRANT_TOOLS:
+                kind = "path"
+        if kind == "command":
             return add_command_grant(grants_path, command=resource, created_at=created_at)
-        if tool in PATH_GRANT_TOOLS:
+        if kind == "path_write":
+            return add_path_grant(grants_path, folder=resource, mode="write", created_at=created_at)
+        if kind == "path":
             return add_path_grant(grants_path, folder=resource, mode="read", created_at=created_at)
         return True
 
@@ -302,6 +318,13 @@ class GrantStoreCache:
 
     def command_names(self) -> frozenset[str]:
         return frozenset(c.command for c in self.get().commands)
+
+    def read_path_names(self) -> frozenset[str]:
+        """Folders granted for reading. A write grant implies read."""
+        return frozenset(p.path for p in self.get().paths)
+
+    def write_path_names(self) -> frozenset[str]:
+        return frozenset(p.path for p in self.get().paths if p.mode == "write")
 
     def path_grant_for(self, folder: str) -> PathGrant | None:
         for p in self.get().paths:

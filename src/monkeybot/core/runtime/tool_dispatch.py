@@ -400,12 +400,14 @@ async def _resolve_inspector_decision(
     Stop (settle/abort) from turn-task cancellation (re-raise).
     """
     inspector_call = InspectorToolCall(call_id=call.call_id, name=call.name, args=dict(call.args))
+    confirms = 0
     for insp in inspectors:
-        decision = await insp.check(inspector_call, ctx)
-        match decision.kind:
-            case "allow":
-                pass
-            case "deny":
+        approved_here: set[tuple[str | None, str]] = set()
+        while True:
+            decision = await insp.check(inspector_call, ctx)
+            if decision.kind == "allow":
+                break
+            if decision.kind == "deny":
                 outcome.allowed = False
                 outcome.decision = "deny"
                 outcome.denial_message = decision.message
@@ -422,104 +424,99 @@ async def _resolve_inspector_decision(
                     ),
                 )
                 return
-            case "confirm":
-                if ctx.sse_bus is None:
-                    outcome.allowed = False
-                    outcome.decision = "deny"
-                    outcome.denial_message = (
-                        decision.message or "Confirmation required but no SSE session is available"
-                    )
-                    return
-                bus = ctx.sse_bus
-                fut = bus.register_pending(call.call_id)
-                yield ToolConfirmationRequestEvent(
-                    request_id=ctx.request_id,
-                    tool_call_id=call.call_id,
-                    tool_name=call.name,
-                    arguments=dict(call.args),
-                    prompt=decision.message,
-                )
-                timeout_sec = float(
-                    env_value_or_current(ctx.config, "PENDING_RESPONSE_TIMEOUT_SEC", "300")
-                )
-                try:
-                    payload = await race_preempt(
-                        _await_user_response_any(
-                            bus, fut, call.call_id, timeout_sec=timeout_sec, config=ctx.config
-                        ),
-                        preempt,
-                    )
-                except StepPreemptedError:
-                    if not fut.done():
-                        fut.cancel()
-                    if ctx.cancelled is not None and ctx.cancelled.is_set():
-                        raise asyncio.CancelledError from None
-                    outcome.preempted = True
-                    outcome.allowed = False
-                    return
-                if payload.get("_timeout"):
-                    outcome.allowed = False
-                    outcome.decision = "confirm_denied"
-                    to = int(timeout_sec)
-                    outcome.denial_message = f"user did not respond within {to}s"
-                    return
-                if payload.get("approved"):
-                    outcome.allowed = True
-                    outcome.decision = (
-                        "confirm_always" if payload.get("always") else "confirm_approved"
-                    )
-                    grant_resource = decision.grant_key or resource_for_call(inspector_call)
-                    grant_session_access(ctx, kind=decision.grant_kind, resource=grant_resource)
-                    if payload.get("always"):
-                        grant_persist = (
-                            ctx.grants_persist
-                            if decision.grant_kind is not None
-                            else ctx.approvals_persist
-                        )
-                        remember_always_approval(
-                            bus,
-                            call.name,
-                            grant_resource,
-                            persist=grant_persist,
-                        )
-                        logger.debug(
-                            "tool inspector confirm %s",
-                            kv(
-                                request_id=ctx.request_id,
-                                thread_id=ctx.thread_id,
-                                tool=call.name,
-                                call_id=call.call_id,
-                                decision="confirm_always",
-                            ),
-                        )
-                    logger.debug(
-                        "tool inspector confirm %s",
-                        kv(
-                            request_id=ctx.request_id,
-                            thread_id=ctx.thread_id,
-                            tool=call.name,
-                            call_id=call.call_id,
-                            decision="confirm_approved",
-                        ),
-                    )
-                else:
-                    outcome.allowed = False
-                    outcome.decision = "confirm_denied"
-                    reason_raw = payload.get("reason")
-                    outcome.denial_message = (
-                        reason_raw if isinstance(reason_raw, str) else None
-                    ) or "denied by user"
-                    logger.debug(
-                        "tool inspector confirm %s",
-                        kv(
-                            request_id=ctx.request_id,
-                            thread_id=ctx.thread_id,
-                            tool=call.name,
-                            call_id=call.call_id,
-                            decision="confirm_denied",
-                        ),
-                    )
+            grant_resource = decision.grant_key or resource_for_call(inspector_call)
+            stamp = (decision.grant_kind, grant_resource)
+            if stamp in approved_here:
+                break
+            confirms += 1
+            if confirms > 8:
+                outcome.allowed = False
+                outcome.decision = "deny"
+                outcome.denial_message = "Too many approval prompts for one tool call."
                 return
+            if ctx.sse_bus is None:
+                outcome.allowed = False
+                outcome.decision = "deny"
+                outcome.denial_message = (
+                    decision.message or "Confirmation required but no SSE session is available"
+                )
+                return
+            bus = ctx.sse_bus
+            fut = bus.register_pending(call.call_id)
+            yield ToolConfirmationRequestEvent(
+                request_id=ctx.request_id,
+                tool_call_id=call.call_id,
+                tool_name=call.name,
+                arguments=dict(call.args),
+                prompt=decision.message,
+            )
+            timeout_sec = float(
+                env_value_or_current(ctx.config, "PENDING_RESPONSE_TIMEOUT_SEC", "300")
+            )
+            try:
+                payload = await race_preempt(
+                    _await_user_response_any(
+                        bus, fut, call.call_id, timeout_sec=timeout_sec, config=ctx.config
+                    ),
+                    preempt,
+                )
+            except StepPreemptedError:
+                if not fut.done():
+                    fut.cancel()
+                if ctx.cancelled is not None and ctx.cancelled.is_set():
+                    raise asyncio.CancelledError from None
+                outcome.preempted = True
+                outcome.allowed = False
+                return
+            if payload.get("_timeout"):
+                outcome.allowed = False
+                outcome.decision = "confirm_denied"
+                to = int(timeout_sec)
+                outcome.denial_message = f"user did not respond within {to}s"
+                return
+            if not payload.get("approved"):
+                outcome.allowed = False
+                outcome.decision = "confirm_denied"
+                reason_raw = payload.get("reason")
+                outcome.denial_message = (
+                    reason_raw if isinstance(reason_raw, str) else None
+                ) or "denied by user"
+                logger.debug(
+                    "tool inspector confirm %s",
+                    kv(
+                        request_id=ctx.request_id,
+                        thread_id=ctx.thread_id,
+                        tool=call.name,
+                        call_id=call.call_id,
+                        decision="confirm_denied",
+                    ),
+                )
+                return
+            outcome.allowed = True
+            outcome.decision = "confirm_always" if payload.get("always") else "confirm_approved"
+            approved_here.add(stamp)
+            grant_session_access(ctx, kind=decision.grant_kind, resource=grant_resource)
+            if payload.get("always"):
+                grant_persist = (
+                    ctx.grants_persist if decision.grant_kind is not None else ctx.approvals_persist
+                )
+                remember_always_approval(
+                    bus,
+                    call.name,
+                    grant_resource,
+                    persist=grant_persist,
+                    grant_kind=decision.grant_kind,
+                )
+            logger.debug(
+                "tool inspector confirm %s",
+                kv(
+                    request_id=ctx.request_id,
+                    thread_id=ctx.thread_id,
+                    tool=call.name,
+                    call_id=call.call_id,
+                    decision=outcome.decision,
+                ),
+            )
 
 
 async def _gate_chunk_calls(

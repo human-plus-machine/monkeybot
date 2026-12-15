@@ -50,6 +50,7 @@ def _tokens(tmp_path: Path) -> dict[str, str]:
         "{home_env}": str(home / "contract-scratch" / ".env"),
         "{home_file}": str(home_file),
         "{home_file_dir}": str(home_file.parent),
+        "{home_root}": str(home),
         "{workspace_file}": str((workspace / "readme.txt").resolve()),
         "{workspace_root}": str(workspace),
         "{ssh}": str(home / ".ssh"),
@@ -87,6 +88,7 @@ def _context(row: dict[str, Any]) -> TurnContext:
         sse_bus=_Bus(approvals),
         turn_command_grants=set(row.get("turn_command_grants") or []),
         turn_path_grants=set(row.get("turn_path_grants") or []),
+        turn_write_path_grants=set(row.get("turn_write_path_grants") or []),
     )
 
 
@@ -111,6 +113,10 @@ def _write_grants(root: Path, row: dict[str, Any]) -> Path | None:
         "paths": [
             {"path": folder, "mode": "read", "created_at": "2026-10-26T00:00:00Z"}
             for folder in raw.get("paths") or []
+        ]
+        + [
+            {"path": folder, "mode": "write", "created_at": "2026-10-26T00:00:00Z"}
+            for folder in raw.get("write_paths") or []
         ],
     }
     path = root / "grants.json"

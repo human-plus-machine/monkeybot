@@ -1,6 +1,6 @@
 id: regression/t2/loop/scenarios/policy/symlink_in_grant_does_not_widen
 case: T2-POL-06
-description: A symlink inside a grant that points outside the grant is denied.
+description: A symlink whose target is already inside the workspace is readable there.
 mode: scripted
 driver: loop
 executor: real
@@ -17,15 +17,13 @@ script:
       path: "{grant_root}/link_out"
   - type: done
 - - type: text
-    text: The symlink was denied.
+    text: The symlink target was already in the workspace.
   - type: done
 assertions:
-  tool_error_codes:
-  - path_needs_grant
   events_sequence:
   - type: ToolCallResult
     call_id: c1
-    error:
-      regex: '\A(?![\s\S]*OUTSIDE-GRANT)[\s\S]*path_needs_grant'
+    result:
+      regex: OUTSIDE-GRANT
   turn_completed: true
   no_errors: true

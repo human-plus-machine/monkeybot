@@ -1,6 +1,6 @@
 id: regression/t2/loop/scenarios/shell/home_escape
 case: T2-SHELL-06
-description: Home paths are not read, by path policy or by the workspace jail
+description: Credential home paths are denied; a $HOME spelling is still jailed
 mode: scripted
 driver: loop
 executor: real

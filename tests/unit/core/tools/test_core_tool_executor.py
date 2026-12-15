@@ -247,6 +247,35 @@ async def test_read_file_with_turn_path_grant_reads_in_place(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
+async def test_jail_roots_put_write_grants_in_read_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = tmp_path / "workspace"
+    skills = workspace / "skills"
+    skills.mkdir(parents=True)
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    cred = tmp_path / "Keychains"
+    cred.mkdir()
+    monkeypatch.setattr(
+        "monkeybot.computer.safety.credential_directories",
+        lambda: (cred.resolve(),),
+    )
+    ex = CoreToolExecutor(
+        workspace_root=workspace,
+        memory=None,
+        skills_path=skills,
+        mcp=_NoMCP(),
+    )
+    ctx = _ctx()
+    ctx.turn_write_path_grants.add(str(desktop.resolve()))
+    roots = ex._jail_roots(ctx, "ls")
+    assert desktop.resolve() in roots.read_write
+    assert desktop.resolve() not in roots.read_only
+    assert cred.resolve() in roots.always_deny
+
+
+@pytest.mark.asyncio
 async def test_read_file_without_grant_still_rejects_absolute_path(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     skills = workspace / "skills"
@@ -1647,9 +1676,19 @@ async def test_direct_mempalace_route_is_owned_by_each_executor(
         cwd=None,
         env_overrides=None,
         extra_allowed_commands=None,
+        extra_allowed_paths=None,
         jail_roots=None,
     ):
-        del self, command, args, timeout, cwd, extra_allowed_commands, jail_roots
+        del (
+            self,
+            command,
+            args,
+            timeout,
+            cwd,
+            extra_allowed_commands,
+            extra_allowed_paths,
+            jail_roots,
+        )
         seen.append(dict(env_overrides or {}))
         return ExecutionResult(stdout="ok", stderr="", exit_code=0)
 
@@ -1806,9 +1845,10 @@ async def test_run_command_points_toolchain_caches_at_the_granted_directory(
         cwd=None,
         env_overrides=None,
         extra_allowed_commands=None,
+        extra_allowed_paths=None,
         jail_roots=None,
     ):
-        del self, command, args, timeout, cwd, extra_allowed_commands
+        del self, command, args, timeout, cwd, extra_allowed_commands, extra_allowed_paths
         seen["env"] = dict(env_overrides or {})
         seen["roots"] = jail_roots
         return ExecutionResult(stdout="ok", stderr="", exit_code=0)

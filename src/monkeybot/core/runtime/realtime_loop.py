@@ -277,88 +277,120 @@ async def _resolve_realtime_inspector_decision(
     with the allow/deny decision.
     """
     inspector_call = InspectorToolCall(call_id=call.call_id, name=call.name, args=dict(call.args))
+    confirms = 0
     for insp in inspectors or []:
-        decision = await insp.check(inspector_call, ctx)
-        if decision.kind == "deny":
-            outcome.allowed = False
-            outcome.denial_message = decision.message
-            outcome.denial_code = decision.error_code
-            outcome.denial_kind = decision.error_kind
-            return
-        if decision.kind != "confirm":
-            continue
-        if pending_bus is None:
-            outcome.allowed = False
-            outcome.denial_message = (
-                decision.message or "Confirmation required but realtime HITL is unavailable"
-            )
-            logger.warning(
-                "realtime HITL unavailable %s",
-                kv(
-                    request_id=ctx.request_id,
-                    thread_id=ctx.thread_id,
-                    call_id=call.call_id,
-                    tool=call.name,
-                ),
-            )
-            return
-        fut = pending_bus.register_pending(call.call_id)
-        yield ToolConfirmationRequestEvent(
-            request_id=ctx.request_id,
-            tool_call_id=call.call_id,
-            tool_name=call.name,
-            arguments=dict(call.args),
-            prompt=decision.message,
-        )
-        try:
-            payload = await _await_user_response_any(
-                pending_bus, fut, call.call_id, config=ctx.config
-            )
-        except asyncio.CancelledError:
-            if not confirm_wait_stopped_by_user(pending_bus, call.call_id, cancelled=ctx.cancelled):
-                raise
-            yield Error(request_id=ctx.request_id, error="Request cancelled")
-            remaining = pending_calls[call_index:]
-            logger.info(
-                "realtime HITL cancelled %s",
-                kv(
-                    request_id=ctx.request_id,
-                    thread_id=ctx.thread_id,
-                    call_id=call.call_id,
-                    approved=False,
-                    reason="cancelled",
-                    cancelled_count=len(remaining),
-                ),
-            )
-            outcome.aborted = True
-            for pending in remaining:
-                event, response = _tool_outcome(
-                    pending,
-                    ctx.request_id,
-                    ToolExecutionResult.err(cancelled_tool_result_text(pending.name)),
-                )
-                yield event
-                outcome.settled_responses.append(response)
-            if ctx.cancelled is not None:
-                ctx.cancelled.clear()
-            return
-        if payload.get("_timeout"):
-            outcome.allowed = False
-            outcome.denial_message = "user did not respond in time"
-            logger.info(
-                "realtime HITL timeout %s",
-                kv(
-                    request_id=ctx.request_id,
-                    thread_id=ctx.thread_id,
-                    call_id=call.call_id,
-                    approved=False,
-                    reason="timeout",
-                ),
-            )
-            return
-        if payload.get("approved"):
-            outcome.allowed = True
+        approved_here: set[tuple[str | None, str]] = set()
+        while True:
+            decision = await insp.check(inspector_call, ctx)
+            if decision.kind == "allow":
+                break
+            if decision.kind == "deny":
+                outcome.allowed = False
+                outcome.denial_message = decision.message
+                outcome.denial_code = decision.error_code
+                outcome.denial_kind = decision.error_kind
+                return
             grant_resource = decision.grant_key or resource_for_call(inspector_call)
+            stamp = (decision.grant_kind, grant_resource)
+            if stamp in approved_here:
+                break
+            confirms += 1
+            if confirms > 8:
+                outcome.allowed = False
+                outcome.denial_message = "Too many approval prompts for one tool call."
+                return
+            if pending_bus is None:
+                outcome.allowed = False
+                outcome.denial_message = (
+                    decision.message or "Confirmation required but realtime HITL is unavailable"
+                )
+                logger.warning(
+                    "realtime HITL unavailable %s",
+                    kv(
+                        request_id=ctx.request_id,
+                        thread_id=ctx.thread_id,
+                        call_id=call.call_id,
+                        tool=call.name,
+                    ),
+                )
+                return
+            fut = pending_bus.register_pending(call.call_id)
+            yield ToolConfirmationRequestEvent(
+                request_id=ctx.request_id,
+                tool_call_id=call.call_id,
+                tool_name=call.name,
+                arguments=dict(call.args),
+                prompt=decision.message,
+            )
+            try:
+                payload = await _await_user_response_any(
+                    pending_bus, fut, call.call_id, config=ctx.config
+                )
+            except asyncio.CancelledError:
+                if not confirm_wait_stopped_by_user(
+                    pending_bus, call.call_id, cancelled=ctx.cancelled
+                ):
+                    raise
+                yield Error(request_id=ctx.request_id, error="Request cancelled")
+                remaining = pending_calls[call_index:]
+                logger.info(
+                    "realtime HITL cancelled %s",
+                    kv(
+                        request_id=ctx.request_id,
+                        thread_id=ctx.thread_id,
+                        call_id=call.call_id,
+                        approved=False,
+                        reason="cancelled",
+                        cancelled_count=len(remaining),
+                    ),
+                )
+                outcome.aborted = True
+                for pending in remaining:
+                    event, response = _tool_outcome(
+                        pending,
+                        ctx.request_id,
+                        ToolExecutionResult.err(cancelled_tool_result_text(pending.name)),
+                    )
+                    yield event
+                    outcome.settled_responses.append(response)
+                if ctx.cancelled is not None:
+                    ctx.cancelled.clear()
+                return
+            if payload.get("_timeout"):
+                outcome.allowed = False
+                outcome.denial_message = "user did not respond in time"
+                logger.info(
+                    "realtime HITL timeout %s",
+                    kv(
+                        request_id=ctx.request_id,
+                        thread_id=ctx.thread_id,
+                        call_id=call.call_id,
+                        approved=False,
+                        reason="timeout",
+                    ),
+                )
+                return
+            if not payload.get("approved"):
+                outcome.allowed = False
+                reason_raw = payload.get("reason")
+                outcome.denial_message = (
+                    (reason_raw if isinstance(reason_raw, str) else None)
+                    or decision.message
+                    or "denied by user"
+                )
+                logger.info(
+                    "realtime HITL denied %s",
+                    kv(
+                        request_id=ctx.request_id,
+                        thread_id=ctx.thread_id,
+                        call_id=call.call_id,
+                        approved=False,
+                        reason=outcome.denial_message,
+                    ),
+                )
+                return
+            outcome.allowed = True
+            approved_here.add(stamp)
             grant_session_access(ctx, kind=decision.grant_kind, resource=grant_resource)
             if payload.get("always"):
                 grant_persist = (
@@ -369,6 +401,7 @@ async def _resolve_realtime_inspector_decision(
                     call.name,
                     grant_resource,
                     persist=grant_persist,
+                    grant_kind=decision.grant_kind,
                 )
                 logger.debug(
                     "realtime HITL always %s",
@@ -380,25 +413,6 @@ async def _resolve_realtime_inspector_decision(
                         decision="confirm_always",
                     ),
                 )
-            return
-        outcome.allowed = False
-        reason_raw = payload.get("reason")
-        outcome.denial_message = (
-            (reason_raw if isinstance(reason_raw, str) else None)
-            or decision.message
-            or "denied by user"
-        )
-        logger.info(
-            "realtime HITL denied %s",
-            kv(
-                request_id=ctx.request_id,
-                thread_id=ctx.thread_id,
-                call_id=call.call_id,
-                approved=False,
-                reason=outcome.denial_message,
-            ),
-        )
-        return
 
 
 async def _execute_tool(

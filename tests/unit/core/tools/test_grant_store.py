@@ -65,11 +65,19 @@ def test_path_grant_mode_defaults_to_read_on_bad_value(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     path.write_text(
         '{"version": 1, "commands": [], '
-        '"paths": [{"path": "/x", "mode": "write", "created_at": "a"}]}',
+        '"paths": [{"path": "/x", "mode": "admin", "created_at": "a"}]}',
         encoding="utf-8",
     )
     grants = load_grants(path)
     assert grants.paths[0].mode == "read"
+
+
+def test_path_grant_write_is_kept_and_not_downgraded(tmp_path: Path) -> None:
+    path = tmp_path / "grants.json"
+    add_path_grant(path, folder="/x", mode="write", created_at="a")
+    assert load_grants(path).paths[0].mode == "write"
+    add_path_grant(path, folder="/x", mode="read", created_at="b")
+    assert load_grants(path).paths[0].mode == "write"
 
 
 def test_remove_path_grant(tmp_path: Path) -> None:
@@ -149,7 +157,7 @@ def test_persist_hook_routes_read_file_to_path_grant(tmp_path: Path) -> None:
 def test_persist_hook_noop_for_unowned_tool(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     hook = build_grants_persist_hook(path)
-    assert hook("write_file", "some/resource") is True
+    assert hook("list_dir", "some/resource") is True
     assert not path.exists()
 
 
