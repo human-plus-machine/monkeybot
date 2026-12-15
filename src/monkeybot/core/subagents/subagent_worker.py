@@ -423,7 +423,17 @@ async def _async_main() -> None:
         # already durably granted (Settings, or an earlier "Always allow" in
         # the parent's chat) works transparently here too — that decision
         # never needs to ask.
-        inspectors.append(PathGrantInspector(workspace_root=ws, grants_path=grants_path))
+        from monkeybot.core.tools.sandbox_executor import SandboxConfig
+
+        inspectors.append(
+            PathGrantInspector(
+                workspace_root=ws,
+                grants_path=grants_path,
+                sandbox_active=lambda: (
+                    SandboxConfig.from_env(get_config_store().current_or_none()).enabled
+                ),
+            )
+        )
 
         provider = _resolve_provider()
         # Prefer parent-allocated id so SSE progress and the child transcript share one key.

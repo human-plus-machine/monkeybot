@@ -35,10 +35,19 @@ _RUN_COMMAND_EXEC_NOTE_HOST = (
     "Pass an absolute or `~` path; `$HOME` expansion does not ask. "
     "Credential paths and paths outside home stay denied."
 )
+_RUN_COMMAND_CWD_NOTE_HOST = (
+    "`run_command` may set a workspace-relative `cwd`, or a folder the user has granted."
+)
+_RUN_COMMAND_CWD_NOTE_SANDBOX = (
+    "`run_command` may set a workspace-relative `cwd`; granted home folders are not "
+    "mounted in the container, so use the file tools for those."
+)
 _RUN_COMMAND_EXEC_NOTE_SANDBOX = (
     "**Execution:** via **OpenSandbox** (Docker-backed session container). "
     "The workspace root is bind-mounted at the **same absolute path**; still confined "
-    "to the workspace and subject to the binary allowlist. "
+    "to the workspace and subject to the binary allowlist. A home folder outside the "
+    "workspace is not mounted: a `run_command` path there is denied (read or write it "
+    "with the file tools). "
     "The container lasts for the session. A background job keeps running after this "
     "turn, and a harness note wakes you when it finishes."
 )
@@ -57,7 +66,7 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 - **Spill / partial artifacts:** on timeout, truncation, interrupt, or any result that mentions a spill path / `details.partial_output_path` / `partial_paths`, **`read_file` that path** (or the spill inventory under `.monkeybot/`) **before** changing args or re-issuing the tool.
 
 ### Runtime paths
-- workspace root (cwd): `{workspace_root}` — file and shell tools start here; `run_command` may set a workspace-relative `cwd`, or a folder the user has granted.
+- workspace root (cwd): `{workspace_root}` — file and shell tools start here; {run_command_cwd_note}
 - `run_command`: {run_command_exec_note}
 - runtime (inside workspace): `.monkeybot/` — spill and transcripts. Not memory.
 {memory_paths_line}- workspace `data/` (if present) is ordinary project files — **not** the memory store.
@@ -198,6 +207,9 @@ def harness_fixed_context(
     exec_note = (
         _RUN_COMMAND_EXEC_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_EXEC_NOTE_HOST
     )
+    cwd_note = (
+        _RUN_COMMAND_CWD_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_CWD_NOTE_HOST
+    )
     catalog = normalize_catalog_mcp_names(catalog_mcp_servers)
     if catalog:
         names = ", ".join(f"`{n}`" for n in catalog)
@@ -220,6 +232,7 @@ def harness_fixed_context(
     )
     body = _HARNESS_BODY.format(
         run_command_exec_note=exec_note,
+        run_command_cwd_note=cwd_note,
         catalog_mcp_line=catalog_mcp_line,
         enable_loops_line=enable_loops_line,
         memory_paths_line=_memory_paths_line(

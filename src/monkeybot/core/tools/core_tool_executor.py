@@ -2401,7 +2401,11 @@ class CoreToolExecutor(ToolExecutorPort):
         return path == root or root in path.parents
 
     def _command_cwd_allowed(self, cwd: Path, ctx: TurnContext) -> bool:
-        roots = [self._workspace.repo_root, *self._granted_command_paths(ctx)]
+        roots = [self._workspace.repo_root]
+        if not isinstance(self._terminal, SandboxExecutor):
+            # The container mounts only the workspace: a granted host folder
+            # would be accepted here and then be missing inside it.
+            roots.extend(self._granted_command_paths(ctx))
         for extra in (Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")):
             if extra.is_dir():
                 with contextlib.suppress(OSError):

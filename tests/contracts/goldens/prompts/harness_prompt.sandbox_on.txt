@@ -15,8 +15,8 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 - **Spill / partial artifacts:** on timeout, truncation, interrupt, or any result that mentions a spill path / `details.partial_output_path` / `partial_paths`, **`read_file` that path** (or the spill inventory under `.monkeybot/`) **before** changing args or re-issuing the tool.
 
 ### Runtime paths
-- workspace root (cwd): `/agents/demo/workspace` — file and shell tools start here; `run_command` may set a workspace-relative `cwd`, or a folder the user has granted.
-- `run_command`: **Execution:** via **OpenSandbox** (Docker-backed session container). The workspace root is bind-mounted at the **same absolute path**; still confined to the workspace and subject to the binary allowlist. The container lasts for the session. A background job keeps running after this turn, and a harness note wakes you when it finishes.
+- workspace root (cwd): `/agents/demo/workspace` — file and shell tools start here; `run_command` may set a workspace-relative `cwd`; granted home folders are not mounted in the container, so use the file tools for those.
+- `run_command`: **Execution:** via **OpenSandbox** (Docker-backed session container). The workspace root is bind-mounted at the **same absolute path**; still confined to the workspace and subject to the binary allowlist. A home folder outside the workspace is not mounted: a `run_command` path there is denied (read or write it with the file tools). The container lasts for the session. A background job keeps running after this turn, and a harness note wakes you when it finishes.
 - runtime (inside workspace): `.monkeybot/` — spill and transcripts. Not memory.
 - memory storage: `local:///agents/demo/memory` — MemPalace root (verbatim conversation drawers). **Outside** the workspace root. Prefer `mempalace search` via `run_command` for past-session recall. Do not `read_file` palace paths.
 - workspace `data/` (if present) is ordinary project files — **not** the memory store.

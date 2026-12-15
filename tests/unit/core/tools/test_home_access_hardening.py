@@ -607,3 +607,67 @@ class TestListDirHomeAndGrants:
         out, err = await run("~/.ssh")
         assert out is None and err is not None
         assert "credential_denied" in err
+
+
+# ---------------------------------------------------------------- Medium #1
+
+
+class TestOpenSandboxRunCommandPaths:
+    @pytest.mark.asyncio
+    async def test_host_folder_path_is_denied_not_prompted_when_sandbox_is_active(
+        self, home: Path, workspace: Path
+    ) -> None:
+        (home / "Desktop").mkdir()
+        call = InspectorToolCall("1", "run_command", {"argv": ["ls", str(home / "Desktop")]})
+        active = PathGrantInspector(workspace_root=workspace, sandbox_active=lambda: True)
+        d = await active.check(call, _ctx())
+        assert d.kind == "deny"
+        assert "OpenSandbox" in (d.message or "")
+        # Host mode (and the default) still asks for the folder.
+        host = PathGrantInspector(workspace_root=workspace, sandbox_active=lambda: False)
+        assert (await host.check(call, _ctx())).kind == "confirm"
+        assert (await PathGrantInspector(workspace_root=workspace).check(call, _ctx())).kind == (
+            "confirm"
+        )
+
+    @pytest.mark.asyncio
+    async def test_workspace_paths_and_file_tools_are_unaffected_by_sandbox(
+        self, home: Path, workspace: Path
+    ) -> None:
+        (home / "Desktop").mkdir()
+        insp = PathGrantInspector(workspace_root=workspace, sandbox_active=lambda: True)
+        inside = InspectorToolCall("1", "run_command", {"argv": ["ls", str(workspace)]})
+        assert (await insp.check(inside, _ctx())).kind == "allow"
+        # File tools run on the host even with a sandbox: they still ask per folder.
+        write = InspectorToolCall("1", "write_file", {"path": "~/Desktop/a.txt"})
+        assert (await insp.check(write, _ctx())).kind == "confirm"
+
+    def test_granted_host_folder_is_not_an_accepted_cwd_under_sandbox(
+        self, home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.tools.sandbox_executor import SandboxExecutor
+
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        monkeypatch.setenv("SANDBOX_ENABLED", "true")
+        # pytest's tmp_path lives under the OS temp dir, which is always an allowed cwd.
+        elsewhere = home.parent / "os-temp"
+        elsewhere.mkdir()
+        monkeypatch.setattr("tempfile.gettempdir", lambda: str(elsewhere))
+        ex = CoreToolExecutor(
+            workspace_root=workspace, memory=None, skills_path=workspace / "skills", mcp=NoMCP()
+        )
+        assert isinstance(ex._terminal, SandboxExecutor)
+        ctx = _ctx(write={str(desktop)})
+        with pytest.raises(WorkspaceError) as exc:
+            ex._resolve_run_command_cwd({"cwd": str(desktop)}, ctx)
+        assert exc.value.code == "invalid_cwd"
+
+    def test_prompt_no_longer_contradicts_itself_in_sandbox_mode(self) -> None:
+        from monkeybot.core.prompts.harness_prompt import harness_fixed_context
+
+        text = harness_fixed_context(
+            include_task_tool=False, workspace_root="/ws", run_command_opensandbox=True
+        )
+        assert "or a folder the user has granted" not in text
+        assert "granted home folders are not mounted" in text

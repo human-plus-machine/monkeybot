@@ -13,6 +13,7 @@ execution time (``allow_home_reads`` / ``extra_write_roots``).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 from monkeybot.computer.safety import expand_user_tilde, is_credential_path, is_within
@@ -37,6 +38,15 @@ _CREDENTIAL_DENY = Decision(
 _OUTSIDE_HOME_DENY = Decision(
     kind="deny",
     message="This path is outside the user's home directory and is always denied.",
+    error_code="path_needs_grant",
+)
+_SANDBOX_PATH_DENY = Decision(
+    kind="deny",
+    message=(
+        "run_command runs in the OpenSandbox container, which mounts only the workspace: "
+        "a folder outside it is not available there, and no grant changes that. "
+        "Use read_file/write_file/list_dir for that path, or work inside the workspace."
+    ),
     error_code="path_needs_grant",
 )
 _HOME_ROOT_DENY = Decision(
@@ -126,7 +136,17 @@ def _run_command_paths(call: InspectorToolCall) -> list[str]:
 class PathGrantInspector:
     """``ToolInspector`` for home-directory reads and folder write grants."""
 
-    def __init__(self, *, workspace_root: Path, grants_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        workspace_root: Path,
+        grants_path: Path | None = None,
+        sandbox_active: Callable[[], bool] | None = None,
+    ) -> None:
+        # ``sandbox_active`` is asked per call: the session's sandbox setting can
+        # change on a config reload. While it is on, ``run_command`` cannot see a
+        # granted host folder, so asking for one would only fail afterwards.
+        self._sandbox_active = sandbox_active
         self._workspace_root = workspace_root.resolve()
         self._grants_cache = GrantStoreCache(grants_path) if grants_path is not None else None
 
@@ -257,6 +277,8 @@ class PathGrantInspector:
                 home = _home()
                 if home is None or not (resolved == home or is_within(resolved, home)):
                     continue
+                if self._sandbox_active is not None and self._sandbox_active():
+                    return _SANDBOX_PATH_DENY
                 decisions.append(self._write_folder_decision(resolved, ctx))
             if not decisions:
                 return Decision(kind="allow")
