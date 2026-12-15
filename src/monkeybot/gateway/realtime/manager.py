@@ -134,3 +134,10 @@ class RealtimeSessionManager:
             await store.hydrate_from_disk()
             self._todo_stores[session_id] = store
         return store
+
+    async def clear_todo_store(self, session_id: str) -> None:
+        """Drop cached items for ``session_id``. No-op when this session has no store."""
+        store = self._todo_stores.get(session_id)
+        if store is None:
+            return
+        await store.clear()

@@ -1516,3 +1516,71 @@ async def test_background_finish_wakes_parent_after_a_later_question() -> None:
         next(text for text in user_texts if text.startswith("[harness]"))
     ) > user_texts.index("what is 2 + 2")
     assert "The background task finished." in _deltas(woke)
+
+
+_TODO_DISMISS = """\
+- - type: tool_call
+    call_id: add1
+    name: todo_list
+    args:
+      action: add
+      text: Write notes
+  - type: done
+- - type: text
+    text: added
+  - type: done
+- - type: tool_call
+    call_id: done1
+    name: todo_list
+    args:
+      action: complete
+      id: t1
+  - type: done
+- - type: text
+    text: finished
+  - type: done
+- - type: tool_call
+    call_id: add2
+    name: todo_list
+    args:
+      action: add
+      text: Fresh task
+  - type: done
+- - type: text
+    text: fresh
+  - type: done
+"""
+
+
+def _todos_mirror(agent_root: Path, session_id: str) -> dict[str, Any]:
+    matches = sorted(
+        (agent_root / "workspace" / ".monkeybot" / "transcripts").glob(f"*_{session_id}/todos.json")
+    )
+    assert matches, f"todos.json missing for {session_id}"
+    return json.loads(matches[-1].read_text(encoding="utf-8"))
+
+
+@pytest.mark.case("T2-GW-24")
+async def test_delete_todos_clears_finished_list_and_keeps_ids() -> None:
+    """DELETE /sessions/{id}/todos drops a finished list and does not reuse its ids."""
+    async with open_gateway(script=_TODO_DISMISS) as gateway:
+        await gateway.create_session("s-todos")
+        async with listening(gateway, "s-todos") as reader:
+            await reader.until("ActiveRequests")
+            added = await _turn(gateway, reader, "s-todos", "r1", "add a task")
+            first = json.loads(str(_frame(added, "ToolCallResult").get("result") or "{}"))
+            assert [item["id"] for item in first["items"]] == ["t1"]
+            finished = await _turn(gateway, reader, "s-todos", "r2", "finish it")
+            done = json.loads(str(_frame(finished, "ToolCallResult").get("result") or "{}"))
+            assert done["items"] == [{"id": "t1", "text": "Write notes", "status": "done"}]
+            cleared = await gateway.client.delete("/sessions/s-todos/todos")
+            assert cleared.status_code == 200, cleared.text[:300]
+            assert cleared.json() == {"ok": True}
+            mirror = _todos_mirror(gateway.agent_root, "s-todos")
+            assert mirror["items"] == []
+            assert mirror["next_n"] == 2
+            fresh = await _turn(gateway, reader, "s-todos", "r3", "start a new list")
+        body = json.loads(str(_frame(fresh, "ToolCallResult").get("result") or "{}"))
+        assert body["items"] == [{"id": "t2", "text": "Fresh task", "status": "pending"}]
+        mirror = _todos_mirror(gateway.agent_root, "s-todos")
+        assert mirror["next_n"] == 3
