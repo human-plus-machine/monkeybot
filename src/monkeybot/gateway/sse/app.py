@@ -244,7 +244,7 @@ class GatewayRuntime:
     loops_registry: LoopsToolRegistry = field(default_factory=LoopsToolRegistry)
     computer_tools: list[Any] = field(default_factory=list)
     computer_approvals_persist: Callable[[str, str], bool] | None = None
-    grants_persist: Callable[[str, str], bool] | None = None
+    grants_persist: Callable[..., bool] | None = None
     grants_path: Path | None = None
     goal_ledger: GoalLedger | None = None
     progress_tracker: ProgressTracker | None = None

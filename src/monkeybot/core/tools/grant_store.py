@@ -258,7 +258,7 @@ WRITE_PATH_GRANT_TOOLS: frozenset[str] = frozenset(
 )
 
 
-def build_grants_persist_hook(grants_path: Path) -> Callable[[str, str], bool]:
+def build_grants_persist_hook(grants_path: Path) -> Callable[..., bool]:
     """Build the ``persist`` callback for ``permission.remember_always_approval``,
     wired onto ``TurnContext.grants_persist``.
 
