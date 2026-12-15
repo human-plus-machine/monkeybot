@@ -175,7 +175,15 @@ def _canon(workspace: WorkspaceFileService, rel: str) -> tuple[str, Path] | None
         fp = workspace.require_writable_path(rel)
     except WorkspaceError:
         return None
-    return workspace.repo_rel(fp), fp
+    rel = workspace.repo_rel(fp)
+    # Undo is workspace-scoped: a write into a granted home folder has no
+    # repo-relative key (``repo_rel`` reports its absolute path), and
+    # ``ChangeStore`` can neither verify nor restore anything outside its root.
+    # Recording it would surface an Undo that conflicts, or — forced — claims
+    # success without touching the file.
+    if Path(rel).is_absolute() or rel.startswith("\\"):
+        return None
+    return rel, fp
 
 
 def capture_preimages(
@@ -346,6 +354,16 @@ class ChangeStore:
             logger.warning("skipping change record for unsafe session id")
             return ()
         records: list[FileChangeRecord] = []
+        # Defence in depth for callers that bypass ``_canon``: never log a
+        # path (or move source) outside the workspace.
+        preimages = [
+            pre
+            for pre in preimages
+            if _within(self.root, pre.path) is not None
+            and (pre.from_path is None or _within(self.root, pre.from_path) is not None)
+        ]
+        if not preimages:
+            return ()
         with _lock_for(self.root):
             for pre in preimages:
                 located = _resolve_existing(self.root, pre.path)
@@ -607,7 +625,9 @@ class ChangeStore:
     def _restore(self, session_id: str, path: str, earliest: dict[str, object]) -> None:
         current = _within(self.root, path)
         if current is None:
-            return
+            # Fail closed: never mark a change reverted that we did not restore
+            # (a pre-fix log can hold absolute out-of-workspace paths).
+            raise ChangeRevertError("conflict", [path])
         action = earliest.get("action")
         before_sha = earliest.get("before_sha")
         from_path = earliest.get("from_path")
@@ -615,7 +635,7 @@ class ChangeStore:
         if action == "move" and isinstance(from_path, str):
             source = _within(self.root, from_path)
             if source is None:
-                return
+                raise ChangeRevertError("conflict", [path])
             target = source
         if action == "create" or not isinstance(before_sha, str) or not before_sha:
             if current.is_file():

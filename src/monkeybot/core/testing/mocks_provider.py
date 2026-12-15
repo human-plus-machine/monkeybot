@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import yaml
 
@@ -147,7 +147,7 @@ _EVENT_FIELDS: dict[str, frozenset[str]] = {
         }
     ),
     "done": frozenset({"truncated"}),
-    "raise": frozenset({"error", "message", "after"}),
+    "raise": frozenset({"error", "message", "after", "status", "retry_after"}),
     "hang": frozenset(),
 }
 
@@ -170,6 +170,8 @@ class RaiseStep:
     error: type[BaseException]
     message: str = ""
     after: int | None = None
+    status: int | None = None
+    retry_after: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.error, type) or not issubclass(self.error, BaseException):
@@ -200,12 +202,41 @@ class CountInputTokensCall:
     hints: ProviderCallHints | None
 
 
+def _scripted_exception(plan: _TurnPlan) -> BaseException:
+    error = plan.error
+    if error is None:
+        raise RuntimeError("scripted turn has no exception class")
+    if plan.message:
+        try:
+            exc = error(plan.message)
+        except TypeError:
+            exc = error()
+    else:
+        try:
+            exc = error()
+        except TypeError:
+            exc = error(plan.message)
+    if plan.status is None:
+        return exc
+    headers: dict[str, str] = {}
+    if plan.retry_after:
+        headers["retry-after"] = plan.retry_after
+    shaped = cast(Any, exc)
+    shaped.response = {
+        "Error": {"Code": type(exc).__name__, "Message": plan.message},
+        "ResponseMetadata": {"HTTPStatusCode": plan.status, "HTTPHeaders": headers},
+    }
+    return exc
+
+
 @dataclass(frozen=True, kw_only=True)
 class _TurnPlan:
     events: tuple[ProviderEvent, ...]
     error: type[BaseException] | None = None
     message: str = ""
     hang_s: float | None = None
+    status: int | None = None
+    retry_after: str | None = None
 
 
 def _compile_turn(turn: object, *, index: int) -> _TurnPlan:
@@ -253,6 +284,8 @@ def _compile_turn(turn: object, *, index: int) -> _TurnPlan:
         events=tuple(events[:raise_at]),
         error=raise_step.error,
         message=raise_step.message,
+        status=raise_step.status,
+        retry_after=raise_step.retry_after,
     )
 
 
@@ -325,7 +358,7 @@ class ScriptedProvider:
                 ) from exc
             return
         if plan.error is not None:
-            raise plan.error(plan.message)
+            raise _scripted_exception(plan)
 
     async def count_input_tokens(
         self,
@@ -501,6 +534,8 @@ def _event_from_mapping(
         after = _as_int(raw["after"], where=f"{where}.after")
     message_raw = raw.get("message", "")
     message = "" if message_raw is None else _as_str(message_raw, where=f"{where}.message")
+    status = raw.get("status")
+    retry_after = raw.get("retry_after")
     return RaiseStep(
         error=_exception_class(
             _as_str(_require(raw, "error", where=where), where=f"{where}.error"),
@@ -508,6 +543,10 @@ def _event_from_mapping(
         ),
         message=message,
         after=after,
+        status=None if status is None else _as_int(status, where=f"{where}.status"),
+        retry_after=None
+        if retry_after is None
+        else _as_str(retry_after, where=f"{where}.retry_after"),
     )
 
 

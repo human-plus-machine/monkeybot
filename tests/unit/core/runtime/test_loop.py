@@ -3268,6 +3268,69 @@ async def test_loop_confirm_always_routes_to_grants_persist_and_turn_grant() -> 
     assert ctx.turn_command_grants == {"ffmpeg"}
 
 
+class TwoStepGrantInspector:
+    """One run_command needs a binary grant and then a folder write grant."""
+
+    async def check(self, call, ctx):
+        del call
+        if "ffmpeg" not in ctx.turn_command_grants:
+            return Decision(
+                kind="confirm",
+                message="allow ffmpeg",
+                grant_key="ffmpeg",
+                grant_kind="command",
+            )
+        if "/tmp/Desktop" not in ctx.turn_write_path_grants:
+            return Decision(
+                kind="confirm",
+                message="allow folder",
+                grant_key="/tmp/Desktop",
+                grant_kind="path_write",
+            )
+        return Decision(kind="allow")
+
+
+@pytest.mark.asyncio
+async def test_loop_confirm_can_grant_a_command_and_a_folder() -> None:
+    prov = FakeProvider(
+        [
+            [
+                ToolCall(call_id="c1", name="run_command", args={"command": "ffmpeg -version"}),
+                Done(),
+            ],
+        ]
+    )
+    exe = RecordingExecutor()
+    persisted: list[tuple[str, str, str | None]] = []
+
+    def _grants_persist(tool: str, resource: str, grant_kind: str | None = None) -> bool:
+        persisted.append((tool, resource, grant_kind))
+        return True
+
+    ctx = dataclasses.replace(
+        _ctx(),
+        sse_bus=PresetPendingBus({"c1": {"approved": True, "always": True}}),
+        grants_persist=_grants_persist,
+    )
+    async for _ in run(
+        "u",
+        ctx,
+        provider=prov,
+        history=FakeHistory(),
+        inspectors=[TwoStepGrantInspector()],
+        tool_executor=exe,
+        max_turns=3,
+    ):
+        pass
+    assert persisted == [
+        ("run_command", "ffmpeg", "command"),
+        ("run_command", "/tmp/Desktop", "path_write"),
+    ]
+    assert ctx.turn_command_grants == {"ffmpeg"}
+    assert "/tmp/Desktop" in ctx.turn_write_path_grants
+    assert exe.calls
+
+
 @pytest.mark.asyncio
 async def test_loop_confirm_allow_once_records_turn_grant_without_persist() -> None:
     """ "Allow once" (no ``always``) must still populate ``turn_command_grants``

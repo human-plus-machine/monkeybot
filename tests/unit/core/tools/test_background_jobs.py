@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -147,6 +148,19 @@ def test_await_command_tool_flags() -> None:
     assert await_tool.doom_loop_exempt is True
     assert tools["kill_command"].name == "kill_command"
     assert "background" in tools["run_command"].input_schema["properties"]
+    timeout = tools["run_command"].input_schema["properties"]["timeout"]["description"]
+    assert "Foreground default is 60" in timeout
+    assert "Background default is 3300" in timeout
+    assert "clamped to that ceiling" in timeout
+    assert "wait_seconds 0" in await_tool.description
+    assert "does not kill the job" in await_tool.description
+    wait = await_tool.input_schema["properties"]["wait_seconds"]["description"]
+    assert "Pass 0" in wait
+    assert "does not kill it" in wait
+    custom = {tool.name: tool for tool in _core_tool_defs(max_background_job_seconds=180)}
+    custom_timeout = custom["run_command"].input_schema["properties"]["timeout"]["description"]
+    assert "Background default is 180" in custom_timeout
+    assert "3300" not in custom_timeout
 
 
 def test_background_tool_text_depends_on_whether_jobs_survive_the_turn() -> None:
@@ -162,6 +176,8 @@ def test_background_tool_text_depends_on_whether_jobs_survive_the_turn() -> None
     survive_field = survive["run_command"].input_schema["properties"]["background"]["description"]
     assert "Do not finish the turn" in killed_field
     assert "keeps running after this turn" in survive_field
+    assert "3300s job ceiling" in killed_text
+    assert "3300s job ceiling" in survive_text
 
 
 @pytest.mark.asyncio
@@ -443,6 +459,7 @@ async def test_run_command_background_tools(
     assert started.error is None
     body = json.loads(started.blocks[0].text)  # type: ignore[index]
     assert body["background"] is True
+    assert body["timeout_seconds"] == 15
     waited = await executor.execute(
         call=ToolCall(
             call_id="2",
@@ -454,6 +471,7 @@ async def test_run_command_background_tools(
     assert waited.error is None
     done = json.loads(waited.blocks[0].text)  # type: ignore[index]
     assert done["status"] == "exited"
+    assert done["timeout_seconds"] == 15
     assert "from-tool" in done["new_output"]
     assert done["log_path"].startswith(".monkeybot/spill/")
     unknown = await executor.execute(
@@ -462,6 +480,180 @@ async def test_run_command_background_tools(
     )
     assert unknown.error is not None
     assert "unknown background job" in unknown.error
+    await executor.aclose()
+
+
+def _command_executor(tmp_path: Path) -> CoreToolExecutor:
+    skills = tmp_path / "skills"
+    skills.mkdir(parents=True, exist_ok=True)
+    return CoreToolExecutor(
+        workspace_root=tmp_path,
+        memory=None,
+        skills_path=skills,
+        mcp=_NoMCP(),  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_command_background_omitted_timeout_uses_max_job_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_ENABLED", "false")
+    executor = _command_executor(tmp_path)
+    seen: list[int] = []
+    terminal = executor._terminal
+    original = terminal.execute
+
+    async def spy(command: str, args: list[str], timeout: int = 60, **kwargs: object) -> object:
+        seen.append(timeout)
+        return await original(command, args, timeout=timeout, **kwargs)  # type: ignore[arg-type]
+
+    terminal.execute = spy  # type: ignore[method-assign]
+    ctx = _ctx(tmp_path)
+    foreground = await executor.execute(
+        call=ToolCall(
+            call_id="fg",
+            name="run_command",
+            args={"argv": ["python3", "-c", "print('fg')"]},
+        ),
+        ctx=ctx,
+    )
+    assert foreground.error is None
+    assert seen == [60]
+
+    started = await executor.execute(
+        call=ToolCall(
+            call_id="bg",
+            name="run_command",
+            args={"argv": ["python3", "-c", "print('bg')"], "background": True},
+        ),
+        ctx=ctx,
+    )
+    assert started.error is None
+    body = json.loads(started.blocks[0].text)  # type: ignore[index]
+    assert body["timeout_seconds"] == 3300
+    job = terminal._jobs.get(body["job_id"])  # type: ignore[attr-defined]
+    assert job.hit_ceiling is True
+    await executor.aclose()
+
+    monkeypatch.setenv("SANDBOX_MAX_JOB_SECONDS", "180")
+    capped = _command_executor(tmp_path / "capped")
+    started = await capped.execute(
+        call=ToolCall(
+            call_id="bg-cap",
+            name="run_command",
+            args={"argv": ["python3", "-c", "print('capped')"], "background": True},
+        ),
+        ctx=_ctx(tmp_path / "capped"),
+    )
+    assert started.error is None
+    body = json.loads(started.blocks[0].text)  # type: ignore[index]
+    assert body["timeout_seconds"] == 180
+    capped_job = capped._terminal._jobs.get(body["job_id"])  # type: ignore[attr-defined]
+    assert capped_job.hit_ceiling is True
+    await capped.aclose()
+
+
+@pytest.mark.asyncio
+async def test_terminal_and_sandbox_start_background_default_timeout_uses_ceiling(
+    tmp_path: Path,
+) -> None:
+    terminal = TerminalExecutor(max_job_seconds=180)
+    job = await terminal.start_background(
+        "python3",
+        ["-c", "print(1)"],
+        log_dir=tmp_path,
+    )
+    assert job.timeout_seconds == 180
+    assert job.hit_ceiling is True
+    await terminal.aclose()
+
+    execution = MagicMock()
+    execution.id = "exec-ceiling"
+    execution.exit_code = None
+    execution.complete = None
+    execution.logs.stdout = []
+    execution.logs.stderr = []
+    sandbox = MagicMock()
+    sandbox.id = "sb"
+    sandbox.commands.run = AsyncMock(return_value=execution)
+    sandbox.commands.get_command_status = AsyncMock(
+        return_value=MagicMock(running=True, exit_code=None, error=None)
+    )
+    sandbox.commands.get_background_command_logs = AsyncMock(
+        return_value=MagicMock(content="", cursor=0)
+    )
+    sandbox.commands.interrupt = AsyncMock()
+    sandbox.renew = AsyncMock()
+    sandbox.kill = AsyncMock()
+    mock_cls, _sandbox = _make_create_mock(sandbox)
+    opened = _make_opensandbox_module(mock_cls)
+    cfg = SandboxConfig(
+        True,
+        "http://localhost:8080",
+        None,
+        "test",
+        30,
+        max_job_seconds=180,
+    )
+    sandbox_executor = SandboxExecutor(cfg, tmp_path)
+    with patch.dict(sys.modules, _opensandbox_sys_modules(opened)):
+        remote = await sandbox_executor.start_background(
+            "python3",
+            ["-c", "print(1)"],
+            log_dir=tmp_path,
+        )
+        assert remote.timeout_seconds == 180
+        assert remote.hit_ceiling is True
+        opts = sandbox.commands.run.call_args.kwargs["opts"]
+        assert opts.background is True
+        assert opts.timeout == timedelta(seconds=180)
+        await sandbox_executor.aclose()
+
+
+@pytest.mark.asyncio
+async def test_await_command_zero_wait_peeks_without_killing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SANDBOX_ENABLED", "false")
+    executor = _command_executor(tmp_path)
+    ctx = _ctx(tmp_path)
+    started = await executor.execute(
+        call=ToolCall(
+            call_id="1",
+            name="run_command",
+            args={
+                "argv": ["python3", "-c", "import time; time.sleep(30)"],
+                "background": True,
+                "timeout": 30,
+            },
+        ),
+        ctx=ctx,
+    )
+    assert started.error is None
+    body = json.loads(started.blocks[0].text)  # type: ignore[index]
+    for call_id in ("2", "3"):
+        peeked = await executor.execute(
+            call=ToolCall(
+                call_id=call_id,
+                name="await_command",
+                args={"job_id": body["job_id"], "wait_seconds": 0},
+            ),
+            ctx=ctx,
+        )
+        assert peeked.error is None
+        status = json.loads(peeked.blocks[0].text)  # type: ignore[index]
+        assert status["ok"] is True
+        assert status["status"] == "running"
+        assert status["timeout_seconds"] == 30
+    assert executor.running_background_jobs()
+    killed = await executor.execute(
+        call=ToolCall(call_id="4", name="kill_command", args={"job_id": body["job_id"]}),
+        ctx=ctx,
+    )
+    assert killed.error is None
+    assert executor.running_background_jobs() == []
+    await executor.aclose()
 
 
 @pytest.mark.asyncio

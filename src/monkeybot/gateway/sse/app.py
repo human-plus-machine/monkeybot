@@ -245,7 +245,7 @@ class GatewayRuntime:
     loops_registry: LoopsToolRegistry = field(default_factory=LoopsToolRegistry)
     computer_tools: list[Any] = field(default_factory=list)
     computer_approvals_persist: Callable[[str, str], bool] | None = None
-    grants_persist: Callable[[str, str], bool] | None = None
+    grants_persist: Callable[..., bool] | None = None
     grants_path: Path | None = None
     goal_ledger: GoalLedger | None = None
     progress_tracker: ProgressTracker | None = None
@@ -297,8 +297,14 @@ class GatewayRuntime:
         # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
         inspectors.append(PythonScreenInspector())
 
+        from monkeybot.core.tools.sandbox_executor import SandboxConfig
+
         inspectors.append(
-            PathGrantInspector(workspace_root=layout.workspace_root, grants_path=self.grants_path)
+            PathGrantInspector(
+                workspace_root=layout.workspace_root,
+                grants_path=self.grants_path,
+                sandbox_active=lambda: SandboxConfig.from_env(cfg).enabled,
+            )
         )
 
         denied = _tool_denied_patterns(cfg)
@@ -1722,6 +1728,13 @@ async def _startup(fastapi_app: FastAPI) -> None:
     except Exception:
         logger.warning("orphaned subagent sweep failed", exc_info=True)
 
+    try:
+        freed = await _release_orphaned_turn_locks(backend)
+        if freed:
+            logger.warning("released %d turn locks left by a previous gateway process", freed)
+    except Exception:
+        logger.warning("orphaned turn lock sweep failed", exc_info=True)
+
     from monkeybot.gateway.sse.scheduler_wiring import (
         GatewaySessionEnsurer,
         GatewayTickInvoker,
@@ -1739,6 +1752,21 @@ async def _startup(fastapi_app: FastAPI) -> None:
             ensure_session=GatewaySessionEnsurer(registry),
         )
         logger.info("scheduled-loop engine enabled (in-process; development-friendly)")
+
+
+async def _release_orphaned_turn_locks(backend: StorageBackend) -> int:
+    """Free turn locks a killed gateway left in this agent's SQLite database.
+
+    Only the SQLite store is swept: its database belongs to this process, so
+    no claim in it can be live yet. Postgres and Firestore are shared by
+    replicas that may be mid-turn, and keep relying on the stale window.
+    """
+    from monkeybot.core.persistence.session_turn_locks import SQLiteSessionTurnLockStore
+
+    turns = backend.session_turns()
+    if not isinstance(turns, SQLiteSessionTurnLockStore):
+        return 0
+    return await turns.release_all_claims()
 
 
 async def _shutdown(fastapi_app: FastAPI) -> None:

@@ -20,6 +20,7 @@ from monkeybot.core.mcp.ports_mcp import MCPClientPort, normalize_catalog_mcp_na
 from monkeybot.core.mcp.session_visibility import MCPSessionVisibility
 from monkeybot.core.memory.subsystem import MemorySubsystem
 from monkeybot.core.runtime.events import AgentEvent
+from monkeybot.core.tools.background_jobs import DEFAULT_MAX_JOB_SECONDS
 from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.core.tools.types import ToolExecutionResult
 from monkeybot.core.tools.workspace_service import AGENT_READ_DEFAULT_LINES
@@ -143,7 +144,7 @@ class TurnContext:
     to ``permission.remember_always_approval`` as its ``persist`` kwarg by
     ``tool_dispatch.py`` / ``realtime_loop.py``. None when no such hook is wired
     (the default for every deployment that doesn't enable computer tools)."""
-    grants_persist: Callable[[str, str], bool] | None = None
+    grants_persist: Callable[..., bool] | None = None
     """Durable persist hook for command/path grants (``core/tools/grant_store.py``),
     distinct from ``approvals_persist`` (the ``computer_*``-only overlay).
     Selected by ``tool_dispatch.py`` when ``Decision.grant_kind`` is set,
@@ -159,7 +160,10 @@ class TurnContext:
     turn_path_grants: set[str] = dataclasses.field(default_factory=set)
     """Folders approved for out-of-workspace reads during this turn — same
     turn-scoped role as ``turn_command_grants``, checked by
-    ``PathGrantInspector``."""
+    ``PathGrantInspector``. A write grant is also recorded here so reads see it."""
+    turn_write_path_grants: set[str] = dataclasses.field(default_factory=set)
+    """Folders approved for out-of-workspace writes during this turn.
+    Checked by ``PathGrantInspector`` and mounted read-write in the shell jail."""
     config: RuntimeConfig | None = None
     """Pinned ``RuntimeConfig`` for this turn. Mid-turn store reloads must not
     change this object; ``None`` when the caller did not pin a snapshot."""
@@ -575,6 +579,7 @@ def _core_tool_defs(
     catalog_mcp_servers: Sequence[str] | None = None,
     background_tasks_available: bool = False,
     background_jobs_survive_turn: bool = False,
+    max_background_job_seconds: int = DEFAULT_MAX_JOB_SECONDS,
 ) -> list[ToolDef]:
     """Static core tools always available before MCP extensions."""
     default_lines = AGENT_READ_DEFAULT_LINES
@@ -739,7 +744,10 @@ def _core_tool_defs(
         "properties": {
             "path": {
                 "type": "string",
-                "description": "Repo-relative directory to list (default: the workspace root).",
+                "description": (
+                    "Directory to list: repo-relative, or an absolute / `~` path under the home "
+                    "folder or a granted folder (default: the workspace root)."
+                ),
             },
         },
     }
@@ -768,6 +776,7 @@ def _core_tool_defs(
             "suite, migration) so the call returns immediately with job_id and "
             "log_path. The job keeps running after this turn. Tell the user it is "
             "running and end the turn. A harness note wakes you when it finishes. "
+            f"Omit timeout to run up to the {max_background_job_seconds}s job ceiling. "
             "Pass timeout up to the job ceiling; a job that reaches the ceiling is killed."
         )
     else:
@@ -781,8 +790,9 @@ def _core_tool_defs(
             "suite, migration) so the call returns immediately with job_id and "
             "log_path. Then call await_command until it exits, or kill_command "
             "to stop it. Do not end the turn while a background job is still "
-            "running — running jobs are killed when the turn ends. Pass timeout "
-            "up to the job ceiling; a job that reaches the ceiling is killed."
+            "running — running jobs are killed when the turn ends. "
+            f"Omit timeout to run up to the {max_background_job_seconds}s job ceiling. "
+            "Pass timeout up to the job ceiling; a job that reaches the ceiling is killed."
         )
     run_schema: dict[str, object] = {
         "type": "object",
@@ -806,7 +816,16 @@ def _core_tool_defs(
                     "Use for subdirectory commands (npm, nested pytest, subrepo git) instead of cd."
                 ),
             },
-            "timeout": {"type": "integer"},
+            "timeout": {
+                "type": "integer",
+                "description": (
+                    "Seconds before the command is killed. Foreground default is 60. "
+                    f"Background default is {max_background_job_seconds}, which is also "
+                    "the job ceiling; a background timeout is clamped to that ceiling. "
+                    "Checking a background job with await_command does not use this value "
+                    "and does not kill the job."
+                ),
+            },
             "background": {
                 "type": "boolean",
                 "description": background_field,
@@ -824,7 +843,9 @@ def _core_tool_defs(
             "wait_seconds": {
                 "type": "integer",
                 "description": (
-                    "Block until the job exits or this many seconds pass. Default 300, maximum 600."
+                    "Block until the job exits or this many seconds pass. Default 300, maximum 600. "
+                    "Pass 0 for a non-blocking status and log check. Returning while the job is "
+                    "still running does not kill it."
                 ),
             },
             "cursor": {
@@ -925,14 +946,15 @@ def _core_tool_defs(
         ToolDef(
             "run_command",
             (
-                "Run an allowlisted shell command with optional timeout. Confined "
-                "to the workspace — it cannot read or write outside it by any "
-                "spelling of the path, including `$HOME`-style expansion; do not "
-                "try to reach an outside file this way, and do not copy/move one "
-                "in first, ask for folder access instead (see read_file). "
+                "Run an allowlisted shell command with optional timeout. Paths "
+                "inside the workspace run directly. A path under the user's home "
+                "outside the workspace asks the user to grant that folder for "
+                "writing; pass an absolute or `~` path. Credential paths and "
+                "paths outside the home stay denied. Do not copy or move a file "
+                "into the workspace to avoid the ask. "
                 'Pass argv as a list with the binary first (e.g. ["ls", "."]); '
                 "do not pass a combined string as the binary. Shell starts in "
-                "workspace root unless cwd (workspace-relative) is set. "
+                "workspace root unless cwd (workspace-relative, or a granted folder) is set. "
                 "cd is a builtin and is not a valid command — pass cwd or "
                 "workspace-relative paths to the binary instead. "
                 f"{background_run_text}"
@@ -944,8 +966,11 @@ def _core_tool_defs(
             (
                 "Wait for a background command started with run_command background true. "
                 "Blocks until the job exits or wait_seconds elapses (default 300, max 600) "
-                "and returns status, exit_code, the next chunk of new output (up to 16 KiB), "
-                "a cursor, and has_more. Pass the previous cursor to read only output "
+                "and returns status, exit_code, timeout_seconds, the next chunk of new output "
+                "(up to 16 KiB), a cursor, and has_more. Pass wait_seconds 0 for a non-blocking "
+                "status and log check. A result with status running does not kill the job; only "
+                "kill_command, reaching the job's timeout, or session close stops it. "
+                "Pass the previous cursor to read only output "
                 "you have not seen; when has_more is true, call again with the returned "
                 "cursor for the rest (or read log_path). "
                 "Several await_command calls may run in parallel. "
@@ -964,16 +989,16 @@ def _core_tool_defs(
         ToolDef(
             "read_file",
             (
-                f"Read a UTF-8 text file from the workspace with path validation. "
+                f"Read a UTF-8 text file with path validation. Workspace paths and "
+                f"non-credential files under the user's home (absolute or `~`) "
+                f"are readable in place. "
                 f"Without limit, returns up to {default_lines} lines from offset. "
                 f"Prefer that default (or a larger limit) over many small reads; "
                 f"use offset+limit only to continue from next_offset when truncated. "
                 f"When several paths are already known and the reads do not depend "
                 f"on each other, issue one read_file call per path in the same "
                 f"response. Do not take one file per turn. "
-                f"An absolute path outside the workspace is read in place once the "
-                f"user grants that folder — pass it directly rather than copying "
-                f"or moving the file into the workspace first."
+                f"Do not copy or move an outside file into the workspace first."
             ),
             read_schema,
             parallel_safe=True,
@@ -982,7 +1007,9 @@ def _core_tool_defs(
         ToolDef(
             "write_file",
             (
-                "Write or replace a UTF-8 text file under the workspace root. "
+                "Write or replace a UTF-8 text file in the workspace, or in a home "
+                "folder the user has granted for writing. An ungranted folder "
+                "under the user's home asks first. "
                 "You have a writable workspace — do not claim you lack filesystem "
                 "access or are chat-only; use this tool for file deliverables."
             ),
@@ -992,12 +1019,15 @@ def _core_tool_defs(
             "replace_in_file",
             "Replace old_string with new_string in an existing file. Requires a unique match "
             "unless replace_all is true. Uses exact match first, then light fuzzy fallbacks. "
+            "A path under the user's home outside the workspace asks for a folder write grant. "
             "Returns `line` and a numbered `snippet` of the edited region.",
             replace_schema,
         ),
         ToolDef(
             "glob",
-            "List workspace file paths matching a glob pattern; noise directories "
+            "List file paths matching a glob pattern. Defaults to the workspace; "
+            "an absolute or `~` root under the user's home searches that folder "
+            "(credential paths are skipped). Noise directories "
             "(node_modules, .git, build, ...) are skipped unless the pattern names them. "
             "Prefer over run_command+ls for discovery. For content questions ('how does X work?'), use `grep`, then `read_file`. "
             "A path list is evidence of absence only when the call succeeds with ok:true "
@@ -1008,7 +1038,9 @@ def _core_tool_defs(
         ),
         ToolDef(
             "grep",
-            "Search workspace file contents with a Python regex. Prefer over run_command+grep. "
+            "Search file contents with a Python regex. Prefer over run_command+grep. "
+            "Defaults to the workspace; an absolute or `~` root under the user's home "
+            "searches that folder (credential paths are skipped). "
             "Use this for exact identifiers and for conceptual or cross-file questions: pick "
             "distinctive terms, then `read_file` the matching paths in the same "
             "response once you have them. "
@@ -1022,9 +1054,10 @@ def _core_tool_defs(
         ),
         ToolDef(
             "list_dir",
-            "List the immediate children of a workspace directory (directory and file names). "
-            "Use it to see a project's layout; use `glob` to find files by pattern and `grep` "
-            "to find content.",
+            "List the immediate children of a directory (directory and file names): the "
+            "workspace, or a non-credential folder under the user's home. Credential entries "
+            "are left out. Use it to see a project's layout; use `glob` to find files by "
+            "pattern and `grep` to find content.",
             list_dir_schema,
             parallel_safe=True,
             read_only=True,
@@ -1032,6 +1065,7 @@ def _core_tool_defs(
         ToolDef(
             "apply_patch",
             "Apply a multi-file Codex-style patch (Add / Update / Delete / Move). "
+            "A path under the user's home outside the workspace asks for a folder write grant. "
             "Fail-closed: nothing is written if any hunk fails to validate.",
             apply_patch_schema,
         ),
@@ -1278,7 +1312,7 @@ async def build_context(
     loops_advertised: bool = False,
     todo_store: TodoListStore | None = None,
     approvals_persist: Callable[[str, str], bool] | None = None,
-    grants_persist: Callable[[str, str], bool] | None = None,
+    grants_persist: Callable[..., bool] | None = None,
     config: RuntimeConfig | None = None,
     goal_ledger: GoalLedger | None = None,
     verdict_mailbox: VerdictMailbox | None = None,
@@ -1352,6 +1386,9 @@ async def build_context(
     personas = tuple((name, registry[name].description) for name in type_names)
     await mcp_client.wait_until_ready()
     catalog_names = normalize_catalog_mcp_names(mcp_client.catalog_names())
+    from monkeybot.core.tools.sandbox_executor import SandboxConfig
+
+    max_job_seconds = SandboxConfig.from_env(config).max_job_seconds
     tools = list(
         _core_tool_defs(
             include_task_tool=include_task_tool,
@@ -1361,6 +1398,7 @@ async def build_context(
             catalog_mcp_servers=catalog_names,
             background_tasks_available=background_tasks_available,
             background_jobs_survive_turn=background_jobs_survive_turn,
+            max_background_job_seconds=max_job_seconds,
         )
     )
     if attachments_enabled_from_env():

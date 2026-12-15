@@ -158,6 +158,8 @@ class SubagentEnvelope:
     """Skill names from the persona. Empty means the child keeps the full skills tree."""
     path_grants: tuple[str, ...] = ()
     """Folders the parent session may already read. The child cannot ask for these."""
+    write_path_grants: tuple[str, ...] = ()
+    """Folders the parent session may already write. The child cannot ask for these."""
     command_grants: tuple[str, ...] = ()
     """Commands the parent session may already run."""
     sandbox_id: str | None = None
@@ -186,6 +188,8 @@ class SubagentEnvelope:
             payload["skills"] = list(self.skills)
         if self.path_grants:
             payload["path_grants"] = list(self.path_grants)
+        if self.write_path_grants:
+            payload["write_path_grants"] = list(self.write_path_grants)
         if self.command_grants:
             payload["command_grants"] = list(self.command_grants)
         if self.sandbox_id is not None:
@@ -215,6 +219,7 @@ class SubagentEnvelope:
             child_thread_id=_opt_str_field(decoded, "child_thread_id"),
             skills=_opt_str_tuple(decoded, "skills"),
             path_grants=_opt_str_tuple(decoded, "path_grants"),
+            write_path_grants=_opt_str_tuple(decoded, "write_path_grants"),
             command_grants=_opt_str_tuple(decoded, "command_grants"),
             sandbox_id=_opt_str_field(decoded, "sandbox_id"),
         )

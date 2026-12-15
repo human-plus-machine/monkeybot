@@ -5,6 +5,16 @@ from pathlib import Path
 
 import pytest
 
+from monkeybot.core.config.realtime_config import RealtimeConfig
+from monkeybot.core.config.settings import SubagentSettings, VerifierConfig
+from monkeybot.core.config.snapshot import (
+    GatewayConfig,
+    MemoryConfig,
+    ModelConfig,
+    PathsConfig,
+    RuntimeConfig,
+    ToolsConfig,
+)
 from monkeybot.core.context import (
     GOAL_TOOL_NAMES,
     SCHEDULED_LOOP_TOOL_NAMES,
@@ -182,6 +192,48 @@ async def test_build_context_enable_mcp_enums_catalog(tmp_path: Path) -> None:
     enable = next(t for t in ctx.tools if t.name == "enable_mcp")
     assert enable.input_schema["properties"]["name"]["enum"] == ["browser"]
     assert ctx.catalog_mcp_servers == ("browser",)
+
+
+def _runtime(env: dict[str, str]) -> RuntimeConfig:
+    return RuntimeConfig(
+        revision=1,
+        digest="test",
+        source_path=None,
+        loaded_at=0.0,
+        model=ModelConfig(),
+        paths=PathsConfig(),
+        gateway=GatewayConfig(),
+        tools=ToolsConfig(),
+        memory=MemoryConfig(),
+        realtime=RealtimeConfig(),
+        subagents={},
+        subagent_settings=SubagentSettings(),
+        verifier=VerifierConfig(),
+        env_values=env,
+    )
+
+
+@pytest.mark.asyncio
+async def test_build_context_timeout_schema_uses_configured_job_ceiling(tmp_path: Path) -> None:
+    agent_path = tmp_path / "AGENT.md"
+    agent_path.write_text("You are a helpful assistant.\n", encoding="utf-8")
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    ctx = await build_context(
+        "thread-1",
+        "req-1",
+        agent_md_path=agent_path,
+        memory=_memory_subsystem(mem),
+        skills_path=skills,
+        mcp_client=FakeMCPClient([]),
+        config=_runtime({"SANDBOX_MAX_JOB_SECONDS": "180"}),
+    )
+    run = next(tool for tool in ctx.tools if tool.name == "run_command")
+    description = run.input_schema["properties"]["timeout"]["description"]
+    assert "Background default is 180" in description
+    assert "Foreground default is 60" in description
 
 
 @pytest.mark.asyncio

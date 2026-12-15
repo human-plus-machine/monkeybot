@@ -121,11 +121,11 @@ rows:
     tool: read_file
     args: {path: "{home_env}"}
     expect: {kind: deny, grant_kind: null}
-  - id: path_home_file_confirm
+  - id: path_home_file_allow
     inspector: path_grant
     tool: read_file
     args: {path: "{home_file}"}
-    expect: {kind: confirm, grant_kind: path}
+    expect: {kind: allow, grant_kind: null}
   - id: path_turn_grant_allow
     inspector: path_grant
     tool: read_file
@@ -138,32 +138,53 @@ rows:
     args: {path: "{home_file}"}
     grants: {paths: ["{home_file_dir}"]}
     expect: {kind: allow, grant_kind: null}
-  - id: path_write_not_covered_allow
+  - id: path_write_outside_home_deny
     inspector: path_grant
     tool: write_file
     args: {path: "{outside}"}
+    expect: {kind: deny, grant_kind: null}
+  - id: path_write_home_confirm
+    inspector: path_grant
+    tool: write_file
+    args: {path: "{home_file}"}
+    expect: {kind: confirm, grant_kind: path_write}
+  - id: path_write_grant_allow
+    inspector: path_grant
+    tool: write_file
+    args: {path: "{home_file}"}
+    turn_write_path_grants: ["{home_file_dir}"]
     expect: {kind: allow, grant_kind: null}
+  - id: path_write_home_root_deny
+    inspector: path_grant
+    tool: write_file
+    args: {path: "{home_root}/loose.txt"}
+    expect: {kind: deny, grant_kind: null}
+  - id: path_run_command_home_confirm
+    inspector: path_grant
+    tool: run_command
+    args: {argv: [cat, "{home_file}"]}
+    expect: {kind: confirm, grant_kind: path_write}
   - id: path_workspace_absolute_allow
     inspector: path_grant
     tool: read_file
     args: {path: "{workspace_file}"}
     workspace: "{workspace_root}"
     expect: {kind: allow, grant_kind: null}
-  - id: path_grep_confirm
+  - id: path_grep_allow
     inspector: path_grant
     tool: grep
     args: {path: "{home_file}"}
-    expect: {kind: confirm, grant_kind: path}
-  - id: path_glob_confirm
+    expect: {kind: allow, grant_kind: null}
+  - id: path_glob_allow
     inspector: path_grant
     tool: glob
     args: {root: "{home_file_dir}"}
-    expect: {kind: confirm, grant_kind: path}
-  - id: path_load_file_confirm
+    expect: {kind: allow, grant_kind: null}
+  - id: path_load_file_allow
     inspector: path_grant
     tool: load_file
     args: {path: "{home_file}"}
-    expect: {kind: confirm, grant_kind: path}
+    expect: {kind: allow, grant_kind: null}
   - id: perm_default_allow
     inspector: permission
     tool: read_file

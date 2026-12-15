@@ -55,7 +55,7 @@ class Decision:
     path would make a durable rule near-useless: it would cover exactly one
     invocation). ``None`` means "fall back to ``resource_for_call()``", which
     is what every inspector predating this field still does."""
-    grant_kind: Literal["command", "path"] | None = None
+    grant_kind: Literal["command", "path", "path_write"] | None = None
     """Which grant store ``grant_key`` belongs to, so ``tool_dispatch.py`` can
     route the "always" persist call to ``TurnContext.grants_persist`` instead
     of ``TurnContext.approvals_persist`` (the ``computer_*``-only overlay).

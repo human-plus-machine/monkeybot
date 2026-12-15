@@ -158,6 +158,7 @@ A bug-fix change adds a case that fails before the fix and passes after, at the 
 | --- | --- |
 | duplicate-tool-result | T2-LOOP-41. A UI-only row between a tool call and its result used to make the provider see two results for one call. |
 | goal-tick-serving-app | T1-GW-07. A goal tick on the desktop realtime app read the SSE module app, whose `state` has no `storage`. |
+| bedrock-botocore-status | T2-LOOP-58, T2-LOOP-59, T2-LOOP-60. A botocore SSO or 403 failure used to hide its HTTP status and dump the exception text. A 429 was not retried. |
 
 ## 8. Case catalog
 
@@ -226,6 +227,9 @@ Existing unit coverage: `tests/unit/core/messages`, `tests/unit/core/runtime`, `
 | T2-LOOP-55 | Truncated thinking model limit | A cutoff raises the cap to 128000, and the next cutoff ends the turn. | T2 | P0 | `core/runtime/turn_loop.py`. | regression/t2/loop/scenarios/loop/truncated_thinking_model_limit.yaml |
 | T2-LOOP-56 | Truncated thinking after tools | A thinking cutoff after a tool call leaves the post-tool empty retry for a later silence. | T2 | P0 | `core/runtime/turn_loop.py`. | regression/t2/loop/scenarios/loop/truncated_thinking_after_tools.yaml |
 | T2-LOOP-57 | Truncated thinking no escalation | A provider that cannot raise the cap treats a thinking cutoff as `empty_completion`. | T2 | P0 | `core/runtime/turn_loop.py`. | regression/t2/loop/scenarios/loop/truncated_thinking_no_escalation.yaml |
+| T2-LOOP-58 | Bedrock SSO credentials | `UnauthorizedSSOTokenError` becomes the credentials sentence. The botocore text is absent. | T2 | P0 | `core/runtime/error_text.py`, `provider_retry.py`, `turn_loop.py`. | regression/t2/loop/scenarios/loop/bedrock_sso_credentials.yaml |
+| T2-LOOP-59 | Bedrock HTTP 403 | A botocore-shaped 403 becomes the credentials sentence with `HTTP 403`. The response body is absent. | T2 | P0 | `core/runtime/error_text.py`, `provider_retry.py`, `turn_loop.py`. | regression/t2/loop/scenarios/loop/bedrock_http_403.yaml |
+| T2-LOOP-60 | Bedrock HTTP 429 retries | A botocore-shaped 429 with `Retry-After: 0` is one `provider_retry` / `rate_limit`, then the recovered text. No error, and the body is absent. | T2 | P0 | `core/runtime/error_text.py`, `provider_retry.py`, `turn_loop.py`. | regression/t2/loop/scenarios/loop/bedrock_http_429_retries.yaml |
 | T3-LOOP-01 | Replay live doom loop | A recorded live run that tripped the doom loop still trips it at the same call index. | T3 | P0 | `core/runtime/loop.py`, `turn_loop.py`, `tool_dispatch.py`, `tool_batch.py`, `doom_loop.py`, `loop_usage.py`, `input_admission.py`, `provider_stream_mapper.py`, `tool_integrity.py`. | regression/t3/trajectories/loop/replay_live_doom_loop.yaml |
 | T3-LOOP-02 | Replay live truncation | A recorded `gemma4:31b` `finish=length` `write_file` is rejected (`truncated_batch` / `stream_truncated`); `max_turns: 1` then ends the turn. | T3 | P0 | `core/runtime/loop.py`, `turn_loop.py`, `tool_dispatch.py`, `tool_batch.py`, `doom_loop.py`, `loop_usage.py`, `input_admission.py`, `provider_stream_mapper.py`, `tool_integrity.py`. | regression/t3/trajectories/loop/replay_live_truncation.yaml |
 

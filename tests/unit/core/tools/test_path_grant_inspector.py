@@ -1,5 +1,4 @@
-"""Tests for PathGrantInspector — the ask-to-read front door for
-read_file/load_file/glob/grep paths outside the workspace."""
+"""Tests for PathGrantInspector — open home reads, ask-per-folder writes."""
 
 from __future__ import annotations
 
@@ -14,7 +13,11 @@ from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import grant_session_access, seed_turn_grants
 
 
-def _ctx(*, turn_path_grants: set[str] | None = None) -> TurnContext:
+def _ctx(
+    *,
+    turn_path_grants: set[str] | None = None,
+    turn_write_path_grants: set[str] | None = None,
+) -> TurnContext:
     return TurnContext(
         thread_id="t",
         request_id="r",
@@ -26,6 +29,9 @@ def _ctx(*, turn_path_grants: set[str] | None = None) -> TurnContext:
         parent_run_id=None,
         model="gemini-2.5-flash",
         turn_path_grants=turn_path_grants if turn_path_grants is not None else set(),
+        turn_write_path_grants=(
+            turn_write_path_grants if turn_write_path_grants is not None else set()
+        ),
     )
 
 
@@ -109,31 +115,132 @@ class TestDenylist:
         assert d.kind == "deny"
 
 
-class TestAskAndGrant:
+class TestOpenHomeReads:
     @pytest.mark.asyncio
-    async def test_ungranted_desktop_file_asks_with_folder_grant_key(
-        self, home: Path, workspace: Path
-    ) -> None:
+    async def test_ungranted_desktop_file_is_readable(self, home: Path, workspace: Path) -> None:
         desktop = home / "Desktop"
         desktop.mkdir()
-        target = desktop / "report.pdf"
         insp = PathGrantInspector(workspace_root=workspace)
-
-        d = await insp.check(InspectorToolCall("1", "read_file", {"path": str(target)}), _ctx())
-
-        assert d.kind == "confirm"
-        assert d.grant_kind == "path"
-        assert d.grant_key == str(desktop.resolve())
-        assert "Desktop" in (d.message or "")
+        d = await insp.check(
+            InspectorToolCall("1", "read_file", {"path": str(desktop / "report.pdf")}), _ctx()
+        )
+        assert d.kind == "allow"
+        assert d.grant_key is None
 
     @pytest.mark.asyncio
-    async def test_session_grant_lets_a_later_turn_read_without_asking(
+    async def test_load_file_and_glob_and_grep_read_home_without_asking(
         self, home: Path, workspace: Path
     ) -> None:
         desktop = home / "Desktop"
         desktop.mkdir()
-        target = desktop / "report.pdf"
-        bus = type("Bus", (), {"path_grants": set(), "command_grants": set()})()
+        insp = PathGrantInspector(workspace_root=workspace)
+        for name, args in (
+            ("load_file", {"path": str(desktop / "x.pdf")}),
+            ("glob", {"pattern": "*.pdf", "root": str(desktop)}),
+            ("grep", {"pattern": "TODO", "root": str(desktop)}),
+        ):
+            d = await insp.check(InspectorToolCall("1", name, args), _ctx())
+            assert d.kind == "allow", name
+
+    @pytest.mark.asyncio
+    async def test_tilde_read_is_allowed(self, home: Path, workspace: Path) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "read_file", {"path": "~/Desktop/x.pdf"}), _ctx()
+        )
+        assert d.kind == "allow"
+
+    @pytest.mark.asyncio
+    async def test_symlink_to_credentials_is_denied(self, home: Path, workspace: Path) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        ssh = home / ".ssh"
+        ssh.mkdir()
+        link = desktop / "key"
+        link.symlink_to(ssh / "id_rsa")
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(InspectorToolCall("1", "read_file", {"path": str(link)}), _ctx())
+        assert d.kind == "deny"
+        assert d.error_code == "credential_denied"
+
+
+class TestWriteGrants:
+    @pytest.mark.asyncio
+    async def test_write_outside_workspace_asks_for_the_folder(
+        self, home: Path, workspace: Path
+    ) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "write_file", {"path": str(desktop / "a.txt")}), _ctx()
+        )
+        assert d.kind == "confirm"
+        assert d.grant_kind == "path_write"
+        assert d.grant_key == str(desktop.resolve())
+
+    @pytest.mark.asyncio
+    async def test_write_grant_covers_later_files_in_the_folder(
+        self, home: Path, workspace: Path
+    ) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        ctx = _ctx(turn_write_path_grants={str(desktop.resolve())})
+        d = await insp.check(
+            InspectorToolCall("1", "replace_in_file", {"path": str(desktop / "b.txt")}), ctx
+        )
+        assert d.kind == "allow"
+
+    @pytest.mark.asyncio
+    async def test_read_grant_does_not_allow_a_write(self, home: Path, workspace: Path) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        ctx = _ctx(turn_path_grants={str(desktop.resolve())})
+        d = await insp.check(
+            InspectorToolCall("1", "delete_file", {"path": str(desktop / "a.txt")}), ctx
+        )
+        assert d.kind == "confirm"
+        assert d.grant_kind == "path_write"
+
+    @pytest.mark.asyncio
+    async def test_refuses_to_grant_the_home_directory_itself(
+        self, home: Path, workspace: Path
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "write_file", {"path": str(home / "loose.txt")}), _ctx()
+        )
+        assert d.kind == "deny"
+        assert d.grant_key is None
+
+    @pytest.mark.asyncio
+    async def test_run_command_home_path_asks_for_write(self, home: Path, workspace: Path) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "run_command", {"argv": ["cat", str(desktop / "a.txt")]}),
+            _ctx(),
+        )
+        assert d.kind == "confirm"
+        assert d.grant_kind == "path_write"
+        assert d.grant_key == str(desktop.resolve())
+
+    @pytest.mark.asyncio
+    async def test_session_write_grant_lets_a_later_turn_write(
+        self, home: Path, workspace: Path
+    ) -> None:
+        desktop = home / "Desktop"
+        desktop.mkdir()
+        bus = type(
+            "Bus",
+            (),
+            {"path_grants": set(), "write_path_grants": set(), "command_grants": set()},
+        )()
         first = TurnContext(
             thread_id="t",
             request_id="r",
@@ -146,64 +253,17 @@ class TestAskAndGrant:
             model="gemini-2.5-flash",
             sse_bus=bus,  # type: ignore[arg-type]
         )
-        grant_session_access(first, kind="path", resource=str(desktop.resolve()))
+        grant_session_access(first, kind="path_write", resource=str(desktop.resolve()))
         later = _ctx()
         seed_turn_grants(later, bus)
         insp = PathGrantInspector(workspace_root=workspace)
-        decision = await insp.check(
-            InspectorToolCall("2", "read_file", {"path": str(target)}), later
-        )
-        assert decision.kind == "allow"
-
-    @pytest.mark.asyncio
-    async def test_load_file_and_glob_and_grep_all_covered(
-        self, home: Path, workspace: Path
-    ) -> None:
-        desktop = home / "Desktop"
-        desktop.mkdir()
-        insp = PathGrantInspector(workspace_root=workspace)
-
-        for name, args in (
-            ("load_file", {"path": str(desktop / "x.pdf")}),
-            ("glob", {"pattern": "*.pdf", "root": str(desktop)}),
-            ("grep", {"pattern": "TODO", "root": str(desktop)}),
-        ):
-            d = await insp.check(InspectorToolCall("1", name, args), _ctx())
-            assert d.kind == "confirm", name
-            assert d.grant_kind == "path", name
-
-    @pytest.mark.asyncio
-    async def test_turn_grant_allows_second_file_in_same_folder(
-        self, home: Path, workspace: Path
-    ) -> None:
-        desktop = home / "Desktop"
-        desktop.mkdir()
-        insp = PathGrantInspector(workspace_root=workspace)
-        ctx = _ctx(turn_path_grants={str(desktop.resolve())})
-
         d = await insp.check(
-            InspectorToolCall("1", "read_file", {"path": str(desktop / "other.txt")}), ctx
+            InspectorToolCall("2", "write_file", {"path": str(desktop / "later.txt")}), later
         )
         assert d.kind == "allow"
 
     @pytest.mark.asyncio
-    async def test_turn_grant_does_not_cover_a_different_folder(
-        self, home: Path, workspace: Path
-    ) -> None:
-        desktop = home / "Desktop"
-        documents = home / "Documents"
-        desktop.mkdir()
-        documents.mkdir()
-        insp = PathGrantInspector(workspace_root=workspace)
-        ctx = _ctx(turn_path_grants={str(desktop.resolve())})
-
-        d = await insp.check(
-            InspectorToolCall("1", "read_file", {"path": str(documents / "x.txt")}), ctx
-        )
-        assert d.kind == "confirm"
-
-    @pytest.mark.asyncio
-    async def test_durable_grant_allows_without_asking(
+    async def test_durable_write_grant_allows_without_asking(
         self, home: Path, workspace: Path, tmp_path: Path
     ) -> None:
         desktop = home / "Desktop"
@@ -212,66 +272,26 @@ class TestAskAndGrant:
         add_path_grant(
             grants_path,
             folder=str(desktop.resolve()),
-            mode="read",
+            mode="write",
             created_at="2026-01-01T00:00:00+00:00",
         )
         insp = PathGrantInspector(workspace_root=workspace, grants_path=grants_path)
-
         d = await insp.check(
-            InspectorToolCall("1", "read_file", {"path": str(desktop / "x.txt")}), _ctx()
+            InspectorToolCall("1", "write_file", {"path": str(desktop / "x.txt")}), _ctx()
         )
         assert d.kind == "allow"
 
     @pytest.mark.asyncio
-    async def test_granted_credential_file_is_denied_with_code(
-        self, home: Path, workspace: Path, tmp_path: Path
+    async def test_credential_file_stays_denied_with_code(
+        self, home: Path, workspace: Path
     ) -> None:
         desktop = home / "Desktop"
         desktop.mkdir()
         (desktop / ".env").write_text("SECRET=not-a-real-secret", encoding="utf-8")
-        grants_path = tmp_path / "grants.json"
-        add_path_grant(
-            grants_path,
-            folder=str(desktop.resolve()),
-            mode="read",
-            created_at="2026-01-01T00:00:00+00:00",
-        )
-        insp = PathGrantInspector(workspace_root=workspace, grants_path=grants_path)
-
+        insp = PathGrantInspector(workspace_root=workspace)
         d = await insp.check(
             InspectorToolCall("1", "read_file", {"path": str(desktop / ".env")}), _ctx()
         )
         assert d.kind == "deny"
         assert d.error_code == "credential_denied"
         assert "not-a-real-secret" not in (d.message or "")
-
-    @pytest.mark.asyncio
-    async def test_grant_key_is_the_folder_not_the_file(self, home: Path, workspace: Path) -> None:
-        """A durable grant for the *folder* must cover any file within it,
-        not just the one that triggered the original ask."""
-        desktop = home / "Desktop"
-        desktop.mkdir()
-        insp = PathGrantInspector(workspace_root=workspace)
-        d1 = await insp.check(
-            InspectorToolCall("1", "read_file", {"path": str(desktop / "a.pdf")}), _ctx()
-        )
-        assert d1.grant_key == str(desktop.resolve())
-
-        ctx = _ctx(turn_path_grants={d1.grant_key})
-        d2 = await insp.check(
-            InspectorToolCall("2", "read_file", {"path": str(desktop / "b.pdf")}), ctx
-        )
-        assert d2.kind == "allow"
-
-    @pytest.mark.asyncio
-    async def test_tilde_path_is_treated_the_same_as_absolute(
-        self, home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        desktop = home / "Desktop"
-        desktop.mkdir()
-        insp = PathGrantInspector(workspace_root=workspace)
-        d = await insp.check(
-            InspectorToolCall("1", "read_file", {"path": "~/Desktop/x.pdf"}), _ctx()
-        )
-        assert d.kind == "confirm"
-        assert d.grant_kind == "path"

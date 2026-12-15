@@ -232,6 +232,43 @@ def test_classify_status_and_sdk_errors() -> None:
     assert classify(milliseconds).retry_after_s == 1.5
 
 
+def _botocore_client_error(
+    status: int,
+    *,
+    code: str = "ThrottlingException",
+    headers: dict[str, str] | None = None,
+    message: str = "raw body sk-live-hidden",
+) -> BaseException:
+    from botocore.exceptions import ClientError
+
+    metadata: dict[str, object] = {"HTTPStatusCode": status}
+    if headers is not None:
+        metadata["HTTPHeaders"] = headers
+    return ClientError(
+        {
+            "Error": {"Code": code, "Message": message},
+            "ResponseMetadata": metadata,
+        },
+        "Converse",
+    )
+
+
+def test_botocore_client_error_status_and_retry_after() -> None:
+    limited = classify(
+        _botocore_client_error(429, headers={"Retry-After": "12", "x-amzn-requestid": "abc"})
+    )
+    assert limited.kind == "rate_limit"
+    assert limited.retry_after_s == 12
+
+    milliseconds = classify(_botocore_client_error(429, headers={"retry-after-ms": "2500"}))
+    assert milliseconds.kind == "rate_limit"
+    assert milliseconds.retry_after_s == 2.5
+
+    assert classify(_botocore_client_error(503, code="ServiceUnavailable")).kind == "server"
+    assert classify(_botocore_client_error(400, code="ValidationException")).kind == "fatal"
+    assert classify(_botocore_client_error(403, code="AccessDeniedException")).kind == "fatal"
+
+
 def test_yaml_keys_set_the_budget_and_the_idle_timeout(tmp_path: Path) -> None:
     from monkeybot.core.config.runtime_env import ENV_SPEC, ConfigTier
     from monkeybot.core.config.snapshot import build_runtime_config

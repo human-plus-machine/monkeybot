@@ -100,6 +100,8 @@ class RaiseEvent(_YamlEvent):
     error: str = Field(min_length=1)
     after: int | None = Field(default=None, ge=0)
     message: str | None = None
+    status: int | None = Field(default=None, ge=100, le=599)
+    retry_after: str | None = None
 
 
 _ScriptEvent: TypeAlias = (

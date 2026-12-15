@@ -120,6 +120,8 @@ class SessionBus:
         """Process-local 'always allow' rememberies (not shared across gateway replicas)."""
         self.path_grants: set[str] = set()
         """Folders the user approved for reading this session, including Allow once."""
+        self.write_path_grants: set[str] = set()
+        """Folders the user approved for writing this session, including Allow once."""
         self.command_grants: set[str] = set()
         """Commands the user approved this session, including Allow once."""
         self.follow_up_retry_task: asyncio.Task[None] | None = None

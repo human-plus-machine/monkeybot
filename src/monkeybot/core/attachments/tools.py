@@ -31,8 +31,9 @@ def load_file_tool_def() -> ToolDef:
         "load_file",
         (
             "Load an image or PDF into the conversation for analysis "
-            "(vision / document context). Pass either a workspace path or a "
-            "session attachment_id. Chat may render the resulting media blocks; "
+            "(vision / document context). Pass a workspace path, a non-credential "
+            "absolute or `~` path under the user's home, or a session attachment_id. "
+            "Chat may render the resulting media blocks; "
             "this tool is for model context, not UI-only display. "
             "For plain text files use read_file instead."
         ),

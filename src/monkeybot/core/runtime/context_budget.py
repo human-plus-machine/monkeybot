@@ -221,11 +221,11 @@ class ContextBudgeter:
             return blocks, False
 
         remaining = self.remaining_tokens
-        if remaining <= self.floor_tokens:
-            return self._trim_all(blocks, max(1, remaining // max(1, len(blocks)))), True
-
         pool = max(1, int(remaining * self.safety_fraction))
         per_item = max(1, pool // len(blocks))
+        if remaining <= self.floor_tokens:
+            return self._trim_all(blocks, per_item), True
+
         needs_compaction = remaining < self.floor_tokens * 2
 
         out: list[ContentBlock] = []

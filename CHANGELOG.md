@@ -11,6 +11,41 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - `wsp:` section in `monkeybot.yaml` (YAML only, off by default) for pieces ported from [wsp_harness](https://github.com/GandharvMahajan/wsp_harness) (MIT). `wsp.python_screen` screens the Python a `run_command` runs with `ast` and denies calls such as `subprocess.*` and `os.system`; it also screens heredocs instead of refusing them. `wsp.memory_guard` kills the largest process in a local command's tree when its RSS passes `limit_mb`.
 - `regression.t4 --stats paired` reports the change against the baseline with a 95% interval, and `--guards <yaml>` fails a run only when a guarded score is worse past its limit even at the interval bound. `regression.t5 --compare` of two summaries prints the paired pass-rate change.
 
+## [core v3.17.2] - 2026-12-14
+
+### Fixed
+
+- A gateway killed mid-turn (for example when the desktop app quits or restarts) no longer leaves that session's turn lock held in its SQLite database. Every reply to the session was refused with `409 SESSION_BUSY` until the claim went stale after 10 minutes; the gateway now frees leftover claims at startup. Postgres and Firestore, which replicas share, still rely on the stale window.
+
+## [cli v0.15.1] - 2026-12-13
+
+### Changed
+
+- The CLI ships with monkeybot core 3.17.1.
+
+## [core v3.17.1] - 2026-12-13
+
+### Fixed
+
+- Detached `run_command` calls without an explicit `timeout` now default to the executor's `max_job_seconds` job ceiling instead of the 60-second foreground timeout. `run_command` and `await_command` payloads now report `timeout_seconds`, and tool schemas document the background timeout default and ceiling.
+- `ContextBudgeter` now keeps per-item tool-result budgets monotonic when remaining tokens drop to or below `floor_tokens` by applying `safety_fraction` consistently.
+
+## [cli v0.15.0] - 2026-12-11
+
+### Changed
+
+- The CLI ships with monkeybot core 3.17.0.
+
+## [core v3.17.0] - 2026-12-11
+
+### Fixed
+
+- Bedrock `ClientError` responses now expose their HTTP status and `Retry-After` header. A 429 or 5xx is retried. A 401, 403, or botocore credential or SSO failure tells the user to check credentials, and the response body is not included.
+
+### Changed
+
+- `amazon.ergo-1.0` does not send `temperature`, and its output cap is 131072 tokens.
+
 ## [cli v0.14.0] - 2026-12-02
 
 ### Changed

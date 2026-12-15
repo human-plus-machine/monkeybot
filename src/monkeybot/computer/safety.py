@@ -242,6 +242,24 @@ def _expand_tilde(raw: str) -> Path:
     return Path(raw)
 
 
+def expand_user_tilde(raw: str | os.PathLike[str]) -> Path:
+    """Strict, shared ``~`` expansion for every path-policy boundary.
+
+    ``~`` and ``~/...`` expand against :func:`Path.home` (see
+    :func:`_expand_tilde` for why not ``expanduser``). Any *other* leading
+    ``~`` (``~otheruser/...``, ``~nosuchuser/../..``) raises ``ValueError``
+    instead of being left relative — a relative result would later be
+    ``resolve()``d against the gateway's own cwd (and ``Path.expanduser()``
+    raises ``RuntimeError`` for an unknown user), so each boundary would
+    answer differently for the same string. Callers translate the error into
+    their own "invalid path" / deny result.
+    """
+    text = os.fspath(raw)
+    if text.startswith("~") and text != "~" and not text.startswith("~/"):
+        raise ValueError(f"unsupported home-directory form: {text!r}")
+    return _expand_tilde(text)
+
+
 def _app_home() -> Path | None:
     raw = os.environ.get(_ENV_APP_HOME)
     if not raw or not raw.strip():
@@ -402,6 +420,39 @@ def resolve_user_path(
         )
 
     return resolved
+
+
+def credential_directories() -> tuple[Path, ...]:
+    """Resolved directories that stay hidden even inside a folder write grant."""
+    return _denied_dirs()
+
+
+def credential_name_rules() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(basenames, filename_patterns)`` that mark a credential path anywhere in a tree.
+
+    Basenames (``.ssh``, ``.aws``, ...) are denied as a directory component at
+    any depth; filename patterns are ``fnmatch`` globs on the final component.
+    Exposed for enforcement layers that cannot call :func:`is_credential_path`
+    per path (the Seatbelt profile for ``run_command``).
+    """
+    return tuple(sorted(_DENIED_BASENAMES_ANYWHERE)), _DENIED_FILENAME_PATTERNS
+
+
+def credential_exclude_globs() -> tuple[str, ...]:
+    """Case-insensitive gitignore-style globs covering the credential denylist.
+
+    For subprocess searchers (``rg --iglob '!<glob>'``) that must never open a
+    credential file or descend into a credential store: filtering their output
+    afterwards still leaks match counts and still triggers macOS TCC prompts for
+    ``~/Library/Mail`` and friends. A superset of :func:`is_credential_path`
+    for relative paths — multi-segment home subdirs match at any depth.
+    """
+    globs: list[str] = []
+    for rel in _DENIED_HOME_SUBDIRS:
+        globs.append(f"**/{rel}")
+        globs.append(f"**/{rel}/**")
+    globs.extend(f"**/{pattern}" for pattern in _DENIED_FILENAME_PATTERNS)
+    return tuple(dict.fromkeys(globs))
 
 
 def is_credential_path(path: Path) -> bool:

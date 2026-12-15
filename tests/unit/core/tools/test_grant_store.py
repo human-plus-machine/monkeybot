@@ -65,11 +65,19 @@ def test_path_grant_mode_defaults_to_read_on_bad_value(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     path.write_text(
         '{"version": 1, "commands": [], '
-        '"paths": [{"path": "/x", "mode": "write", "created_at": "a"}]}',
+        '"paths": [{"path": "/x", "mode": "admin", "created_at": "a"}]}',
         encoding="utf-8",
     )
     grants = load_grants(path)
     assert grants.paths[0].mode == "read"
+
+
+def test_path_grant_write_is_kept_and_not_downgraded(tmp_path: Path) -> None:
+    path = tmp_path / "grants.json"
+    add_path_grant(path, folder="/x", mode="write", created_at="a")
+    assert load_grants(path).paths[0].mode == "write"
+    add_path_grant(path, folder="/x", mode="read", created_at="b")
+    assert load_grants(path).paths[0].mode == "write"
 
 
 def test_remove_path_grant(tmp_path: Path) -> None:
@@ -137,19 +145,18 @@ def test_persist_hook_routes_run_command_to_command_grant(tmp_path: Path) -> Non
 def test_persist_hook_routes_read_file_to_path_grant(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     hook = build_grants_persist_hook(path)
-    for tool in ("read_file", "load_file", "glob", "grep"):
+    tools = ("read_file", "load_file", "glob", "grep", "list_dir")
+    for tool in tools:
         assert hook(tool, f"/Users/x/{tool}") is True
     grants = load_grants(path)
     assert grants.commands == ()
-    assert {p.path for p in grants.paths} == {
-        f"/Users/x/{t}" for t in ("read_file", "load_file", "glob", "grep")
-    }
+    assert {p.path for p in grants.paths} == {f"/Users/x/{t}" for t in tools}
 
 
 def test_persist_hook_noop_for_unowned_tool(tmp_path: Path) -> None:
     path = tmp_path / "grants.json"
     hook = build_grants_persist_hook(path)
-    assert hook("write_file", "some/resource") is True
+    assert hook("web_search", "some/resource") is True
     assert not path.exists()
 
 
@@ -192,3 +199,15 @@ def test_file_lock_times_out_with_backoff_when_stat_keeps_failing(
 
     assert elapsed < 2.0
     assert sleep_calls >= 1
+
+
+def test_persist_hook_accepts_grant_kind_and_writes_a_write_grant(tmp_path: Path) -> None:
+    path = tmp_path / "grants.json"
+    hook = build_grants_persist_hook(path)
+    assert hook("write_file", "/Users/x/Desktop", "path_write") is True
+    assert hook("write_file", "/Users/x/Docs", grant_kind="path_write") is True
+    grants = load_grants(path)
+    assert {(p.path, p.mode) for p in grants.paths} == {
+        ("/Users/x/Desktop", "write"),
+        ("/Users/x/Docs", "write"),
+    }

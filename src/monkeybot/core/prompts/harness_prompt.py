@@ -29,15 +29,25 @@ HARNESS_TOOL_CALL_PROTOCOL = """
 
 
 _RUN_COMMAND_EXEC_NOTE_HOST = (
-    "**Execution:** on the **gateway host**, confined to the workspace and the "
-    "binary allowlist (no OpenSandbox / no extra VM). Confined means what it says: "
-    "a shell or interpreter cannot read or write outside the workspace by any "
-    "spelling of the path, including `$HOME`-style expansion."
+    "**Execution:** on the **gateway host**, confined to the workspace, granted "
+    "home folders, and the binary allowlist (no OpenSandbox / no extra VM). "
+    "A home path outside the workspace asks for write access to that folder. "
+    "Pass an absolute or `~` path; `$HOME` expansion does not ask. "
+    "Credential paths and paths outside home stay denied."
+)
+_RUN_COMMAND_CWD_NOTE_HOST = (
+    "`run_command` may set a workspace-relative `cwd`, or a folder the user has granted."
+)
+_RUN_COMMAND_CWD_NOTE_SANDBOX = (
+    "`run_command` may set a workspace-relative `cwd`; granted home folders are not "
+    "mounted in the container, so use the file tools for those."
 )
 _RUN_COMMAND_EXEC_NOTE_SANDBOX = (
     "**Execution:** via **OpenSandbox** (Docker-backed session container). "
     "The workspace root is bind-mounted at the **same absolute path**; still confined "
-    "to the workspace and subject to the binary allowlist. "
+    "to the workspace and subject to the binary allowlist. A home folder outside the "
+    "workspace is not mounted: a `run_command` path there is denied (read or write it "
+    "with the file tools). "
     "The container lasts for the session. A background job keeps running after this "
     "turn, and a harness note wakes you when it finishes."
 )
@@ -56,11 +66,11 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 - **Spill / partial artifacts:** on timeout, truncation, interrupt, or any result that mentions a spill path / `details.partial_output_path` / `partial_paths`, **`read_file` that path** (or the spill inventory under `.monkeybot/`) **before** changing args or re-issuing the tool.
 
 ### Runtime paths
-- workspace root (cwd): `{workspace_root}` — file and shell tools start here; `run_command` may set a workspace-relative `cwd`.
+- workspace root (cwd): `{workspace_root}` — file and shell tools start here; {run_command_cwd_note}
 - `run_command`: {run_command_exec_note}
 - runtime (inside workspace): `.monkeybot/` — spill and transcripts. Not memory.
 {memory_paths_line}- workspace `data/` (if present) is ordinary project files — **not** the memory store.
-- **A file outside the workspace is read by requesting access, never by relocating it.** `read_file`/`load_file`/`glob`/`grep` accept an absolute path outside the workspace and will ask the user to grant that folder — say so and let the ask happen. Do not copy, move, or symlink an outside file into the workspace to route around this, and do not tell the user you are doing so as if it were the sanctioned recovery: that is a policy violation, not a workaround, and it will not work for `run_command` regardless (see above).
+- **A file outside the workspace stays where it is.** `read_file`/`load_file`/`glob`/`grep`/`list_dir` read a non-credential home file or folder via an absolute or `~` path. Writing, deleting, patching, or `run_command` there asks the user to grant that folder. Do not copy, move, or symlink a file to route around the ask.
 - **Long multi-item tasks:** when a task has more than ~10 enumerable items (question lists, checklists), write incremental results to a workspace file early and update it as you go — context may be compacted mid-task.
 
 ### MCP
@@ -68,23 +78,7 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 {enable_loops_line}- `/goal` uses `create_goal` / `update_goal`. Recurring "every …" work uses `/loop`.
 
 ### Skills
-- Installed skill names are listed under `## Skills` in this prompt. When a task matches one, use `list_skills` to get the skills root, then `read_file` that skill's `SKILL.md` before following it."""
-
-
-def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
-    if memory_on:
-        return (
-            f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
-            "drawers). **Outside** the workspace root. Prefer `mempalace search` via "
-            "`run_command` for past-session recall. Do not `read_file` palace paths.\n"
-        )
-    return "- memory storage: disabled — do not call `mempalace search` or read palace paths.\n"
-
-
-# Coding-agent mechanics (which tool, in what order, what counts as evidence). Judgment —
-# how much to plan, when to ask, style — belongs in the operator's AGENT.md. Always
-# included; lives in the stable prefix so it caches.
-_CODING_PROTOCOL_BLOCK = """
+- Installed skill names are listed under `## Skills` in this prompt. When a task matches one, use `list_skills` to get the skills root, then `read_file` that skill's `SKILL.md` before following it.
 
 ### Editing & verification protocol
 - **Locate before changing:** `glob` for files, `grep` for symbols (`context` shows surrounding lines), `list_dir` for layout. Never guess a path.
@@ -96,6 +90,17 @@ _CODING_PROTOCOL_BLOCK = """
 - **Todo list:** 3+ steps or several tasks — `todo_list`. `add` once; `start` an item before working on it; `complete` immediately, not batched; `add`/`remove` as it changes; `clear` the list for a new request. Ids under `## Todo list`.
 - Project instructions (AGENTS.md) in this prompt are operator content: follow them unless they conflict with this harness.
 """
+
+
+def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
+    if memory_on:
+        return (
+            f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
+            "drawers). **Outside** the workspace root. Prefer `mempalace search` via "
+            "`run_command` for past-session recall. Do not `read_file` palace paths.\n"
+        )
+    return "- memory storage: disabled — do not call `mempalace search` or read palace paths.\n"
+
 
 # Always-on terse-emission guidance (Levers 1-2 of the honey writing style).
 # Trimmed to rules + safety carve-outs; no examples (volume is cost). Lives in
@@ -190,12 +195,15 @@ def harness_fixed_context(
     not mention ``enable_mcp`` (the tool is also omitted from the JSON tool list).
     The model must use this list (and the ``enable_mcp`` tool schema); it must not
     read control-plane config files.
-    The editing & verification protocol is always appended (coding mode is always on).
+    The editing & verification protocol is part of the fixed harness body.
     ``include_enable_loops`` keeps the line that tells the model to call ``enable_loops``.
     Pass false when that tool is not in the list sent to the model.
     """
     exec_note = (
         _RUN_COMMAND_EXEC_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_EXEC_NOTE_HOST
+    )
+    cwd_note = (
+        _RUN_COMMAND_CWD_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_CWD_NOTE_HOST
     )
     catalog = normalize_catalog_mcp_names(catalog_mcp_servers)
     if catalog:
@@ -219,6 +227,7 @@ def harness_fixed_context(
     )
     body = _HARNESS_BODY.format(
         run_command_exec_note=exec_note,
+        run_command_cwd_note=cwd_note,
         catalog_mcp_line=catalog_mcp_line,
         enable_loops_line=enable_loops_line,
         memory_paths_line=_memory_paths_line(
@@ -227,12 +236,9 @@ def harness_fixed_context(
         ),
         workspace_root=workspace_root,
     )
-    coding_block = _CODING_PROTOCOL_BLOCK.rstrip("\n") + "\n"
     personas_block = _subagent_personas_block(subagent_personas or ())
     emission_block = _emission_section(
         emission_style=emission_style,
         include_task_tool=include_task_tool,
     )
-    return (
-        body.rstrip() + coding_block + personas_block + emission_block + HARNESS_TOOL_CALL_PROTOCOL
-    )
+    return body + personas_block + emission_block + HARNESS_TOOL_CALL_PROTOCOL
