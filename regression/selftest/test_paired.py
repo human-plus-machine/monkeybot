@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from regression.t4.paired import (
+    PASSED,
     Guard,
     evaluate_guards,
     guard_messages,
@@ -201,3 +202,81 @@ def test_cli_guard_needs_baseline(tmp_path: Path, capsys: pytest.CaptureFixture[
     )
     assert code == 1
     assert "--guards needs a baseline" in capsys.readouterr().out
+
+
+# --------------------------------------------------------------------- review follow-ups
+
+
+def test_load_guards_wraps_bad_yaml_and_rejects_nan(tmp_path: Path) -> None:
+    bad = tmp_path / "bad.yaml"
+    bad.write_text("- {name: x, metric: passed, limit_pp: [\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="not valid YAML"):
+        load_guards(bad)
+    nan = tmp_path / "nan.yaml"
+    nan.write_text("- {name: x, metric: passed, limit_pp: .nan}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="finite"):
+        load_guards(nan)
+
+
+def test_single_cluster_is_flagged_not_hidden() -> None:
+    change = paired_change([1, 1, 1], [0, 0, 0], ["memory"] * 3)
+    assert change is not None and change.degenerate
+    assert change.ci95_pp == (change.change_pp, change.change_pp)
+    assert "one cluster" in change.describe()
+    guard = Guard(name="g", metric=PASSED, limit_pp=200)  # within limit
+    base = [_agg("memory/a", "passed"), _agg("memory/b", "passed")]
+    cur = [_agg("memory/a", "passed"), _agg("memory/b", "passed")]
+    [result] = evaluate_guards([guard], base, cur, cluster_by="category")
+    assert "only one cluster" in result.reason
+    hard, warn = guard_messages([result])
+    assert hard == [] and len(warn) == 1
+
+
+def test_trials_compare_pairs_pass_rates() -> None:
+    from regression.t5.trials import _paired_pass_rate
+
+    first = {
+        "label": "a",
+        "scenarios": {
+            "s1": {"passed": 2, "runs": 2},
+            "s2": {"passed": 2, "runs": 2},
+            "s3": {"passed": 0, "runs": 0},  # never ran: not paired
+            "only_a": {"passed": 1, "runs": 1},
+        },
+    }
+    second = {
+        "label": "b",
+        "scenarios": {
+            "s1": {"passed": 0, "runs": 2},
+            "s2": {"passed": 2, "runs": 2},
+            "s3": {"passed": 2, "runs": 2},
+        },
+    }
+    line = _paired_pass_rate(first, second)
+    assert "b vs a, 2 scenarios" in line
+    assert "-50.0 pp" in line and "n=2" in line
+    empty = _paired_pass_rate({"label": "a", "scenarios": {}}, second)
+    assert empty == "Paired pass-rate change: no scenarios in both runs."
+
+
+def test_cli_guard_failure_exits_without_fail_on_regression(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_path, baseline_path = _write_run_and_baseline(
+        tmp_path, _scenarios(20, passed=20), _scenarios(20, passed=0)
+    )
+    guards = tmp_path / "guards.yaml"
+    guards.write_text("- {name: pass rate, metric: passed, limit_pp: 10}\n", encoding="utf-8")
+    argv = ["--run", str(run_path), "--baseline", str(baseline_path), "--no-ledger"]
+    assert main([*argv, "--guards", str(guards)]) == 1
+    assert "guard 'pass rate'" in capsys.readouterr().out
+    assert main(argv) == 0  # without guards the same drift only fails under the flag
+
+
+def test_cli_malformed_guards_yaml_exits_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    guards = tmp_path / "guards.yaml"
+    guards.write_text("- {name: [\n", encoding="utf-8")
+    assert main(["--guards", str(guards), "--no-ledger"]) == 2
+    assert "not valid YAML" in capsys.readouterr().err

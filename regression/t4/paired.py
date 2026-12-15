@@ -18,6 +18,7 @@ silently.
 from __future__ import annotations
 
 import fnmatch
+import math
 import random
 from collections import defaultdict
 from collections.abc import Sequence
@@ -43,11 +44,17 @@ class PairedChange:
     items_better: int
     items_worse: int
 
+    @property
+    def degenerate(self) -> bool:
+        """One cluster: every resample is the same data, so the interval has no width."""
+        return self.clusters < 2
+
     def describe(self) -> str:
         lo, hi = self.ci95_pp
+        note = "; one cluster, no interval" if self.degenerate else ""
         return (
             f"{self.change_pp:+.1f} pp (95% CI {lo:+.1f} to {hi:+.1f}; "
-            f"{self.items_better} better, {self.items_worse} worse, n={self.n})"
+            f"{self.items_better} better, {self.items_worse} worse, n={self.n}{note})"
         )
 
 
@@ -160,9 +167,10 @@ def paired_table(
             lines.append(f"| {metric} | 0 | — | — | — | — | — |")
             continue
         lo, hi = change.ci95_pp
+        interval = "— (one cluster)" if change.degenerate else f"{lo:+.1f} to {hi:+.1f}"
         lines.append(
             f"| {metric} | {change.n} | {change.baseline_pct:.1f}% | {change.candidate_pct:.1f}% "
-            f"| {change.change_pp:+.1f} | {lo:+.1f} to {hi:+.1f} "
+            f"| {change.change_pp:+.1f} | {interval} "
             f"| {change.items_better} / {change.items_worse} |"
         )
     lines += [
@@ -197,8 +205,15 @@ class GuardResult:
 
 
 def load_guards(path: Path) -> list[Guard]:
-    """Read guards from YAML: a list, or a mapping with a ``guards:`` list."""
-    raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    """Read guards from YAML: a list, or a mapping with a ``guards:`` list.
+
+    Raises ``OSError`` when the file cannot be read and ``ValueError`` for any other
+    problem, malformed YAML included.
+    """
+    try:
+        raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: not valid YAML: {exc}") from exc
     if isinstance(raw, dict):
         raw = raw.get("guards")
     if not isinstance(raw, list) or not raw:
@@ -215,8 +230,13 @@ def load_guards(path: Path) -> list[Guard]:
             raise ValueError(f"{where}.name must be a non-empty string")
         if not isinstance(metric, str) or not metric.strip():
             raise ValueError(f"{where}.metric must be 'passed' or a judge metric name")
-        if isinstance(limit, bool) or not isinstance(limit, (int, float)) or limit < 0:
-            raise ValueError(f"{where}.limit_pp must be a number >= 0")
+        if (
+            isinstance(limit, bool)
+            or not isinstance(limit, (int, float))
+            or not math.isfinite(limit)
+            or limit < 0
+        ):
+            raise ValueError(f"{where}.limit_pp must be a finite number >= 0")
         if bad not in ("fall", "rise"):
             raise ValueError(f"{where}.bad must be 'fall' or 'rise'")
         if not isinstance(patterns, list) or not all(isinstance(p, str) for p in patterns):
@@ -260,6 +280,12 @@ def evaluate_guards(
             reason = f"point change is past the {guard.limit_pp:g} pp limit, but within noise"
         else:
             reason = "within limit"
+        if change.degenerate:
+            # The evidence rule collapses into the strict one; say so instead of hiding it.
+            reason += (
+                " (only one cluster matched, so the interval has no width; "
+                "use --cluster-by scenario or widen the guard's scenarios)"
+            )
         results.append(GuardResult(guard, change, strict, evidence, reason))
     return results
 
@@ -273,7 +299,7 @@ def guard_messages(results: Sequence[GuardResult]) -> tuple[list[str], list[str]
         line = f"guard '{r.guard.name}' ({detail}): {r.reason}"
         if r.evidence_fail:
             hard.append(line)
-        elif r.strict_fail:
+        elif r.strict_fail or (r.change is not None and r.change.degenerate):
             warn.append(line)
     return hard, warn
 

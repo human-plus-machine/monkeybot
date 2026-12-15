@@ -33,8 +33,8 @@ uv run python -m regression.t4 \
 | `--update-baseline` | Rewrite the baseline from this run |
 | `--scenario-delay-sec` (or `EVAL_SCENARIO_DELAY_SEC`) | Sleep between scenarios |
 | `--stats paired` | Add a table of the change against the baseline, with a 95% bootstrap interval, for the pass rate and every judge metric. Report only. |
-| `--guards <yaml>` | Scores that must not get worse. A guard fails the run when the harm is past `limit_pp` even at the interval bound, warns when only the point change is past it, and fails when no scenario matches it. Needs a baseline. |
-| `--cluster-by scenario\|category` | Bootstrap unit for `--stats` and `--guards`. `category` groups scenarios by the id prefix before `/`. |
+| `--guards <yaml>` | Scores that must not get worse. A guard fails the run (exit 1, with or without `--fail-on-regression`) when the harm is past `limit_pp` even at the interval bound, warns when only the point change is past it, and fails when no scenario matches it or no baseline exists. |
+| `--cluster-by scenario\|category` | Bootstrap unit for `--stats` and `--guards`. `category` groups scenarios by the id prefix before `/`. When the scenarios compared fall in one cluster (for example a guard scoped to `memory/*` with `--cluster-by category`), there is no interval: the evidence rule falls back to the point change, and the report says so. |
 
 A guards file is a list:
 

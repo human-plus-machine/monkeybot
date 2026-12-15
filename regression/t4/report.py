@@ -554,8 +554,9 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         help="YAML list of guards (name, metric, limit_pp, bad, scenarios). A guard whose harm "
-        "is past its limit even at the interval bound is a hard failure; one past it only at "
-        "the point estimate is a warning. Needs a baseline.",
+        "is past its limit even at the interval bound fails the run (exit 1, with or without "
+        "--fail-on-regression); one past it only at the point estimate is a warning. Needs a "
+        "baseline.",
     )
     parser.add_argument(
         "--cluster-by",
@@ -648,22 +649,24 @@ def main(argv: list[str] | None = None) -> int:
     baseline = load_baseline(baseline_path)
     hard, warn = compare_to_baseline(baseline, record, require_baseline=args.require_baseline)
     sections: list[str] = []
+    guard_hard: list[str] = []
     if guards and baseline is None:
-        hard.append("--guards needs a baseline; none was found")
+        guard_hard = ["--guards needs a baseline; none was found"]
     elif guards and baseline is not None:
         results = evaluate_guards(
             guards, baseline.scenarios, record.scenarios, cluster_by=args.cluster_by
         )
         guard_hard, guard_warn = guard_messages(results)
-        hard.extend(guard_hard)
         warn.extend(guard_warn)
         sections += guard_table(results)
+    hard.extend(guard_hard)
     if args.stats == "paired" and baseline is not None:
         sections += paired_table(baseline.scenarios, record.scenarios, cluster_by=args.cluster_by)
     report = build_markdown_report(record, baseline, hard, warn)
     print(report + ("\n" + "\n".join(sections) if sections else ""))
 
-    exit_status = 1 if args.fail_on_regression and hard else 0
+    # Guards are an explicit gate: they fail the run without --fail-on-regression.
+    exit_status = 1 if guard_hard or (args.fail_on_regression and hard) else 0
     _finish_ledger(ledger, None if args.run else record, exit_status)
     return exit_status
 

@@ -333,11 +333,19 @@ def compare(paths: list[str]) -> str:
 
 
 def _paired_pass_rate(first: dict[str, Any], second: dict[str, Any]) -> str:
-    """Paired change in per-scenario pass rate, second run vs first, with a 95% CI."""
-    shared = sorted(set(first["scenarios"]) & set(second["scenarios"]))
+    """Paired change in per-scenario pass rate, second run vs first, with a 95% CI.
+
+    Only scenarios that ran at least once in both summaries are paired: a scenario
+    with no runs has no pass rate, and counting it as 0% would fake a change.
+    """
+    shared = sorted(
+        sid
+        for sid in set(first["scenarios"]) & set(second["scenarios"])
+        if first["scenarios"][sid]["runs"] and second["scenarios"][sid]["runs"]
+    )
 
     def rate(row: dict[str, Any]) -> float:
-        return row["passed"] / row["runs"] if row["runs"] else 0.0
+        return float(row["passed"]) / row["runs"]
 
     change = paired_change(
         [rate(first["scenarios"][sid]) for sid in shared],
