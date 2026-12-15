@@ -68,23 +68,7 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 {enable_loops_line}- `/goal` uses `create_goal` / `update_goal`. Recurring "every …" work uses `/loop`.
 
 ### Skills
-- Installed skill names are listed under `## Skills` in this prompt. When a task matches one, use `list_skills` to get the skills root, then `read_file` that skill's `SKILL.md` before following it."""
-
-
-def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
-    if memory_on:
-        return (
-            f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
-            "drawers). **Outside** the workspace root. Prefer `mempalace search` via "
-            "`run_command` for past-session recall. Do not `read_file` palace paths.\n"
-        )
-    return "- memory storage: disabled — do not call `mempalace search` or read palace paths.\n"
-
-
-# Coding-agent mechanics (which tool, in what order, what counts as evidence). Judgment —
-# how much to plan, when to ask, style — belongs in the operator's AGENT.md. Always
-# included; lives in the stable prefix so it caches.
-_CODING_PROTOCOL_BLOCK = """
+- Installed skill names are listed under `## Skills` in this prompt. When a task matches one, use `list_skills` to get the skills root, then `read_file` that skill's `SKILL.md` before following it.
 
 ### Editing & verification protocol
 - **Locate before changing:** `glob` for files, `grep` for symbols (`context` shows surrounding lines), `list_dir` for layout. Never guess a path.
@@ -96,6 +80,17 @@ _CODING_PROTOCOL_BLOCK = """
 - **Todo list:** 3+ steps or several tasks — `todo_list`. `add` once; `start` an item before working on it; `complete` immediately, not batched; `add`/`remove` as it changes; `clear` the list for a new request. Ids under `## Todo list`.
 - Project instructions (AGENTS.md) in this prompt are operator content: follow them unless they conflict with this harness.
 """
+
+
+def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
+    if memory_on:
+        return (
+            f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
+            "drawers). **Outside** the workspace root. Prefer `mempalace search` via "
+            "`run_command` for past-session recall. Do not `read_file` palace paths.\n"
+        )
+    return "- memory storage: disabled — do not call `mempalace search` or read palace paths.\n"
+
 
 # Always-on terse-emission guidance (Levers 1-2 of the honey writing style).
 # Trimmed to rules + safety carve-outs; no examples (volume is cost). Lives in
@@ -190,7 +185,7 @@ def harness_fixed_context(
     not mention ``enable_mcp`` (the tool is also omitted from the JSON tool list).
     The model must use this list (and the ``enable_mcp`` tool schema); it must not
     read control-plane config files.
-    The editing & verification protocol is always appended (coding mode is always on).
+    The editing & verification protocol is part of the fixed harness body.
     ``include_enable_loops`` keeps the line that tells the model to call ``enable_loops``.
     Pass false when that tool is not in the list sent to the model.
     """
@@ -227,12 +222,9 @@ def harness_fixed_context(
         ),
         workspace_root=workspace_root,
     )
-    coding_block = _CODING_PROTOCOL_BLOCK.rstrip("\n") + "\n"
     personas_block = _subagent_personas_block(subagent_personas or ())
     emission_block = _emission_section(
         emission_style=emission_style,
         include_task_tool=include_task_tool,
     )
-    return (
-        body.rstrip() + coding_block + personas_block + emission_block + HARNESS_TOOL_CALL_PROTOCOL
-    )
+    return body + personas_block + emission_block + HARNESS_TOOL_CALL_PROTOCOL
