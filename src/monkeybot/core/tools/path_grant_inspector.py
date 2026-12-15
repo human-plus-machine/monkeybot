@@ -23,7 +23,7 @@ from monkeybot.core.tools.grant_store import (
     GrantStoreCache,
 )
 from monkeybot.core.tools.inspector import Decision, InspectorToolCall, parse_run_command
-from monkeybot.core.tools.terminal import _path_candidates
+from monkeybot.core.tools.terminal import _path_candidates, argv_values
 
 _CREDENTIAL_DENY = Decision(
     kind="deny",
@@ -160,6 +160,31 @@ class PathGrantInspector:
             return _OUTSIDE_HOME_DENY
         return Decision(kind="allow")
 
+    def _relative_credential_arg(self, call: InspectorToolCall) -> bool:
+        """A bare/relative argv value (``.env``, ``repo/.ssh/id_rsa``) that resolves,
+        against a cwd outside the workspace, onto a credential path.
+
+        ``_path_candidates`` only inspects values that *look* like paths, so
+        ``cat .env`` with ``cwd="~/Projects"`` would otherwise sail through.
+        """
+        raw_cwd = call.args.get("cwd")
+        if not (isinstance(raw_cwd, str) and _looks_absolute_or_home(raw_cwd.strip())):
+            return False  # no cwd, or a workspace-relative one: workspace files are the agent's
+        cwd = Path(raw_cwd.strip()).expanduser().resolve()
+        if self._in_workspace(cwd):
+            return False
+        try:
+            cmd, rest = parse_run_command(call.args)
+        except ValueError:
+            return False
+        for value in argv_values(cmd, rest):
+            if _looks_absolute_or_home(value):
+                continue  # screened below with the other absolute paths
+            resolved = (cwd / value).resolve()
+            if not self._in_workspace(resolved) and is_credential_path(resolved):
+                return True
+        return False
+
     def _first_decision(self, decisions: list[Decision]) -> Decision:
         for decision in decisions:
             if decision.kind == "deny":
@@ -194,6 +219,8 @@ class PathGrantInspector:
             )
 
         if call.name == "run_command":
+            if self._relative_credential_arg(call):
+                return _CREDENTIAL_DENY
             decisions: list[Decision] = []
             for raw in _run_command_paths(call):
                 if not _looks_absolute_or_home(raw):

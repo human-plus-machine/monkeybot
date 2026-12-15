@@ -409,6 +409,34 @@ def credential_directories() -> tuple[Path, ...]:
     return _denied_dirs()
 
 
+def credential_name_rules() -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """``(basenames, filename_patterns)`` that mark a credential path anywhere in a tree.
+
+    Basenames (``.ssh``, ``.aws``, ...) are denied as a directory component at
+    any depth; filename patterns are ``fnmatch`` globs on the final component.
+    Exposed for enforcement layers that cannot call :func:`is_credential_path`
+    per path (the Seatbelt profile for ``run_command``).
+    """
+    return tuple(sorted(_DENIED_BASENAMES_ANYWHERE)), _DENIED_FILENAME_PATTERNS
+
+
+def credential_exclude_globs() -> tuple[str, ...]:
+    """Case-insensitive gitignore-style globs covering the credential denylist.
+
+    For subprocess searchers (``rg --iglob '!<glob>'``) that must never open a
+    credential file or descend into a credential store: filtering their output
+    afterwards still leaks match counts and still triggers macOS TCC prompts for
+    ``~/Library/Mail`` and friends. A superset of :func:`is_credential_path`
+    for relative paths — multi-segment home subdirs match at any depth.
+    """
+    globs: list[str] = []
+    for rel in _DENIED_HOME_SUBDIRS:
+        globs.append(f"**/{rel}")
+        globs.append(f"**/{rel}/**")
+    globs.extend(f"**/{pattern}" for pattern in _DENIED_FILENAME_PATTERNS)
+    return tuple(dict.fromkeys(globs))
+
+
 def is_credential_path(path: Path) -> bool:
     """Non-raising credential/keychain/browser-profile/app-state denylist check.
 

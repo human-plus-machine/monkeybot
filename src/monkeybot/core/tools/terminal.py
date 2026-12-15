@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import logging
 import os
 import shlex
@@ -293,6 +294,18 @@ def _path_candidates(command: str, args: list[str]) -> list[str]:
     own ``_validate_paths`` can share this exact screen without reaching into
     another class's private static methods.
     """
+    return [value for value in argv_values(command, args) if value.startswith(_PATHISH_PREFIXES)]
+
+
+_PATHISH_PREFIXES = ("./", "../", "/", "~/")
+
+
+def argv_values(command: str, args: list[str]) -> list[str]:
+    """Every argv value (``--opt=value`` reduced to ``value``), plus the tokens of
+    a ``bash -c`` script. Includes *bare* names (``.env``, ``sub/id_rsa``) that
+    ``_path_candidates`` skips because they don't look like paths — a bare name
+    still resolves against ``cwd``, which is what credential screening needs.
+    """
     values = list(args)
     if command == "bash":
         for index, arg in enumerate(args[:-1]):
@@ -300,12 +313,12 @@ def _path_candidates(command: str, args: list[str]) -> list[str]:
                 continue
             with contextlib.suppress(ValueError):
                 values.extend(shlex.split(args[index + 1], posix=True))
-    candidates: list[str] = []
+    out: list[str] = []
     for value in values:
         candidate = value.split("=", 1)[1] if value.startswith("-") and "=" in value else value
-        if candidate.startswith(("./", "../", "/", "~/")):
-            candidates.append(candidate)
-    return candidates
+        if candidate and not candidate.startswith("-"):
+            out.append(candidate)
+    return out
 
 
 def _resolved_path(value: str, *, cwd: Path) -> Path:
@@ -522,13 +535,7 @@ class TerminalExecutor:
         from smuggling even where this specific mechanism can't enforce it.
         """
         merged_always_deny = tuple(dict.fromkeys((*jail_roots.always_deny, *self._hidden_paths)))
-        merged = JailRoots(
-            read_write=jail_roots.read_write,
-            read_only=jail_roots.read_only,
-            shared_write=jail_roots.shared_write,
-            deny=jail_roots.deny,
-            always_deny=merged_always_deny,
-        )
+        merged = dataclasses.replace(jail_roots, always_deny=merged_always_deny)
         support = await asyncio.to_thread(isolation_support)
         if not support.available:
             _warn_jail_unavailable_once(support.detail)
@@ -895,6 +902,7 @@ class TerminalExecutor:
 
         base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
         allowed_roots = [_resolved_path(prefix, cwd=base) for prefix in self._allowed_path_prefixes]
+        prefix_roots = list(allowed_roots)
         for extra in extra_allowed_paths or ():
             with contextlib.suppress(OSError):
                 allowed_roots.append(Path(extra).expanduser().resolve())
@@ -910,6 +918,39 @@ class TerminalExecutor:
                     "severity": "SECURITY_VIOLATION",
                     "path": arg,
                     "allowed_paths": list(self._allowed_path_prefixes),
+                },
+            )
+            raise SecurityError(error_msg)
+        # After the allowed-roots screen so an out-of-bounds path keeps its more
+        # useful "not allowed" message; this one catches what that screen admits.
+        self._reject_granted_credentials(
+            args, command=command, base=base, prefix_roots=prefix_roots
+        )
+
+    @staticmethod
+    def _reject_granted_credentials(
+        args: list[str], *, command: str, base: Path, prefix_roots: list[Path]
+    ) -> None:
+        """A folder grant is a directory grant: ``.env``/``*.pem``/nested ``.ssh`` in it
+        stay off limits. Applies to every argv value (bare names included),
+        resolved against ``cwd``; the workspace's own files are exempt.
+        """
+        from monkeybot.computer.safety import is_credential_path
+
+        def in_prefix(path: Path) -> bool:
+            return any(path == root or root in path.parents for root in prefix_roots)
+
+        for arg in (".", *argv_values(command, args)):
+            candidate = _resolved_path(arg, cwd=base)
+            if in_prefix(candidate) or not is_credential_path(candidate):
+                continue
+            error_msg = f"Path '{arg}' is a protected credential path"
+            logger.error(
+                f"Security violation: {error_msg}",
+                extra={
+                    "component": "terminal_executor",
+                    "severity": "SECURITY_VIOLATION",
+                    "path": arg,
                 },
             )
             raise SecurityError(error_msg)

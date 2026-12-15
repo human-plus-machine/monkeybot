@@ -1,0 +1,337 @@
+"""Hardening tests for home-folder access (PR #431 review findings).
+
+One class per review issue; each test pins the behaviour a spike proved broken.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from monkeybot.core.llm.provider import ToolCall
+from monkeybot.core.tools.change_recorder import (
+    ChangeRevertError,
+    ChangeStore,
+    capture_preimages,
+)
+from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
+from monkeybot.core.tools.fs_isolation import (
+    IsolationSupport,
+    JailRoots,
+    _seatbelt_jail_profile,
+    jailed_argv,
+)
+from monkeybot.core.tools.inspector import InspectorToolCall
+from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
+from monkeybot.core.tools.terminal import SecurityError, TerminalExecutor, argv_values
+from monkeybot.core.tools.types import unwrap_tool_execution_result
+from monkeybot.core.tools.workspace_service import WorkspaceError, WorkspaceFileService
+from testkit.context import tool_ctx
+from testkit.mcp import NoMCP
+
+
+def _ctx(write: set[str] | None = None):  # type: ignore[no-untyped-def]
+    ctx = tool_ctx()
+    ctx.turn_write_path_grants.update(write or ())
+    return ctx
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("MONKEYBOT_WORKSPACE_ROOT", raising=False)
+    return fake_home
+
+
+@pytest.fixture
+def workspace(home: Path) -> Path:
+    ws = home / "agent" / "workspace"
+    (ws / "skills").mkdir(parents=True)
+    return ws
+
+
+# ---------------------------------------------------------------- Critical #1
+
+
+class TestHomeSearchDoesNotLeakCredentials:
+    def _home_with_secrets(self, home: Path) -> None:
+        (home / ".aws").mkdir()
+        (home / ".aws" / "credentials").write_text("ZZTOPSECRET\n", encoding="utf-8")
+        (home / "Desktop").mkdir()
+        (home / "Desktop" / ".env").write_text("KEY=ZZTOPSECRET\n", encoding="utf-8")
+        (home / "Desktop" / "note.txt").write_text("hello\n", encoding="utf-8")
+        (home / "Library" / "Mail").mkdir(parents=True)
+        (home / "Library" / "Mail" / "m.txt").write_text("ZZTOPSECRET\n", encoding="utf-8")
+
+    def test_grep_match_count_reflects_only_visible_matches(
+        self, home: Path, workspace: Path
+    ) -> None:
+        self._home_with_secrets(home)
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+
+        result = svc.grep("ZZTOPSECRET", root="~")
+
+        assert result["matches"] == []
+        assert result["total_match_count"] == 0
+
+    @pytest.mark.skipif(shutil.which("rg") is None, reason="ripgrep not installed")
+    def test_rg_is_told_to_skip_credential_globs(
+        self, home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.tools import workspace_service as ws_mod
+
+        self._home_with_secrets(home)
+        seen: list[list[str]] = []
+        real_spawn = ws_mod._spawn_rg
+
+        def spy(cmd, **kw):  # type: ignore[no-untyped-def]
+            seen.append([str(c) for c in cmd])
+            return real_spawn(cmd, **kw)
+
+        monkeypatch.setattr(ws_mod, "_spawn_rg", spy)
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        svc.grep("ZZTOPSECRET", root="~")
+
+        assert seen, "ripgrep was not used"
+        assert "!**/.env.*" in seen[0]
+        assert "!**/Library/Mail/**" in seen[0]
+        # inside the workspace nothing is excluded: its own .env is the agent's
+        seen.clear()
+        (workspace / ".env").write_text("ZZTOPSECRET\n", encoding="utf-8")
+        assert svc.grep("ZZTOPSECRET", root=str(workspace))["matches"]
+        assert "--iglob" not in seen[0]
+
+    def test_glob_does_not_descend_into_credential_dirs(
+        self, home: Path, workspace: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        self._home_with_secrets(home)
+        visited: list[str] = []
+        real = os.scandir
+
+        def spy(d="."):  # type: ignore[no-untyped-def]
+            visited.append(str(d))
+            return real(d)
+
+        monkeypatch.setattr(os, "scandir", spy)
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        paths = svc.glob_paths("**/*", root="~")["paths"]
+
+        assert str((home / "Desktop" / "note.txt").resolve()) in paths
+        assert not [d for d in visited if ".aws" in d or "/Library/Mail" in d]
+
+    def test_credential_exclude_globs_cover_the_denylist(self) -> None:
+        from monkeybot.computer.safety import credential_exclude_globs
+
+        globs = set(credential_exclude_globs())
+        assert {"**/.env", "**/.env.*", "**/*.pem"} <= globs
+        assert "**/Library/Mail/**" in globs
+        assert "**/.ssh/**" in globs or "**/.ssh" in globs
+
+
+# ---------------------------------------------------------------- Critical #2
+
+
+class TestMountedRootIsNotACredentialRoot:
+    def test_absolute_in_workspace_root_works_when_workspace_root_env_is_set(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        ws = home / ".monkeybot" / "workspaces" / "w1"
+        (ws / "src").mkdir(parents=True)
+        (ws / "src" / "a.py").write_text("needle = 1\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(ws))
+        svc = WorkspaceFileService(ws, allow_home_reads=True)
+
+        assert svc.glob_paths("*.py", root=str(ws / "src"))["paths"]
+        assert svc.grep("needle", root=str(ws / "src"))["matches"]
+
+    def test_credential_root_outside_mounts_is_still_denied(
+        self, home: Path, workspace: Path
+    ) -> None:
+        (home / ".ssh").mkdir()
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        with pytest.raises(WorkspaceError) as exc:
+            svc.glob_paths("*", root="~/.ssh")
+        assert exc.value.code == "credential_denied"
+
+
+# ---------------------------------------------------------------- Critical #3
+
+
+class TestRunCommandCredentialsInGrantedFolder:
+    @pytest.fixture
+    def proj(self, home: Path) -> Path:
+        proj = home / "Projects"
+        (proj / "repo" / ".ssh").mkdir(parents=True)
+        (proj / ".env").write_text("TOPSECRET\n", encoding="utf-8")
+        (proj / "repo" / ".ssh" / "id_rsa").write_text("PRIVKEY\n", encoding="utf-8")
+        (proj / "server.pem").write_text("PEM\n", encoding="utf-8")
+        (proj / "notes.txt").write_text("fine\n", encoding="utf-8")
+        return proj
+
+    def test_argv_values_includes_bare_names_and_bash_c_tokens(self) -> None:
+        assert argv_values("cat", [".env", "--opt=a/b", "-v"]) == [".env", "a/b"]
+        assert "id_rsa" in argv_values("bash", ["-c", "cat id_rsa"])
+
+    @pytest.mark.parametrize("name", [".env", "./.env", "./repo/.ssh/id_rsa", "server.pem"])
+    def test_validate_paths_denies_credential_names_in_granted_cwd(
+        self, workspace: Path, proj: Path, name: str
+    ) -> None:
+        term = TerminalExecutor(allowed_path_prefixes=[workspace])
+        with pytest.raises(SecurityError):
+            term._validate_paths(
+                ["cat", name][1:], command="cat", cwd=proj, extra_allowed_paths=[proj]
+            )
+
+    def test_validate_paths_allows_ordinary_files_and_workspace_dotenv(
+        self, workspace: Path, proj: Path
+    ) -> None:
+        term = TerminalExecutor(allowed_path_prefixes=[workspace])
+        term._validate_paths(["notes.txt"], command="cat", cwd=proj, extra_allowed_paths=[proj])
+        (workspace / ".env").write_text("MINE\n", encoding="utf-8")
+        term._validate_paths([".env"], command="cat", cwd=workspace, extra_allowed_paths=[])
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "argv",
+        [["cat", "./.env"], ["cat", ".env"], ["cat", "repo/.ssh/id_rsa"], ["cat", "server.pem"]],
+    )
+    async def test_inspector_denies_relative_credential_args_with_granted_cwd(
+        self, workspace: Path, proj: Path, argv: list[str]
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "run_command", {"argv": argv, "cwd": str(proj)}),
+            _ctx(write={str(proj)}),
+        )
+        assert d.kind == "deny"
+
+    @pytest.mark.asyncio
+    async def test_inspector_allows_ordinary_relative_arg_with_granted_cwd(
+        self, workspace: Path, proj: Path
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "run_command", {"argv": ["cat", "notes.txt"], "cwd": str(proj)}),
+            _ctx(write={str(proj)}),
+        )
+        assert d.kind == "allow"
+
+    @pytest.mark.asyncio
+    async def test_executor_rejects_credential_cwd_under_a_broad_grant(
+        self, home: Path, workspace: Path
+    ) -> None:
+        keychains = home / "Library" / "Keychains"
+        keychains.mkdir(parents=True)
+        ex = CoreToolExecutor(
+            workspace_root=workspace, memory=None, skills_path=workspace / "skills", mcp=NoMCP()
+        )
+        ctx = tool_ctx()
+        ctx.turn_write_path_grants.add(str((home / "Library").resolve()))
+        out, err = unwrap_tool_execution_result(
+            await ex.execute(
+                call=ToolCall(
+                    call_id="1",
+                    name="run_command",
+                    args={"argv": ["ls"], "cwd": str(keychains)},
+                ),
+                ctx=ctx,
+            )
+        )
+        assert out is None and err is not None
+        assert "credential_denied" in err or "protected" in err
+
+    def test_seatbelt_profile_carries_credential_name_rules(self, tmp_path: Path) -> None:
+        proj = tmp_path / "Projects"
+        proj.mkdir()
+        profile = _seatbelt_jail_profile(JailRoots(read_write=(proj,), credential_scopes=(proj,)))
+        assert "(regex" in profile
+        # case-insensitive character classes for the filename patterns
+        assert "[eE][nN][vV]" in profile
+        # no scopes -> no rules (the workspace is deliberately not a scope)
+        plain = _seatbelt_jail_profile(JailRoots(read_write=(proj,)))
+        assert "(regex" not in plain
+
+    def test_jail_roots_lists_granted_folders_as_credential_scopes(
+        self, home: Path, workspace: Path
+    ) -> None:
+        proj = home / "Projects"
+        proj.mkdir()
+        ex = CoreToolExecutor(
+            workspace_root=workspace, memory=None, skills_path=workspace / "skills", mcp=NoMCP()
+        )
+        ctx = tool_ctx()
+        ctx.turn_write_path_grants.add(str(proj.resolve()))
+        roots = ex._jail_roots(ctx, "cat")
+        assert proj.resolve() in roots.credential_scopes
+        assert workspace.resolve() not in roots.credential_scopes
+
+    @pytest.mark.skipif(sys.platform != "darwin", reason="seatbelt jail is macOS-only")
+    @pytest.mark.parametrize(
+        ("script", "secret"),
+        [
+            ('cat "$(printf ".e%s" nv)"', "TOPSECRET"),
+            ("cat .e[n]v", "TOPSECRET"),
+            ('cat repo/"$(printf ".s%s" sh)"/id_rsa', "PRIVKEY"),
+        ],
+    )
+    def test_seatbelt_hides_runtime_built_credential_names(
+        self, tmp_path: Path, script: str, secret: str
+    ) -> None:
+        proj = tmp_path / "Projects"
+        (proj / "repo" / ".ssh").mkdir(parents=True)
+        (proj / ".env").write_text("TOPSECRET\n", encoding="utf-8")
+        (proj / "repo" / ".ssh" / "id_rsa").write_text("PRIVKEY\n", encoding="utf-8")
+        roots = JailRoots(read_write=(proj,), credential_scopes=(proj,))
+        exe, args = jailed_argv(
+            "/bin/bash", ["-c", script], roots, support=IsolationSupport("sandbox-exec", "test")
+        )
+        proc = subprocess.run(
+            [exe, *args], capture_output=True, text=True, timeout=30, cwd=str(proj)
+        )
+        assert secret not in proc.stdout
+
+
+# ------------------------------------------------------------------- High #1
+
+
+class TestChangeStoreIgnoresOutOfWorkspaceWrites:
+    def test_capture_skips_granted_home_files(self, home: Path, workspace: Path) -> None:
+        desk = home / "Desktop"
+        desk.mkdir()
+        target = desk / "note.txt"
+        target.write_text("ORIGINAL", encoding="utf-8")
+        svc = WorkspaceFileService(workspace, extra_write_roots=[desk])
+
+        pre = capture_preimages(svc, "write_file", {"path": str(target), "content": "X"})
+
+        assert pre == []
+
+    def test_commit_filters_absolute_paths_from_other_callers(
+        self, home: Path, workspace: Path
+    ) -> None:
+        from monkeybot.core.tools.change_recorder import Preimage
+
+        store = ChangeStore(workspace)
+        pre = Preimage(
+            path="/etc/hosts", before_sha=None, before=None, too_large=False, is_text=True
+        )
+        assert store.commit("s1", [pre], request_id="r", call_id="c") == ()
+
+    def test_restore_fails_closed_for_legacy_absolute_paths(
+        self, home: Path, workspace: Path
+    ) -> None:
+        store = ChangeStore(workspace)
+        with pytest.raises(ChangeRevertError):
+            store._restore("s1", "/etc/hosts", {"action": "modify", "before_sha": "x"})

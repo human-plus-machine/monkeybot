@@ -1121,11 +1121,19 @@ class WorkspaceFileService:
         if s.startswith("~") or s.startswith("/"):
             candidate = Path(s).expanduser().resolve()
             mounted = self._mounted_read_root(candidate)
+            if mounted is not None:
+                # The workspace/skills/artifacts roots are mounted by
+                # construction. ``is_credential_path`` also lists the
+                # configured workspace root (for the ``computer_*`` tools), so
+                # running it here would reject the workspace itself — same
+                # exemption ``_resolve_read_path`` and
+                # ``_is_denied_extra_root_result`` already make.
+                if not candidate.is_dir():
+                    raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
+                return candidate
             allowed = (
-                mounted is not None
-                or (self._allow_home_reads and self._under_home(candidate))
-                or self._granted_read_path(candidate) is not None
-            )
+                self._allow_home_reads and self._under_home(candidate)
+            ) or self._granted_read_path(candidate) is not None
             if allowed:
                 self._reject_credential(candidate, label="root")
                 if not candidate.is_dir():
@@ -1444,13 +1452,19 @@ class WorkspaceFileService:
             if skipped is not None:
                 skipped.add(name)
 
+        def denied(path: Path) -> bool:
+            # Never walk into a credential store reached through a granted /
+            # home folder: results are filtered later, but walking would still
+            # trigger TCC prompts (``~/Library/Mail``) and burn the scan budget.
+            return self._is_denied_extra_root_result(path)
+
         def descendable(entry: os.DirEntry[str]) -> bool:
             if not entry.is_dir(follow_symlinks=False):
                 return False
             if entry.name in _GREP_IGNORE_DIRS and entry.name not in explicit:
                 note_skipped(entry.name)
                 return False
-            return True
+            return not denied(Path(entry.path))
 
         def descendants(directory: Path) -> Iterator[Path]:
             for entry in children(directory):
@@ -1477,7 +1491,7 @@ class WorkspaceFileService:
             if not _GLOB_MAGIC_RE.search(seg):
                 child = directory / seg
                 if rest:
-                    if child.is_dir():
+                    if child.is_dir() and not denied(child):
                         yield from walk(child, rest)
                 elif child.exists():
                     yield child
@@ -1489,7 +1503,7 @@ class WorkspaceFileService:
                     note_skipped(entry.name)
                     continue
                 if rest:
-                    if entry.is_dir():
+                    if entry.is_dir() and not denied(Path(entry.path)):
                         yield from walk(Path(entry.path), rest)
                 else:
                     yield Path(entry.path)
@@ -1927,6 +1941,15 @@ class WorkspaceFileService:
         if globs:
             for g in globs:
                 filter_args.extend(["--glob", g])
+        # Outside the mounted roots (workspace/skills/artifacts) rg must never
+        # open a credential file or walk a credential store: post-filtering its
+        # output still leaks match counts and triggers TCC prompts.
+        external = self._mounted_read_root(base.resolve()) is None
+        if external:
+            from monkeybot.computer.safety import credential_exclude_globs
+
+            for g in credential_exclude_globs():
+                filter_args.extend(["--iglob", f"!{g}"])
         # Search from the workspace root as cwd so path-style --glob patterns
         # (e.g. src/**/*.py) match the same relative paths as the Python walker.
         search_root = self._root.resolve()
@@ -2030,13 +2053,17 @@ class WorkspaceFileService:
                 if context and not files_only:
                     file_matches.append(entry)
             elif etype == "summary":
-                stats = data.get("stats") or {}
-                searches = stats.get("searches")
-                if isinstance(searches, int):
-                    files_scanned = searches
-                matched_lines = stats.get("matched_lines")
-                if isinstance(matched_lines, int):
-                    total_match_count = matched_lines
+                # rg's summary counts every file it saw. Outside the mounted roots
+                # that includes entries our per-result filter dropped, so trust
+                # only our own post-filtered tally there.
+                if not external:
+                    stats = data.get("stats") or {}
+                    searches = stats.get("searches")
+                    if isinstance(searches, int):
+                        files_scanned = searches
+                    matched_lines = stats.get("matched_lines")
+                    if isinstance(matched_lines, int):
+                        total_match_count = matched_lines
 
         # rg's summary can under-count on some builds. ``--files`` sees the same
         # candidates as the search (no ``--max-filesize``), so stat is enough to

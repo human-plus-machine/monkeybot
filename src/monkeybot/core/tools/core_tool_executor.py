@@ -2362,6 +2362,15 @@ class CoreToolExecutor(ToolExecutorPort):
                     f"Invalid cwd: {stripped} is outside the workspace and not granted",
                     code="invalid_cwd",
                 )
+            if not self._in_workspace(cwd):
+                from monkeybot.computer.safety import is_credential_path
+
+                # A broad grant (``~/Library``) must not make a credential store a cwd.
+                if is_credential_path(cwd):
+                    raise WorkspaceError(
+                        f"Invalid cwd: {stripped} is inside a protected directory",
+                        code="credential_denied",
+                    )
         else:
             try:
                 cwd = self._workspace._resolve_root_dir(stripped)
@@ -2376,6 +2385,10 @@ class CoreToolExecutor(ToolExecutorPort):
                 code="invalid_cwd",
             )
         return cwd
+
+    def _in_workspace(self, path: Path) -> bool:
+        root = self._workspace.repo_root
+        return path == root or root in path.parents
 
     def _command_cwd_allowed(self, cwd: Path, ctx: TurnContext) -> bool:
         roots = [self._workspace.repo_root, *self._granted_command_paths(ctx)]
@@ -2450,6 +2463,11 @@ class CoreToolExecutor(ToolExecutorPort):
                 continue
             read_only.append(grant)
 
+        credential_scopes: list[Path] = []
+        for grant in (*write_granted, *read_granted):
+            with contextlib.suppress(OSError, RuntimeError):
+                credential_scopes.append(grant.expanduser().resolve())
+
         deny: list[Path] = []
         with contextlib.suppress(RuntimeError):
             deny.append(Path.home())
@@ -2468,6 +2486,7 @@ class CoreToolExecutor(ToolExecutorPort):
             always_deny=tuple(
                 self._credential_jail_denies(resolved_read_write, resolved_read_only)
             ),
+            credential_scopes=tuple(dict.fromkeys(credential_scopes)),
         )
 
     def _credential_jail_denies(
