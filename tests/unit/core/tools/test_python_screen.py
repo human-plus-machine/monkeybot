@@ -733,3 +733,29 @@ async def test_unscreenable_script_with_python_names_the_shell_construct() -> No
     assert decision.kind == "deny" and decision.error_code == "python_screen_unreadable"
     assert decision.message is not None
     assert "cannot be checked" in decision.message and "eval" in decision.message
+
+
+# --------------------------------------------------------------------- re-review (3f530b6d)
+
+
+def test_same_script_twice_is_screened_once_and_not_its_own_writer(tmp_path: Path) -> None:
+    (tmp_path / "x.py").write_text("print('running x.py')", encoding="utf-8")
+    assert _codes(["bash", "-c", "python3 x.py && python3 x.py"], tmp_path) == [
+        ("print('running x.py')", None)
+    ]
+
+
+def test_same_script_twice_named_by_another_step_does_not_crash(tmp_path: Path) -> None:
+    (tmp_path / "x.py").write_text("print(1)", encoding="utf-8")
+    script = "python3 x.py && python3 x.py && python3 -c \"print('x.py')\""
+    sources = _codes(["bash", "-c", script], tmp_path)
+    assert (None, "another Python step in the same command may write it") in sources
+    assert ("print('x.py')", None) in sources
+
+
+def test_overwrite_check_uses_code_as_read(tmp_path: Path) -> None:
+    # a.py names b.py and b.py names a.py: both are flagged, whichever is judged first.
+    (tmp_path / "a.py").write_text("open('b.py', 'w')", encoding="utf-8")
+    (tmp_path / "b.py").write_text("open('a.py', 'w')", encoding="utf-8")
+    sources = _codes(["bash", "-c", "python3 a.py && python3 b.py"], tmp_path)
+    assert [code for code, _problem in sources] == [None, None]

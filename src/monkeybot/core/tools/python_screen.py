@@ -345,11 +345,13 @@ def python_sources(
     # Script files read, with the names another step would use to write them.
     files: list[tuple[PythonSource, frozenset[str]]] = []
 
-    def add(source: PythonSource) -> None:
+    def add(source: PythonSource) -> bool:
+        """Append ``source`` unless an equal one is already there; ``True`` when appended."""
         if (source.label, source.code) in seen:
-            return
+            return False
         seen.add((source.label, source.code))
         out.append(source)
+        return True
 
     def script(rel: str) -> None:
         if workspace_root is None:
@@ -378,8 +380,8 @@ def python_sources(
             if in_shell and names & facts.touched_names:
                 add(PythonSource(rel, None, written))  # e.g. ``cat > pkg/__main__.py``
                 continue
-            add(source)
-            files.append((source, names))
+            if add(source):  # ``python x.py && python x.py`` screens x.py once
+                files.append((source, names))
 
     for argv in argvs:
         py_args = python_args(argv)
@@ -417,10 +419,13 @@ def python_sources(
     if in_shell:
         # ``python -c "open('x.py','w')..." && python x.py``: another Python step that
         # names the file may rewrite it before it runs.
+        # Judge every file against the code as read, before any entry is replaced.
+        snapshot = [(o, o.code) for o in out if o.code is not None]
         for source, names in files:
-            others = [o.code for o in out if o is not source and o.code is not None]
+            others = [code for o, code in snapshot if o is not source]
             if any(name in code for name in names for code in others):
-                out[out.index(source)] = PythonSource(
+                index = next(i for i, o in enumerate(out) if o is source)
+                out[index] = PythonSource(
                     source.label, None, "another Python step in the same command may write it"
                 )
     return out
