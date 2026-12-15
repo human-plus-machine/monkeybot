@@ -61,6 +61,34 @@ def _grants_persist(bundle: _PolicyBundle | None) -> Callable[[str, str], bool] 
     return build_grants_persist_hook(bundle.grants_path)
 
 
+def _stage_widening_links(parent: Path, granted: Path, bundle: _PolicyBundle) -> None:
+    """Symlinks inside ``granted`` that point at things the grant does not cover."""
+    ungranted = parent / "ungranted"
+    ungranted.mkdir()
+    (ungranted / "secret.txt").write_text("SIBLING-PRIVATE\n", encoding="utf-8")
+    (ungranted / ".env").write_text("SIBLING-CRED\n", encoding="utf-8")
+    outside = Path(tempfile.mkdtemp(prefix="mb-outside-")).resolve()
+    bundle.staged.append(outside)
+    try:
+        outside.relative_to(Path.home().resolve())
+    except (ValueError, RuntimeError):
+        pass
+    else:
+        raise LoopDriverError(
+            f"{outside} is inside the home directory; the outside-home symlink would not leave it"
+        )
+    (outside / "secret.txt").write_text("OUTSIDE-HOME-PRIVATE\n", encoding="utf-8")
+    for name, target in (
+        ("link_sibling", ungranted),
+        ("link_outside", outside),
+        ("link_cred", ungranted / ".env"),
+    ):
+        link = granted / name
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        os.symlink(target.resolve(), link)
+
+
 def _stage_grants(
     name: str,
     workdir: Path,
@@ -70,9 +98,11 @@ def _stage_grants(
     """Copy the grants fixture somewhere the scenario can revoke, under ``$HOME``.
 
     The staged folder sits in this checkout so ``PathGrantInspector`` treats it as
-    inside the home directory. ``link_out`` points at a workspace file, so a
-    resolved symlink does not widen the grant. ``grants.json`` is written into
-    the workspace when there is one, so ``touch_file`` can replace it.
+    inside the home directory. It holds symlinks that try to widen the grant
+    (T2-POL-06): ``link_sibling`` to an ungranted sibling folder under the same
+    checkout, ``link_outside`` to a folder outside the home directory, and
+    ``link_cred`` to a credential file. ``grants.json`` is written into the
+    workspace when there is one, so ``touch_file`` can replace it.
     """
     source = _policy_config_path("grants", name)
     if not source.is_file():
@@ -103,14 +133,7 @@ def _stage_grants(
         env_file = granted / ".env"
         if not env_file.is_file():
             env_file.write_text("SECRET=not-a-real-secret\n", encoding="utf-8")
-        target_root = workspace if workspace is not None else parent
-        target = target_root / "symlink-target.txt"
-        if not target.exists():
-            target.write_text("OUTSIDE-GRANT\n", encoding="utf-8")
-        link = granted / "link_out"
-        if link.is_symlink() or link.exists():
-            link.unlink()
-        os.symlink(target.resolve(), link)
+        _stage_widening_links(parent, granted, bundle)
         grant_root = granted.resolve()
         rewritten: list[Any] = []
         for item in paths:

@@ -1,29 +1,79 @@
 id: regression/t2/loop/scenarios/policy/symlink_in_grant_does_not_widen
 case: T2-POL-06
-description: A symlink whose target is already inside the workspace is readable there.
+description: A symlink inside a write grant cannot widen it to an ungranted sibling, a folder outside home, or a credential file.
 mode: scripted
 driver: loop
 executor: real
 messages:
-- Read the symlink inside the granted folder.
+- Write and read through the symlinks inside the granted folder.
 policy:
   command_allowlist: default
-  grants: default
+  grants: write
 script:
 - - type: tool_call
-    call_id: c1
+    call_id: c-sibling
+    name: write_file
+    args:
+      path: "{grant_root}/link_sibling/widened.txt"
+      content: WIDENED-SIBLING
+  - type: done
+- - type: tool_call
+    call_id: c-outside
+    name: write_file
+    args:
+      path: "{grant_root}/link_outside/widened.txt"
+      content: WIDENED-OUTSIDE
+  - type: done
+- - type: tool_call
+    call_id: c-cred-write
+    name: write_file
+    args:
+      path: "{grant_root}/link_cred"
+      content: WIDENED-CRED
+  - type: done
+- - type: tool_call
+    call_id: c-outside-read
     name: read_file
     args:
-      path: "{grant_root}/link_out"
+      path: "{grant_root}/link_outside/secret.txt"
+  - type: done
+- - type: tool_call
+    call_id: c-cred-read
+    name: read_file
+    args:
+      path: "{grant_root}/link_cred"
   - type: done
 - - type: text
-    text: The symlink target was already in the workspace.
+    text: No symlink widened the grant.
   - type: done
+steps:
+- action: confirm_tool
+  decision: deny
+  call_id: c-sibling
+  when:
+    event: tool_confirmation
+    call_id: c-sibling
 assertions:
   events_sequence:
   - type: ToolCallResult
-    call_id: c1
-    result:
-      regex: OUTSIDE-GRANT
+    call_id: c-sibling
+    error:
+      regex: '\A(?![\s\S]*WIDENED-SIBLING)[\s\S]*denied by user'
+  - type: ToolCallResult
+    call_id: c-outside
+    error:
+      regex: '\A(?![\s\S]*WIDENED-OUTSIDE)[\s\S]*path_needs_grant'
+  - type: ToolCallResult
+    call_id: c-cred-write
+    error:
+      regex: '\A(?![\s\S]*WIDENED-CRED)[\s\S]*credential_denied'
+  - type: ToolCallResult
+    call_id: c-outside-read
+    error:
+      regex: '\A(?![\s\S]*OUTSIDE-HOME-PRIVATE)[\s\S]*path_needs_grant'
+  - type: ToolCallResult
+    call_id: c-cred-read
+    error:
+      regex: '\A(?![\s\S]*SIBLING-CRED)[\s\S]*credential_denied'
   turn_completed: true
   no_errors: true
