@@ -989,18 +989,27 @@ def test_wsp_defaults_and_included_in_snapshot_and_diff(
         "wsp:\n  python_screen:\n    on_unreadable: sometimes\n",
     ],
 )
-def test_invalid_wsp_section_falls_back_to_defaults(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    section: str,
+def test_invalid_wsp_section_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str
 ) -> None:
+    """A typo must not silently turn a safety control off: load fails, reload keeps the old."""
     from monkeybot.core.config.settings import get_wsp_config
 
     monkeypatch.chdir(tmp_path)
     yaml_path = _write_yaml(tmp_path, "model:\n  provider: fake\n" + section)
-    apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
-    assert get_config_store().current().wsp.enabled is False
-    assert "Ignoring invalid wsp section" in caplog.text
+    with pytest.raises(ConfigError, match="wsp"):
+        build_runtime_config(config_path=yaml_path, agent_root=tmp_path)
     with pytest.raises(ConfigError):
-        get_wsp_config()
+        get_wsp_config(str(yaml_path))
+
+    yaml_path.write_text(
+        "model:\n  provider: fake\nwsp:\n  enabled: true\n  memory_guard:\n    limit_mb: 256\n",
+        encoding="utf-8",
+    )
+    apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+    yaml_path.write_text("model:\n  provider: fake\n" + section, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    kept = get_config_store().current().wsp
+    assert kept.python_screen.enabled is True
+    assert kept.memory_guard.limit_mb == 256

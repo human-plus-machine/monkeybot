@@ -1335,12 +1335,14 @@ def _parse_goals(doc: Mapping[str, Any]) -> GoalsConfig:
 
 
 def _parse_wsp(doc: Mapping[str, Any]) -> WspConfig:
-    """Parse ``wsp:`` for the snapshot (invalid shapes fall back to defaults)."""
-    try:
-        return _wsp_config_from_section(_wsp_section(dict(doc)))
-    except ConfigError as exc:
-        logger.error("Ignoring invalid wsp section during snapshot load: %s", exc)
-        return WspConfig()
+    """Parse ``wsp:`` for the snapshot.
+
+    Unlike ``coding:`` / ``verifier:``, an invalid section raises
+    :class:`ConfigError`: these are safety controls, and falling back to defaults
+    would turn them off on a typo. Bootstrap fails loudly and ``prepare_reload``
+    keeps the last good snapshot, as for duplicate subagent personas.
+    """
+    return _wsp_config_from_section(_wsp_section(dict(doc)))
 
 
 def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:

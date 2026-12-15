@@ -1068,6 +1068,18 @@ def _wsp_name_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[str,
     return tuple(out)
 
 
+def _wsp_module_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[str, ...]:
+    """A list of dotted module names (no ``*``: a name already covers its submodules)."""
+    names = _wsp_name_list(raw, label, default)
+    for index, name in enumerate(names):
+        if name.endswith("*"):
+            raise ConfigError(
+                f"{label}[{index}] must be a module name without '*' (a module name already "
+                f"covers its submodules), got {name!r}"
+            )
+    return names
+
+
 def wsp_config_from_section(section: dict[str, Any]) -> WspConfig:
     """Parse a ``wsp:`` mapping into :class:`WspConfig`.
 
@@ -1108,7 +1120,7 @@ def wsp_config_from_section(section: dict[str, Any]) -> WspConfig:
                 "wsp.python_screen.deny_calls",
                 defaults.python_screen.deny_calls,
             ),
-            deny_imports=_wsp_name_list(
+            deny_imports=_wsp_module_list(
                 screen_raw.get("deny_imports"),
                 "wsp.python_screen.deny_imports",
                 defaults.python_screen.deny_imports,
