@@ -175,9 +175,15 @@ def _load_policy(
 
 
 class _ScenarioConfirmInspector:
-    """Confirm only the calls a ``confirm_tool`` step will answer."""
+    """Confirm only the calls a ``confirm_tool`` step will answer.
 
-    def __init__(self, steps: Sequence[Step]) -> None:
+    ``computer_tools_ask`` means a computer inspector is already in front of
+    this one. That inspector asks for every ``computer_*`` call. Asking again
+    here waits for a second answer the scenario never sends.
+    """
+
+    def __init__(self, steps: Sequence[Step], *, computer_tools_ask: bool = False) -> None:
+        self._computer_tools_ask = computer_tools_ask
         confirm_all = False
         ids: set[str] = set()
         for step in steps:
@@ -199,6 +205,9 @@ class _ScenarioConfirmInspector:
 
     async def check(self, call: object, ctx: object) -> Decision:
         del ctx
+        name = getattr(call, "name", None)
+        if self._computer_tools_ask and isinstance(name, str) and name.startswith("computer_"):
+            return Decision(kind="allow")
         call_id = getattr(call, "call_id", None)
         if self._all or (isinstance(call_id, str) and call_id in self._ids):
             return Decision(kind="confirm", message="scenario confirmation")
@@ -218,6 +227,8 @@ def _inspectors(
 
     The computer inspector is first so a hard denial or the computer ask
     prompt wins before a scenario confirm step supplies its own message.
+    That scenario inspector then allows ``computer_*`` calls, so the one
+    computer prompt is the only prompt the confirm step has to answer.
     """
     inspectors: list[Any] = []
     if computer_inspector is not None:
@@ -229,7 +240,12 @@ def _inspectors(
         or (step.when is not None and step.when.event == "tool_confirmation")
         for step in scenario.steps
     ):
-        inspectors.append(_ScenarioConfirmInspector(scenario.steps))
+        inspectors.append(
+            _ScenarioConfirmInspector(
+                scenario.steps,
+                computer_tools_ask=computer_inspector is not None,
+            )
+        )
     else:
         inspectors.append(AllowInspector())
     if mailbox is not None:

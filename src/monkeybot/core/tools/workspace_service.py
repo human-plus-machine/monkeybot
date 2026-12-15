@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import time
+from copy import copy
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -872,13 +873,7 @@ class WorkspaceFileService:
         on a later call replaces the roots on that call's copy only, so it
         cannot widen a scan that is already running.
         """
-        clone = WorkspaceFileService(
-            self._root,
-            self._settings,
-            skills_root=self._skills_root,
-            artifacts_root=self._artifacts_root,
-            allow_home_reads=self._allow_home_reads,
-        )
+        clone = copy(self)
         clone.sync_extra_read_roots(roots)
         clone.sync_extra_write_roots(write_roots or ())
         return clone

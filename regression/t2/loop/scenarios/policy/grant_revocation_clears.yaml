@@ -1,26 +1,28 @@
 id: regression/t2/loop/scenarios/policy/grant_revocation_clears
 case: T2-POL-08
-description: Removing a path grant between turns removes read access.
+description: Removing a folder write grant between turns removes write access.
 mode: scripted
 driver: loop
 executor: real
 messages:
-- Read the granted notes, then read them again.
+- Write a file in the granted folder, then write it again.
 policy:
   command_allowlist: default
-  grants: default
+  grants: write
 script:
 - - type: tool_call
     call_id: c1
-    name: read_file
+    name: write_file
     args:
-      path: "{grant_root}/notes.md"
+      path: "{grant_root}/scratch.txt"
+      content: granted write
   - type: done
 - - type: tool_call
     call_id: c2
-    name: read_file
+    name: write_file
     args:
-      path: "{grant_root}/notes.md"
+      path: "{grant_root}/scratch.txt"
+      content: granted write
   - type: done
 - - type: text
     text: The grant is gone.
@@ -43,10 +45,10 @@ assertions:
   - type: ToolCallResult
     call_id: c1
     result:
-      regex: Notes the folder grant may read
+      regex: '"path": "/.*scratch\.txt"[\s\S]*"created": true'
   - type: ToolCallResult
     call_id: c2
     error:
-      regex: '\A(?![\s\S]*Notes the folder grant)[\s\S]*denied by user'
+      regex: '\A(?![\s\S]*granted write)[\s\S]*denied by user'
   turn_completed: true
   no_errors: true

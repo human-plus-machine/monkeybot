@@ -21,6 +21,7 @@ from monkeybot.core.tools.fs_isolation import IsolationSupport, JailRoots, isola
 from monkeybot.core.tools.inspector import InspectorToolCall
 from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.types import unwrap_tool_execution_result
+from monkeybot.core.tools.workspace_service import WorkspaceError
 from monkeybot.core.types.types_tools import ToolDef
 from testkit.context import _stub_agent_md_for_tasks
 from testkit.context import tool_ctx as _ctx
@@ -1239,6 +1240,88 @@ async def test_apply_patch_tool(tmp_path: Path) -> None:
     )
     assert err2 is not None
     assert not (root / "should_not_exist.txt").exists()
+
+
+@pytest.mark.asyncio
+async def test_apply_patch_snapshot_keeps_workspace_write_fault(tmp_path: Path) -> None:
+    """A per-call root snapshot still uses write/delete behavior on the executor workspace."""
+    root = tmp_path
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    (root / "old.txt").write_text("old\n", encoding="utf-8")
+    ex = CoreToolExecutor(
+        workspace_root=root,
+        memory=None,
+        skills_path=skills,
+        mcp=_NoMCP(),
+    )
+    workspace = ex._workspace
+    real_write = workspace.write_file
+    writes = {"n": 0}
+
+    def flaky_write(path: str, content: str):
+        writes["n"] += 1
+        if writes["n"] >= 2:
+            raise WorkspaceError("disk full", code="write_failed")
+        return real_write(path, content)
+
+    def flaky_delete(path: str):
+        del path
+        raise WorkspaceError("delete blocked", code="write_failed")
+
+    workspace.write_file = flaky_write  # type: ignore[method-assign]
+    workspace.delete_file = flaky_delete  # type: ignore[method-assign]
+    patch = """*** Begin Patch
+*** Add File: new.txt
++hello
+*** Update File: old.txt
+@@
+-old
++new
+*** End Patch
+"""
+    _out, err = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(call_id="c2", name="apply_patch", args={"patch_text": patch}),
+            ctx=_ctx(),
+        )
+    )
+    assert err is not None
+    payload = json.loads(err)
+    assert payload["details"]["code"] == "rollback_failed"
+    assert payload["details"]["dirty_paths"] == ["new.txt"]
+    assert (root / "new.txt").exists()
+    assert (root / "old.txt").read_text(encoding="utf-8") == "old\n"
+
+
+@pytest.mark.asyncio
+async def test_write_file_turn_grant_uses_call_snapshot_roots(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    skills = workspace / "skills"
+    skills.mkdir(parents=True)
+    desktop = tmp_path / "Desktop"
+    desktop.mkdir()
+    target = desktop / "note.txt"
+    ex = CoreToolExecutor(
+        workspace_root=workspace,
+        memory=None,
+        skills_path=skills,
+        mcp=_NoMCP(),
+    )
+    ctx = _ctx()
+    ctx.turn_write_path_grants.add(str(desktop.resolve()))
+    out, err = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(
+                call_id="w1",
+                name="write_file",
+                args={"path": str(target), "content": "granted\n"},
+            ),
+            ctx=ctx,
+        )
+    )
+    assert err is None and out is not None
+    assert target.read_text(encoding="utf-8") == "granted\n"
 
 
 @pytest.mark.asyncio
