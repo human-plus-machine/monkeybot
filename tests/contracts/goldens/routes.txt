@@ -1,6 +1,7 @@
 DELETE /api/chat-history/{session_id}
 DELETE /sessions/{session_id}
 DELETE /sessions/{session_id}/queue/{request_id}
+DELETE /sessions/{session_id}/todos
 GET /admin/config
 GET /api/chat-history
 GET /api/chat-history/{session_id}
