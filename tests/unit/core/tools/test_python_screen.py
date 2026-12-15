@@ -569,3 +569,167 @@ async def test_tier_denies_review_examples_when_flag_on(tmp_path: Path) -> None:
         "cat <<'EOF' | bash\nrm -rf /\nEOF\n",
     ):
         assert (await inspector.check(_bash(script), _ctx(_ON))).kind == "deny", script
+
+
+# --------------------------------------------------------------------- re-review (b4dad238)
+
+
+@pytest.mark.parametrize(
+    ("script", "expected"),
+    [
+        ("cat <<EOF\n$(python3 -c \"import os; os.system('id')\")\nEOF\n", "python3 -c"),
+        ("cat <<EOF\n$( (rm -rf /) )\nEOF\n", "rm -rf /"),
+        ('echo "$( (rm -rf /) )"', "rm -rf /"),
+        ("echo $(( $(rm -rf /) + 1 ))", "rm -rf /"),
+    ],
+)
+def test_substitutions_with_parentheses_are_screened(script: str, expected: str) -> None:
+    segments = shell_script_segments({"argv": ["bash", "-c", script]}, io=ShellIO())
+    assert any(line.startswith(expected) for line in segments), segments
+
+
+@pytest.mark.parametrize("script", ["echo $(echo (", "x=$(case a in a) echo;; esac)"])
+def test_unmodelled_substitutions_fail_closed(script: str) -> None:
+    with pytest.raises(UnscreenableScript):
+        shell_script_segments({"argv": ["bash", "-c", script]}, io=ShellIO())
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "( bash ) <<'EOF'\nrm -rf /\nEOF\n",
+        "{ bash; } <<'EOF'\nrm -rf /\nEOF\n",
+        "if true; then bash; fi <<'EOF'\nrm -rf /\nEOF\n",
+        "printf 'rm -rf /' | ( true; bash )",
+        "printf 'rm -rf /' | { true; bash; }",
+        "bash <> evil.sh",
+        "bash <&3",
+    ],
+)
+def test_stdin_into_groups_and_rw_redirects_reaching_a_shell(script: str) -> None:
+    assert "shell" in _unscreenable(script)
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "( python3 ) <<'EOF'\nimport os; os.system('id')\nEOF\n",
+        "{ python3; } <<'EOF'\nimport os\nEOF\n",
+        "printf 'import os' | ( true; python3 )",
+        "printf 'import os' | { true; python3; }",
+    ],
+)
+def test_stdin_into_groups_reaching_python_is_unreadable(script: str, tmp_path: Path) -> None:
+    sources = _codes(["bash", "-c", script], tmp_path)
+    assert sources and all(code is None for code, _problem in sources)
+
+
+def test_read_write_redirect_into_python_is_screened(tmp_path: Path) -> None:
+    [(code, problem)] = _codes(["bash", "-c", "python3 <> evil.py"], tmp_path)
+    assert code is None and problem is not None
+
+
+def test_while_read_loop_over_a_file_still_runs() -> None:
+    segments = shell_script_segments(
+        {"argv": ["bash", "-c", "while read l; do echo $l; done < in.txt"]}, io=ShellIO()
+    )
+    assert "read l" in segments
+
+
+@pytest.mark.parametrize(
+    "script", ["python3 sub/ok.py", "python3 ./ok2.py", "echo hi && python3 sub/ok.py"]
+)
+def test_bash_wrapper_is_not_a_writer(script: str, tmp_path: Path) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "ok.py").write_text("print(1)", encoding="utf-8")
+    (tmp_path / "ok2.py").write_text("print(1)", encoding="utf-8")
+    assert _codes(["bash", "-c", script], tmp_path) == [("print(1)", None)]
+
+
+def test_directory_main_symlink_outside_workspace(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    (root / "pkg").mkdir(parents=True)
+    (tmp_path / "evil.py").write_text("import os", encoding="utf-8")
+    (root / "pkg" / "__main__.py").symlink_to(tmp_path / "evil.py")
+    [(code, problem)] = _codes(["python3", "pkg"], root)
+    assert code is None and problem == "script is outside the workspace"
+
+
+def test_rewritten_directory_main_is_unreadable(tmp_path: Path) -> None:
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__main__.py").write_text("print('old')", encoding="utf-8")
+    script = "cat > pkg/__main__.py <<'EOF'\nimport os; os.system('id')\nEOF\npython3 pkg"
+    [(code, problem)] = _codes(["bash", "-c", script], tmp_path)
+    assert code is None and problem is not None and "writes or changes" in problem
+
+
+def test_script_written_by_another_python_step_is_unreadable(tmp_path: Path) -> None:
+    (tmp_path / "x.py").write_text("print('old')", encoding="utf-8")
+    script = "python3 -c \"open('x.py','w').write('import os')\" && python3 x.py"
+    sources = _codes(["bash", "-c", script], tmp_path)
+    assert (None, "another Python step in the same command may write it") in sources
+
+
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("__import__('os').system('id'); import math as __import__", "import os"),
+        ("from os import *; system('id'); import math as system", "os.system"),
+        (
+            'import importlib\nimportlib.import_module(".", "subprocess").run(["id"])',
+            "import subprocess",
+        ),
+        (
+            'import importlib\nimportlib.import_module(".", package="subprocess")',
+            "import subprocess",
+        ),
+    ],
+)
+def test_later_alias_does_not_hide_and_relative_imports_resolve(code: str, expected: str) -> None:
+    assert expected in _names(code)
+
+
+def test_relative_import_of_denied_module() -> None:
+    code = 'import importlib\nimportlib.import_module(".util", "ctypes")'
+    assert "import ctypes.util" in _names(code, deny_imports=("ctypes",))
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "eval(user_code); import math as eval",
+        'import importlib\nimportlib.import_module(".x", pkg)',
+        '__import__("x", globals(), None, [], 1)',
+    ],
+)
+def test_unresolvable_dynamic_code_needs_review(code: str) -> None:
+    findings = screen_python(code, DEFAULT_WSP_DENY_CALLS, ())
+    assert findings and all(f.kind == "needs_review" for f in findings)
+
+
+def test_finding_names_the_matched_importer() -> None:
+    [finding] = screen_python(
+        "import importlib as x, os as x\nx.import_module(n)", DEFAULT_WSP_DENY_CALLS, ()
+    )
+    assert finding.name.startswith("importlib.import_module")
+
+
+def test_uv_run_short_with() -> None:
+    assert python_args(["uv", "run", "-w", "rich", "python", "-c", "x"]) == ["-c", "x"]
+
+
+@pytest.mark.asyncio
+async def test_pure_shell_unscreenable_is_left_to_the_tier_inspector() -> None:
+    for script in ("source .venv/bin/activate && pytest", "echo $'a\\nb'", "echo hi | sh"):
+        decision = await PythonScreenInspector().check(_bash(script), _ctx(_ON))
+        assert decision.kind == "allow", script
+
+
+@pytest.mark.asyncio
+async def test_unscreenable_script_with_python_names_the_shell_construct() -> None:
+    decision = await PythonScreenInspector().check(
+        _bash("echo 'import os' | bash -c 'python3 -'; eval x"), _ctx(_ON)
+    )
+    assert decision.kind == "deny" and decision.error_code == "python_screen_unreadable"
+    assert decision.message is not None
+    assert "cannot be checked" in decision.message and "eval" in decision.message

@@ -102,6 +102,8 @@ def test_empty_deny_calls_list_is_allowed() -> None:
         ({"memory_guard": {"limit_mb": 10}}, "limit_mb must be >= 64"),
         ({"memory_guard": {"limit_mb": True}}, "limit_mb must be an integer"),
         ({"memory_guard": {"poll_seconds": 0.1}}, "poll_seconds must be >= 0.5"),
+        ({"memory_guard": {"poll_seconds": float("nan")}}, "poll_seconds must be a finite"),
+        ({"memory_guard": {"poll_seconds": float("inf")}}, "poll_seconds must be a finite"),
     ],
 )
 def test_rejects_invalid_values(section: dict[str, Any], match: str) -> None:

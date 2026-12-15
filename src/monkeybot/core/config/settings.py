@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -707,6 +708,8 @@ def _verifier_float(raw: Any, label: str, default: float, *, min_value: float = 
     if isinstance(raw, bool) or not isinstance(raw, (int, float)):
         raise ConfigError(f"{label} must be a number, got {raw!r}")
     value = float(raw)
+    if not math.isfinite(value):
+        raise ConfigError(f"{label} must be a finite number, got {raw}")
     if value < min_value:
         raise ConfigError(f"{label} must be >= {min_value}, got {raw}")
     return value

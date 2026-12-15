@@ -248,7 +248,11 @@ _WRAPPER_POSITIONALS = {"timeout": 1}  # the duration
 _SYSTEM_BIN_DIRS = frozenset({"/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"})
 _FIND_EXEC_FLAGS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-_SUBSTITUTION_RE = re.compile(r"\$\(([^()]*)\)|`([^`]*)`")
+# A ``case`` inside ``$(...)``: its ``pattern)`` would end a paren count early.
+_CASE_WORD_RE = re.compile(r"(?:^|[\s;&|(])case\s")
+# Compound commands: a redirect or pipe on one reaches every command inside it.
+_GROUP_OPENERS = frozenset({"{", "if", "while", "until", "for", "case", "select"})
+_GROUP_CLOSERS = frozenset({"}", "fi", "done", "esac"})
 
 
 class UnscreenableScript(ValueError):
@@ -278,7 +282,8 @@ class ShellIO:
     """Filled by :func:`shell_script_segments` when heredocs are screened, not refused."""
 
     stdin: list[StdinSource] = field(default_factory=list)
-    writes: list[str] = field(default_factory=list)  # ``>`` / ``>>`` redirect targets
+    writes: list[str] = field(default_factory=list)  # ``>`` / ``>>`` / ``<>`` redirect targets
+    commands: list[tuple[str, ...]] = field(default_factory=list)  # every simple command seen
 
 
 @dataclass(frozen=True)
@@ -485,13 +490,76 @@ def _scan_script(script: str) -> tuple[str, str]:
     return "".join(sep), "".join(sub)
 
 
+def _closing_paren(text: str, start: int) -> int:
+    """Index of the ``)`` closing a ``(`` just before ``start``; quotes inside are honoured."""
+    depth = 1
+    quote = ""
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            if ch == "'":
+                quote = ""
+        elif ch == "\\":
+            i += 2
+            continue
+        elif quote == '"':
+            if ch == '"':
+                quote = ""
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    raise UnscreenableScript("an unbalanced $(...)")
+
+
+def _command_substitutions(text: str) -> list[str]:
+    """The commands in ``$(...)`` (balanced, so ``$( (rm x) )`` counts) and backticks.
+
+    ``$((...))`` arithmetic is searched for substitutions but not run as a command.
+    An unbalanced ``$(`` or backtick, or a ``case`` inside ``$(...)``, raises
+    ``UnscreenableScript``.
+    """
+    out: list[str] = []
+    i = 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            end = _closing_paren(text, i + 2)
+            inner = text[i + 2 : end]
+            if (
+                len(inner) >= 2
+                and inner[0] == "("
+                and inner[-1] == ")"
+                and _closing_paren(inner, 1) == len(inner) - 1
+            ):
+                out.extend(_command_substitutions(inner[1:-1]))  # ``$((1 + 2))``
+            elif _CASE_WORD_RE.search(inner):
+                raise UnscreenableScript("case inside a command substitution")
+            else:
+                out.append(inner)
+            i = end + 1
+        elif text[i] == "`":
+            end = text.find("`", i + 1)
+            if end == -1:
+                raise UnscreenableScript("an unbalanced backtick")
+            out.append(text[i + 1 : end])
+            i = end + 1
+        else:
+            i += 1
+    return out
+
+
 def _expanded_substitutions(body: str) -> list[str]:
     """``$(...)`` / backtick commands bash runs in an unquoted heredoc body.
 
     Quotes do not quote inside a heredoc; only ``\\$``, ``\\``` and ``\\\\`` are escapes.
     """
-    blanked = re.sub(r"\\[$`\\]", "  ", body)
-    return [m[1] or m[2] or "" for m in _SUBSTITUTION_RE.finditer(blanked)]
+    return _command_substitutions(re.sub(r"\\[$`\\]", "  ", body))
 
 
 @dataclass(frozen=True)
@@ -527,8 +595,8 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
     separated, substitutable = _scan_script(script)
     if depth < _MAX_SHELL_NESTING:
         # ``$(...)`` and backticks run even inside double quotes.
-        for match in _SUBSTITUTION_RE.finditer(substitutable):
-            segments.extend(_split_shell_script(match[1] or match[2] or "", depth + 1, io))
+        for command in _command_substitutions(substitutable):
+            segments.extend(_split_shell_script(command, depth + 1, io))
     lexer = shlex.shlex(separated, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     lexer.commenters = ""  # ``_scan_script`` already dropped the real comments
@@ -538,18 +606,24 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
         raise UnscreenableScript("unparseable quoting") from exc
     current: list[str] = []
     fed: list[_Fed] = []  # what ``current`` reads on stdin
-    piped = False  # ``current`` reads the previous command's output
+    piped = False  # ``current`` reads the previous command's output (or an unknown fd)
+    # stdin reaches a compound command (``( bash ) <<EOF``, ``a | { b; c; }``), so
+    # it may reach any command inside it.
+    group_stdin = False
     skip_target = ""
     for token in [*tokens, ";"]:
         if skip_target:
             # Redirect target, not a command word.
             if skip_target == "<<<":
                 fed.append(_Fed(text=token, expands=True))
-            elif ">" in skip_target:
-                if io is not None:
-                    io.writes.append(token)
-            elif skip_target.endswith("<"):
-                fed.append(_Fed(path=token))
+            else:
+                if ">" in skip_target and io is not None:
+                    io.writes.append(token)  # ``>``, ``>>``, and ``<>`` (read-write)
+                if "<" in skip_target:
+                    if skip_target.endswith("&"):
+                        piped = True  # ``<&3``: stdin from another descriptor
+                    else:
+                        fed.append(_Fed(path=token))  # ``<`` and ``<>``
             skip_target = ""
             continue
         if token and all(ch in _SHELL_PUNCTUATION for ch in token):
@@ -558,11 +632,18 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
                     current.pop()  # fd prefix of ``2>&1``
                 skip_target = token
                 continue
+            if io is not None and "(" in token and (piped or _is_pipe(token)):
+                group_stdin = True  # ``a | ( b )``, ``a |( b )``
             if current or fed:
+                if io is not None and (
+                    (fed and (not current or current[0] in _GROUP_CLOSERS))
+                    or (piped and current and current[0] in _GROUP_OPENERS)
+                ):
+                    group_stdin = True
                 segments.extend(_finish_command(current, fed, depth, io, piped=piped))
                 piped = _is_pipe(token)
             else:
-                piped = piped or _is_pipe(token)  # ``a | ( b )``
+                piped = piped or _is_pipe(token)
             current = []
             fed = []
         else:
@@ -571,6 +652,13 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
                 fed.append(_Fed(text=heredoc.text, expands=heredoc.expands))
             else:
                 current.append(token)
+    if group_stdin and io is not None:
+        # Every command seen may be the one reading it: a shell would run it unseen,
+        # and Python reading stdin cannot be screened.
+        for owner in io.commands:
+            if Path(owner[0]).name in _SHELL_BINARIES and _shell_reads_stdin(owner):
+                raise UnscreenableScript("stdin into a compound command that runs a shell")
+            io.stdin.append(StdinSource(owner=owner, piped=True))
     return segments
 
 
@@ -610,11 +698,13 @@ def _finish_command(
     if io is None:
         return lines
     owner = tuple(_strip_command_prefixes(argv))
+    if owner:
+        io.commands.append(owner)
     reads_script = (
         bool(owner) and Path(owner[0]).name in _SHELL_BINARIES and _shell_reads_stdin(owner)
     )
     if reads_script and piped:
-        raise UnscreenableScript("a pipe into a shell")
+        raise UnscreenableScript("a pipe or another descriptor into a shell")
     if piped and owner:
         io.stdin.append(StdinSource(owner=owner, piped=True))
     for item in fed:
