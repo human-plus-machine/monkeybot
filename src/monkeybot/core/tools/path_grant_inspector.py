@@ -60,6 +60,15 @@ def _resolve_user_path(raw: str) -> Path | None:
         return None
 
 
+# Argument names ``CoreToolExecutor`` accepts for a path (its ``_str_arg(args,
+# "path", "file_path", "file")`` / ``("path", "root", "dir")`` / ``("root",
+# "path")`` calls). The inspector must screen every alias the executor might
+# read, or a model that spells the argument differently skips the prompt and
+# then hard-fails inside ``WorkspaceFileService`` with ``path_needs_grant``.
+_FILE_PATH_ARGS = ("path", "file_path", "file")
+_READ_PATH_ARGS = ("path", "file_path", "file", "root", "dir")
+
+
 def _home() -> Path | None:
     try:
         return Path.home().resolve()
@@ -216,7 +225,7 @@ class PathGrantInspector:
 
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
         if call.name in PATH_GRANT_TOOLS:
-            raws = _string_args(call, ("path", "root"))
+            raws = _string_args(call, _READ_PATH_ARGS)
             if not raws:
                 return Decision(kind="allow")
             return self._first_decision([self._read_decision(raw) for raw in raws])
@@ -225,7 +234,7 @@ class PathGrantInspector:
             raws = (
                 _apply_patch_paths(call)
                 if call.name == "apply_patch"
-                else _string_args(call, ("path",))
+                else _string_args(call, _FILE_PATH_ARGS)
             )
             if not raws:
                 return Decision(kind="allow")

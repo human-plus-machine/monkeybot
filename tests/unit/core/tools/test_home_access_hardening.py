@@ -430,3 +430,65 @@ class TestSharedTildeExpansion:
     ) -> None:
         term = TerminalExecutor(allowed_path_prefixes=[workspace])
         term._validate_paths(["~nosuchuser"], command="echo", cwd=workspace, extra_allowed_paths=[])
+
+
+# ------------------------------------------------------------------- High #3
+
+
+class TestInspectorSeesEveryArgumentAlias:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "key"),
+        [
+            ("write_file", "path"),
+            ("write_file", "file_path"),
+            ("write_file", "file"),
+            ("replace_in_file", "file_path"),
+            ("replace_in_file", "file"),
+        ],
+    )
+    async def test_write_aliases_ask_for_the_folder(
+        self, home: Path, workspace: Path, tool: str, key: str
+    ) -> None:
+        (home / "Desktop").mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", tool, {key: "~/Desktop/out.txt", "content": "x"}), _ctx()
+        )
+        assert d.kind == "confirm"
+        assert d.grant_key == str((home / "Desktop").resolve())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tool", "key"),
+        [
+            ("read_file", "file_path"),
+            ("read_file", "file"),
+            ("load_file", "file_path"),
+            ("load_file", "file"),
+            ("glob", "root"),
+            ("glob", "dir"),
+            ("grep", "path"),
+            ("grep", "root"),
+        ],
+    )
+    async def test_read_aliases_are_screened_for_credentials_and_outside_home(
+        self, home: Path, workspace: Path, tool: str, key: str
+    ) -> None:
+        (home / ".ssh").mkdir()
+        insp = PathGrantInspector(workspace_root=workspace)
+        for target in ("~/.ssh/id_rsa", "/etc/hosts"):
+            d = await insp.check(
+                InspectorToolCall("1", tool, {key: target, "pattern": "x"}), _ctx()
+            )
+            assert d.kind == "deny", (tool, key, target)
+
+    @pytest.mark.asyncio
+    async def test_write_alias_inside_workspace_is_still_allowed(
+        self, home: Path, workspace: Path
+    ) -> None:
+        insp = PathGrantInspector(workspace_root=workspace)
+        d = await insp.check(
+            InspectorToolCall("1", "write_file", {"file_path": str(workspace / "a.txt")}), _ctx()
+        )
+        assert d.kind == "allow"
