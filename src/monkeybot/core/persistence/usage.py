@@ -45,6 +45,7 @@ class SQLiteUsageStore:
         run_id: str | None = None,
         *,
         context_json: str | None = None,
+        provider: str = "",
     ) -> None:
         """Persist one usage row at ``created_at`` = now (ms)."""
         now_ms = int(time.time() * 1000)
@@ -54,9 +55,10 @@ class SQLiteUsageStore:
                 thread_id, run_id, model,
                 input_tokens, output_tokens, cached_tokens,
                 cost_usd, duration_ms, created_at, context_json,
-                estimated_prompt_tokens, cache_read_tokens, cache_creation_tokens
+                estimated_prompt_tokens, cache_read_tokens, cache_creation_tokens,
+                provider
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 thread_id,
@@ -72,6 +74,7 @@ class SQLiteUsageStore:
                 usage.estimated_prompt_tokens,
                 usage.cache_read_tokens,
                 usage.cache_creation_tokens,
+                provider,
             ),
         )
         await self._conn.commit()

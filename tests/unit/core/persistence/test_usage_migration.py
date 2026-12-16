@@ -113,3 +113,28 @@ async def test_legacy_rows_read_zero_after_migration(usage_conn) -> None:
     assert summary.turns == 1
     assert summary.cache_read_tokens == 0
     assert summary.cache_creation_tokens == 0
+
+
+@pytest.mark.asyncio
+async def test_apply_schema_adds_provider_column_and_roundtrips(usage_conn) -> None:
+    await usage_conn.execute(_LEGACY_TURN_USAGE_DDL)
+    await usage_conn.commit()
+    assert "provider" not in await _table_column_names(usage_conn)
+
+    await apply_schema(usage_conn)
+    assert "provider" in await _table_column_names(usage_conn)
+
+    store = SQLiteUsageStore(usage_conn)
+    row = Usage(input_tokens=10, output_tokens=5, cost_usd=0.02, duration_ms=10)
+    await store.record("thr-p", "claude-sonnet-4", row, provider="anthropic")
+    await store.record("thr-p", "gemini-2.5-flash", row)
+
+    cur = await usage_conn.execute(
+        "SELECT model, provider FROM turn_usage WHERE thread_id = 'thr-p' ORDER BY id ASC"
+    )
+    rows = await cur.fetchall()
+    await cur.close()
+    assert [(str(r[0]), str(r[1])) for r in rows] == [
+        ("claude-sonnet-4", "anthropic"),
+        ("gemini-2.5-flash", ""),
+    ]

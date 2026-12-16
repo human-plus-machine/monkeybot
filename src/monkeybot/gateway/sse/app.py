@@ -820,6 +820,23 @@ def _memory_storage_uri() -> str:
     return AgentLayout.from_environment().memory_storage_uri
 
 
+def _canonical_usage_provider(provider: object) -> str:
+    """Map a monkeybot Provider instance to the canonical provider id stored on turn_usage."""
+    raw = str(getattr(provider, "name", "") or "").strip().lower()
+    if not raw:
+        return ""
+    if raw == "claude":
+        return "anthropic"
+    if raw == "bedrock":
+        return "aws_bedrock"
+    if raw in ("gemini", "gemini-live"):
+        return "google_genai" if getattr(provider, "_api_key", None) else "google_vertexai"
+    if raw == "ollama":
+        base_url = str(getattr(provider, "_base_url", "") or "").lower()
+        return "ollama-cloud" if "ollama.com" in base_url else "ollama-local"
+    return raw
+
+
 class _UsageStoreAdapter(UsagePort):
     """Usage endpoints backed by the UsageStore from the storage backend."""
 
@@ -1537,6 +1554,7 @@ class GatewayLoopPort:
                             estimated_prompt_tokens=u.estimated_prompt_tokens,
                         ),
                         run_id=request_id,
+                        provider=_canonical_usage_provider(provider),
                     )
                 if transcript_writer is not None:
                     await transcript_writer.write_event(evt)

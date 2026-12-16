@@ -1044,6 +1044,7 @@ class FirestoreUsageStore:
         run_id: str | None = None,
         *,
         context_json: str | None = None,
+        provider: str = "",
     ) -> None:
         now_ms = int(time.time() * 1000)
         await self._client.collection(self._collection).add(
@@ -1061,6 +1062,7 @@ class FirestoreUsageStore:
                 "estimated_prompt_tokens": usage.estimated_prompt_tokens,
                 "cache_read_tokens": usage.cache_read_tokens,
                 "cache_creation_tokens": usage.cache_creation_tokens,
+                "provider": provider,
             }
         )
 
