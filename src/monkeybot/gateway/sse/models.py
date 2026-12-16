@@ -9,20 +9,6 @@ from pydantic import BaseModel, Field, field_validator
 from monkeybot.core.path_safety import validate_session_id_component
 
 
-class ErrorBody(BaseModel):
-    """Error payload matching design contract 1b."""
-
-    code: str
-    message: str
-    request_id: str
-
-
-class ErrorEnvelope(BaseModel):
-    """Top-level error response `{ \"error\": ... }`."""
-
-    error: ErrorBody
-
-
 class RevertChangesRequest(BaseModel):
     """POST /sessions/{id}/changes/revert body."""
 
