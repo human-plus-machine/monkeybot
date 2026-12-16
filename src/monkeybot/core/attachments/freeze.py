@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
 from dataclasses import replace
 
 from monkeybot.core.attachments.config import IMAGE_MIME_TYPES
@@ -183,10 +182,3 @@ async def freeze_attachments_in_history(
     if changed:
         await history.reset(thread_id, mutated)
     return events
-
-
-def ensure_catalog_from_history(
-    catalog: SessionAttachmentCatalog,
-    messages: Sequence[Message],
-) -> None:
-    catalog.rebuild_from_history(messages)
