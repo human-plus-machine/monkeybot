@@ -569,3 +569,132 @@ def test_get_and_set_mode_and_sse_event() -> None:
         assert controller.active_mode == "agent"
 
     asyncio.run(_run())
+
+
+def test_chat_session_commands_plans_and_run_command_slash() -> None:
+    import httpx
+
+    from monkeybot_cli.chat_session import ChatSessionController
+
+    async def _run() -> None:
+        events: list[ChatUiEvent] = []
+        controller = ChatSessionController(base="http://127.0.0.1:9999", emit=events.append)
+        controller.session_id = "sess-cmd"
+        controller._stream_alive = True
+        client = httpx.AsyncClient()
+
+        async def fake_get(url: str, **_kwargs):
+            req = httpx.Request("GET", url)
+            if url.endswith("/commands"):
+                return httpx.Response(
+                    200,
+                    json={
+                        "commands": [
+                            {
+                                "name": "start-work",
+                                "description": "Execute plan",
+                                "mode": "agent",
+                            }
+                        ]
+                    },
+                    request=req,
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "enabled": True,
+                    "plans_dir": ".monkeybot/plans",
+                    "active_plan_path": ".monkeybot/plans/a.md",
+                    "plans": [
+                        {
+                            "path": ".monkeybot/plans/a.md",
+                            "title": "Plan A",
+                            "updated_at": 100.0,
+                            "total_items": 2,
+                            "completed_items": 1,
+                            "items": [],
+                        }
+                    ],
+                },
+                request=req,
+            )
+
+        async def fake_put(url: str, *, json=None, **_kwargs):
+            req = httpx.Request("PUT", url)
+            return httpx.Response(
+                200,
+                json={
+                    "enabled": True,
+                    "plans_dir": ".monkeybot/plans",
+                    "active_plan_path": (json or {}).get("path"),
+                    "plans": [],
+                },
+                request=req,
+            )
+
+        async def fake_post(url: str, *, json=None, **_kwargs):
+            req = httpx.Request("POST", url)
+            if url.endswith("/commands/needs-plan"):
+                return httpx.Response(
+                    409,
+                    json={
+                        "error": {
+                            "code": "NO_ACTIVE_PLAN",
+                            "message": "Command requires an active plan",
+                            "request_id": "x",
+                        }
+                    },
+                    request=req,
+                )
+            if url.endswith("/commands/busy"):
+                return httpx.Response(
+                    409,
+                    json={
+                        "error": {
+                            "code": "SESSION_BUSY",
+                            "message": "Session busy",
+                            "request_id": "y",
+                        }
+                    },
+                    request=req,
+                )
+            return httpx.Response(
+                200,
+                json={"request_id": (json or {}).get("request_id", "r1")},
+                request=req,
+            )
+
+        client.get = fake_get  # type: ignore[method-assign]
+        client.put = fake_put  # type: ignore[method-assign]
+        client.post = fake_post  # type: ignore[method-assign]
+        controller._client = client
+
+        cmds = await controller.get_commands()
+        assert cmds == [{"name": "start-work", "description": "Execute plan", "mode": "agent"}]
+        await controller._sync_commands()
+        assert any(e.kind == "commands_updated" and e.payload["commands"] == cmds for e in events)
+
+        plans = await controller.list_plans()
+        assert plans["active_plan_path"] == ".monkeybot/plans/a.md"
+        pinned = await controller.set_active_plan(".monkeybot/plans/a.md")
+        assert pinned["active_plan_path"] == ".monkeybot/plans/a.md"
+
+        await controller.run_command_slash("needs-plan", "")
+        assert any(
+            e.kind == "error" and "active plan" in str(e.payload.get("message")) for e in events
+        )
+
+        await controller.run_command_slash("busy", "")
+        assert any(e.kind == "session_busy" for e in events)
+
+        async def _fake_run_turn(rid: str) -> None:
+            controller._active_request_id = None
+            controller._emit("turn_complete", request_id=rid)
+
+        controller._run_turn = _fake_run_turn  # type: ignore[method-assign]
+        await controller.run_command_slash("start-work", "extra args")
+        assert any(e.kind == "turn_started" for e in events)
+        assert any(e.kind == "turn_complete" for e in events)
+        await client.aclose()
+
+    asyncio.run(_run())

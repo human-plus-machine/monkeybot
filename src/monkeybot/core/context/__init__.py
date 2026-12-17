@@ -202,6 +202,8 @@ class TurnContext:
     """True when the turn restricts ``task`` to a filtered subagent registry."""
     preserved_scope_tools: frozenset[str] = frozenset()
     """Tools kept across ``read_only`` scoping (e.g. read-only-only ``task``)."""
+    active_plan_path: str | None = None
+    """Session-selected workspace-relative plan path (used by ``PlanContextHook``)."""
 
     @property
     def session_id(self) -> str:
@@ -1403,6 +1405,7 @@ async def build_context(
     verification_gate_override: bool | None = None,
     restrict_subagents: bool = False,
     preserved_scope_tools: Collection[str] = (),
+    active_plan_path: str | None = None,
 ) -> TurnContext:
     """Assemble a TurnContext from filesystem paths and the MCP client snapshot.
 
@@ -1547,6 +1550,7 @@ async def build_context(
         verification_gate_override=verification_gate_override,
         restrict_subagents=restrict_subagents,
         preserved_scope_tools=preserved_set,
+        active_plan_path=active_plan_path,
     )
 
 

@@ -9,7 +9,7 @@ my-agent/
 ├── skills/            # trusted skill code: committed and read-only at runtime
 ├── workspace/         # agent-writable working files: gitignored
 │   ├── browser/       # browser playbooks and screenshots
-│   └── .monkeybot/    # transcripts, spill, and subagent scratch
+│   └── .monkeybot/    # transcripts, spill, subagent scratch, and optional plans/
 ├── data/              # harness-managed runtime state: gitignored
 │   ├── monkeybot.db
 │   └── memory/

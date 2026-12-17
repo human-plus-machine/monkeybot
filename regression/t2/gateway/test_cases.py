@@ -1687,3 +1687,152 @@ async def test_mid_session_mode_switch_preserves_thread_and_ledger() -> None:
             "inspect notes and try edit",
             "now apply the edit",
         ]
+
+
+_PLAN_WORKFLOW_SCRIPT = """\
+- - type: tool_call
+    call_id: plan_write_ok
+    name: write_file
+    args:
+      path: .monkeybot/plans/feature.md
+      content: "# Feature Plan\\n- [ ] Build app module\\n"
+  - type: tool_call
+    call_id: src_write_denied
+    name: write_file
+    args:
+      path: src/app.py
+      content: "blocked = True\\n"
+  - type: done
+- - type: text
+    text: wrote feature plan
+  - type: done
+- - type: tool_call
+    call_id: src_write_ok
+    name: write_file
+    args:
+      path: src/app.py
+      content: "ready = True\\n"
+  - type: done
+- - type: text
+    text: implemented feature from active plan
+  - type: done
+"""
+
+
+@pytest.mark.case("T2-GW-26")
+async def test_workspace_plan_carve_out_and_start_work_command_flow() -> None:
+    """Plan mode writes inside writable_paths, denies elsewhere; /start-work switches mode & injects volatile summary."""
+    config: dict[str, Any] = {
+        "modes": {
+            "default": "plan",
+            "definitions": [
+                {
+                    "name": "plan",
+                    "description": "Planning mode with durable plan carve-out",
+                    "tools": "read_only",
+                    "writable_paths": [".monkeybot/plans/**/*.md"],
+                    "verification_gate": False,
+                },
+                {
+                    "name": "agent",
+                    "description": "Full execution mode",
+                    "verification_gate": False,
+                },
+            ],
+        },
+        "plans": {
+            "enabled": True,
+            "directory": ".monkeybot/plans",
+            "inject_active_summary": True,
+            "gate_unchecked_on_complete": False,
+        },
+        "commands": [
+            {
+                "name": "start-work",
+                "description": "Execute active workspace plan",
+                "mode": "agent",
+                "requires_active_plan": True,
+                "prompt": "Execute plan {{active_plan_path}}. Notes: {{args}}",
+            }
+        ],
+    }
+
+    recorded_provider_calls: list[list[tuple[str, str]]] = []
+
+    async with open_gateway(script=_PLAN_WORKFLOW_SCRIPT, config=config) as gateway:
+        assert gateway_runtime.provider is not None
+        orig_stream = gateway_runtime.provider.stream
+
+        async def _recording_stream(*args: Any, **kwargs: Any):
+            messages = kwargs.get("messages")
+            if messages is None and args:
+                messages = args[0]
+            if messages:
+                recorded_provider_calls.append(
+                    [
+                        (
+                            str(getattr(m, "role", "")),
+                            "".join(getattr(b, "text", "") for b in getattr(m, "content", ())),
+                        )
+                        for m in messages
+                    ]
+                )
+            async for ev in orig_stream(*args, **kwargs):
+                yield ev
+
+        gateway_runtime.provider.stream = _recording_stream  # type: ignore[method-assign]
+
+        await gateway.create_session("s-plan-flow")
+        async with listening(gateway, "s-plan-flow") as reader:
+            await reader.until("ActiveRequests")
+            turn1 = await _turn(gateway, reader, "s-plan-flow", "r1", "create a plan")
+
+            results1 = {f["call_id"]: f for f in turn1 if f.get("type") == "ToolCallResult"}
+            assert results1["plan_write_ok"]["error"] is None
+            denied_err = json.loads(str(results1["src_write_denied"]["error"]))
+            assert denied_err["error_kind"] == "policy"
+            assert denied_err["details"]["code"] == "writable_path_denied"
+
+            plan_file = gateway.agent_root / "workspace" / ".monkeybot" / "plans" / "feature.md"
+            src_file = gateway.agent_root / "workspace" / "src" / "app.py"
+            assert plan_file.is_file()
+            assert not src_file.exists()
+
+            plans_resp = await gateway.client.get("/sessions/s-plan-flow/plans")
+            assert plans_resp.status_code == 200
+            plans_body = plans_resp.json()
+            assert plans_body["active_plan_path"] == ".monkeybot/plans/feature.md"
+            assert plans_body["plans"][0]["total_items"] == 1
+            assert plans_body["plans"][0]["completed_items"] == 0
+
+            cmd_resp = await gateway.client.post(
+                "/sessions/s-plan-flow/commands/start-work",
+                json={"request_id": "r2", "args": "ship it"},
+            )
+            assert cmd_resp.status_code == 200
+            turn2 = await reader.until("TurnComplete")
+            await wait_turn(gateway, "s-plan-flow")
+
+            mode_evts = [f for f in turn2 if f.get("type") == "SessionModeChanged"]
+            assert len(mode_evts) == 1
+            assert mode_evts[0]["previous_mode"] == "plan"
+            assert mode_evts[0]["mode"] == "agent"
+            assert mode_evts[0]["reason"] == "command:start-work"
+
+            results2 = {f["call_id"]: f for f in turn2 if f.get("type") == "ToolCallResult"}
+            assert results2["src_write_ok"]["error"] is None
+            assert src_file.read_text(encoding="utf-8") == "ready = True\n"
+
+        # Active plan summary must sit in volatile "## Runtime notes" tail (not static prefix)
+        last_call = recorded_provider_calls[-1]
+        system_text = "\n".join(text for role, text in last_call if role == "system")
+        assert "Active plan:" not in system_text
+        all_call_text = "\n".join(text for _role, text in last_call)
+        assert "## Runtime notes" in all_call_text
+        _, notes_tail = all_call_text.split("## Runtime notes", 1)
+        assert "Active plan: `.monkeybot/plans/feature.md` (0/1 done)." in notes_tail
+
+        chat_hist = await gateway.client.get("/api/chat-history/s-plan-flow")
+        assert chat_hist.status_code == 200
+        user_msgs = [m for m in chat_hist.json()["messages"] if m.get("role") == "user"]
+        assert user_msgs[-1]["text"] == "Execute plan .monkeybot/plans/feature.md. Notes: ship it"

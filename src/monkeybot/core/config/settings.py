@@ -7,7 +7,7 @@ import math
 import os
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
 from monkeybot.core.config.yaml_loader import (
@@ -15,7 +15,12 @@ from monkeybot.core.config.yaml_loader import (
     resolve_monkeybot_config_path,
 )
 from monkeybot.core.llm.provider import Provider
-from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, parse_tool_scope
+from monkeybot.core.tools.scope import (
+    ALL_TOOLS,
+    ToolScope,
+    parse_tool_scope,
+    validate_writable_paths,
+)
 from monkeybot.providers.claude import ClaudeProvider
 from monkeybot.providers.fireworks import FireworksProvider
 from monkeybot.providers.gemini import GeminiProvider
@@ -169,6 +174,80 @@ class ModesConfig:
 
 
 _DEFAULT_MODES_CONFIG = ModesConfig()
+
+
+RESERVED_SLASH_COMMANDS: frozenset[str] = frozenset(
+    {
+        "help",
+        "new",
+        "clear",
+        "resume",
+        "model",
+        "mode",
+        "plans",
+        "status",
+        "config",
+        "usage",
+        "timestamps",
+        "copy",
+        "export",
+        "export-trace",
+        "bye",
+    }
+)
+
+
+@dataclass(frozen=True)
+class PlansConfig:
+    """YAML-only ``plans:`` section for durable markdown plans under workspace."""
+
+    enabled: bool = False
+    directory: str = ".monkeybot/plans"
+    inject_active_summary: bool = True
+    gate_unchecked_on_complete: bool = False
+
+
+_DEFAULT_PLANS_CONFIG = PlansConfig()
+
+
+@dataclass(frozen=True)
+class CommandConfig:
+    """One declarative slash command defined under ``commands:`` in monkeybot.yaml."""
+
+    name: str
+    description: str = ""
+    mode: str | None = None
+    requires_active_plan: bool = False
+    prompt: str = ""
+
+
+@dataclass(frozen=True)
+class CommandsConfig:
+    """YAML-only ``commands:`` section for declarative slash commands."""
+
+    definitions: tuple[CommandConfig, ...] = ()
+
+    @property
+    def is_active(self) -> bool:
+        """True when at least one declarative command is configured."""
+        return bool(self.definitions)
+
+    def get(self, name: str | None) -> CommandConfig | None:
+        """Return matching command by name, or ``None``."""
+        if not name:
+            return None
+        normalized = name.strip().lower()
+        for cmd in self.definitions:
+            if cmd.name == normalized:
+                return cmd
+        return None
+
+    def names(self) -> tuple[str, ...]:
+        """Ordered command names."""
+        return tuple(cmd.name for cmd in self.definitions)
+
+
+_DEFAULT_COMMANDS_CONFIG = CommandsConfig()
 
 
 # Rank order is the source of truth. `steer` is reserved for an optional later
@@ -815,6 +894,13 @@ def modes_config_from_section(
             field_path=f"modes.definitions[{name!r}].tools",
             error_cls=ConfigError,
         )
+        writable_paths = validate_writable_paths(
+            entry.get("writable_paths"),
+            field_path=f"modes.definitions[{name!r}].writable_paths",
+            error_cls=ConfigError,
+        )
+        if writable_paths:
+            tool_scope = replace(tool_scope, writable_paths=writable_paths)
         skills = _parse_mode_str_list(
             entry.get("skills"),
             f"modes.definitions[{name!r}].skills",
@@ -852,9 +938,9 @@ def modes_config_from_section(
                         f"modes.definitions[{name!r}].allowed_subagents references unknown "
                         f"subagent persona {persona_name!r}"
                     )
-                if (
-                    tool_scope.mode == "read_only"
-                    and subagents[persona_name].tool_scope.mode != "read_only"
+                if tool_scope.mode == "read_only" and (
+                    subagents[persona_name].tool_scope.mode != "read_only"
+                    or bool(subagents[persona_name].tool_scope.writable_paths)
                 ):
                     raise ConfigError(
                         f"modes.definitions[{name!r}] uses tools: read_only and cannot allow "
@@ -899,6 +985,161 @@ def get_modes_config(
     _, doc = load_monkeybot_yaml_dict(config_path)
     subagents = get_subagent_registry(config_path)
     return modes_config_from_section(_modes_section(doc), subagents=subagents)
+
+
+def _plans_section(doc: dict[str, Any]) -> dict[str, Any]:
+    """Return the ``plans:`` mapping, or empty dict when absent."""
+    section = doc.get("plans")
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"plans must be a mapping, got {type(section).__name__}")
+    return section
+
+
+def plans_config_from_section(section: dict[str, Any]) -> PlansConfig:
+    """Parse and validate a ``plans:`` YAML mapping into :class:`PlansConfig`."""
+    defaults = _DEFAULT_PLANS_CONFIG
+    if not section:
+        return defaults
+    raw_dir = section.get("directory")
+    if raw_dir is None:
+        directory = defaults.directory
+    else:
+        validated = validate_writable_paths(
+            [raw_dir] if isinstance(raw_dir, str) else raw_dir,
+            field_path="plans.directory",
+            error_cls=ConfigError,
+        )
+        if len(validated) != 1:
+            raise ConfigError(f"plans.directory must be a relative path string, got {raw_dir!r}")
+        directory = validated[0].rstrip("/")
+        if not directory:
+            raise ConfigError(f"plans.directory must not be empty, got {raw_dir!r}")
+    return PlansConfig(
+        enabled=_verifier_bool(section.get("enabled"), "plans.enabled", defaults.enabled),
+        directory=directory,
+        inject_active_summary=_verifier_bool(
+            section.get("inject_active_summary"),
+            "plans.inject_active_summary",
+            defaults.inject_active_summary,
+        ),
+        gate_unchecked_on_complete=_verifier_bool(
+            section.get("gate_unchecked_on_complete"),
+            "plans.gate_unchecked_on_complete",
+            defaults.gate_unchecked_on_complete,
+        ),
+    )
+
+
+def get_plans_config(
+    config_path: str | None = None,
+    *,
+    config: RuntimeConfig | None = None,
+) -> PlansConfig:
+    """``plans:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
+    if config is not None:
+        return config.plans
+    _, doc = load_monkeybot_yaml_dict(config_path)
+    return plans_config_from_section(_plans_section(doc))
+
+
+def _commands_section(doc: dict[str, Any]) -> list[Any]:
+    """Return the ``commands:`` list, or empty list when absent."""
+    section = doc.get("commands")
+    if section is None:
+        return []
+    if not isinstance(section, list):
+        raise ConfigError(f"commands must be a list, got {type(section).__name__}")
+    return section
+
+
+def commands_config_from_section(
+    raw_entries: Any,
+    *,
+    modes: ModesConfig | None = None,
+) -> CommandsConfig:
+    """Parse and validate a ``commands:`` YAML list into :class:`CommandsConfig`."""
+    if not raw_entries:
+        return _DEFAULT_COMMANDS_CONFIG
+    if not isinstance(raw_entries, list):
+        raise ConfigError(f"commands must be a list, got {type(raw_entries).__name__}")
+
+    definitions: list[CommandConfig] = []
+    seen_names: set[str] = set()
+    for idx, entry in enumerate(raw_entries):
+        if not isinstance(entry, dict):
+            raise ConfigError(f"commands[{idx}] must be a mapping, got {type(entry).__name__}")
+        raw_name = entry.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ConfigError(f"commands[{idx}].name must be a non-empty string")
+        name = raw_name.strip().lower()
+        if not _MODE_NAME_RE.match(name):
+            raise ConfigError(f"commands[{idx}].name {name!r} must match [a-z0-9_-]+")
+        if name in RESERVED_SLASH_COMMANDS:
+            raise ConfigError(
+                f"commands[{idx}].name {name!r} collides with a built-in slash command"
+            )
+        if name in seen_names:
+            raise ConfigError(f"Duplicate command name in monkeybot.yaml: {name!r}")
+        seen_names.add(name)
+
+        raw_desc = entry.get("description")
+        if raw_desc is None:
+            description = ""
+        elif isinstance(raw_desc, str):
+            description = raw_desc.strip()
+        else:
+            raise ConfigError(f"commands[{name!r}].description must be a string, got {raw_desc!r}")
+
+        raw_mode = entry.get("mode")
+        if raw_mode is None:
+            mode_name: str | None = None
+        elif isinstance(raw_mode, str) and raw_mode.strip():
+            mode_name = raw_mode.strip()
+            if modes is not None and modes.get(mode_name) is None:
+                raise ConfigError(f"commands[{name!r}].mode references unknown mode {mode_name!r}")
+        else:
+            raise ConfigError(
+                f"commands[{name!r}].mode must be a non-empty string, got {raw_mode!r}"
+            )
+
+        raw_req_plan = entry.get("requires_active_plan")
+        if raw_req_plan is None:
+            requires_active_plan = False
+        elif isinstance(raw_req_plan, bool):
+            requires_active_plan = raw_req_plan
+        else:
+            raise ConfigError(
+                f"commands[{name!r}].requires_active_plan must be true or false, got {raw_req_plan!r}"
+            )
+
+        raw_prompt = entry.get("prompt")
+        if not isinstance(raw_prompt, str) or not raw_prompt.strip():
+            raise ConfigError(f"commands[{name!r}].prompt must be a non-empty template string")
+        definitions.append(
+            CommandConfig(
+                name=name,
+                description=description,
+                mode=mode_name,
+                requires_active_plan=requires_active_plan,
+                prompt=raw_prompt,
+            )
+        )
+    return CommandsConfig(definitions=tuple(definitions))
+
+
+def get_commands_config(
+    config_path: str | None = None,
+    *,
+    config: RuntimeConfig | None = None,
+) -> CommandsConfig:
+    """``commands:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
+    if config is not None:
+        return config.commands
+    _, doc = load_monkeybot_yaml_dict(config_path)
+    modes = get_modes_config(config_path)
+    return commands_config_from_section(_commands_section(doc), modes=modes)
 
 
 def _verifier_section(doc: dict[str, Any]) -> dict[str, Any]:

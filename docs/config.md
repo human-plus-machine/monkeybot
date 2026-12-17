@@ -214,10 +214,36 @@ Definition fields:
 | `description` | no | Short summary shown by `GET /sessions/{id}/mode` and `/mode`. |
 | `agent_md` | no | Prompt file for this mode, resolved relative to the agent root. Omit to inherit `paths.agent_md`. |
 | `tools` | no | Tool scope using the same rule as `subagents.personas[*].tools` (`read_only` or non-empty list of names/`fnmatch` patterns; omit for unrestricted tools). |
+| `writable_paths` | no | Optional list of workspace-relative glob patterns (for example `[".monkeybot/plans/**/*.md"]`). On `tools: read_only` modes, keeps only `write_file`/`replace_in_file` and enforces the path allowlist fail-closed via `WritablePathsInspector` (anti-escalation forbids delegating to subagents with `writable_paths` from a `read_only` parent). |
 | `skills` | no | Optional list of skill directory names visible in this mode; omit for all discovered skills. |
 | `allow_task` | no | Allow calling `task` in this mode (default `true`). In `tools: read_only` modes, `task` stays exposed only when at least one read-only persona is available. |
 | `allowed_subagents` | no | Optional list of `subagents.personas` names permitted in this mode. On a `tools: read_only` mode, listing a non-read-only persona fails validation (`ConfigError`). |
 | `verification_gate` | no | Optional override for `coding.verification_gate` (set `false` on read-only modes). |
+
+### `plans`
+
+YAML-only (no environment override; rebuild reload on `plans.*`). Configures durable markdown plan files and progress injection under the workspace.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `plans.enabled` | bool | `false` | Enable workspace markdown plan discovery, `/sessions/{id}/plans`, and `PlanContextHook`. |
+| `plans.directory` | string | `.monkeybot/plans` | Workspace-relative directory scanned recursively for `*.md` plans (rejects `..`, `/`, `~`, or drive paths). |
+| `plans.inject_active_summary` | bool | `true` | Inject the active plan's bounded progress summary (`PRE_TURN`) into volatile `## Runtime notes`. |
+| `plans.gate_unchecked_on_complete` | bool | `false` | Reject final answers once (`max_rejections=1`) when the active plan still has unchecked `- [ ]` items; skipped in `read_only` mode and when `verification_gate_override` is `false`. |
+
+### `commands`
+
+YAML-only (no environment override; hot reload on `commands.*`). Defines a list of declarative slash commands advertised by `GET /commands` and runnable via `POST /sessions/{id}/commands/{name}` and the CLI TUI.
+
+Command names must match `[a-z0-9_-]+` and cannot collide with built-in CLI slash commands (`help`, `new`, `clear`, `resume`, `model`, `mode`, `plans`, `status`, `config`, `usage`, `timestamps`, `copy`, `export`, `export-trace`, `bye`).
+
+| Field | Required | Purpose |
+|---|---|---|
+| `name` | yes | Unique command identifier used on `/<name>` and `POST /sessions/{id}/commands/{name}`. |
+| `description` | no | Short summary shown in `GET /commands`, the slash palette, and `/help`. |
+| `mode` | no | Optional target mode in `modes.definitions` to switch to atomically before running the command. |
+| `requires_active_plan` | no | Reject with `409 NO_ACTIVE_PLAN` if no active workspace plan exists when invoked (default `false`). |
+| `prompt` | yes | Non-empty prompt template expanded in a single literal pass. Supports `{{args}}`, `{{active_plan_path}}`, `{{active_plan_title}}`, `{{active_plan_next_step}}`, `{{active_plan_summary}}`, and `{{mode}}`. |
 
 ### `tools`
 

@@ -33,6 +33,7 @@ from monkeybot.core.config.runtime_env import (
     COMPUTER_ENABLED_DIFF_KEY,
     FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
+    PLANS_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
@@ -101,6 +102,7 @@ from monkeybot.core.persistence.transcript import (
     TranscriptWriter,
     runtime_manifest_fields,
 )
+from monkeybot.core.plans import PlanContextHook
 from monkeybot.core.runtime.error_text import client_error_text
 from monkeybot.core.runtime.events import (
     AgentEvent,
@@ -127,6 +129,7 @@ from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import seed_turn_grants, try_load_permission_inspector
 from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
+from monkeybot.core.tools.writable_paths_inspector import WritablePathsInspector
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 from monkeybot.core.verifier.actuator import NudgeActuator
 from monkeybot.core.verifier.binding import (
@@ -287,7 +290,7 @@ class GatewayRuntime:
         had_policy = self.run_command_allowed_commands is not None
         # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
         # First, so a call it denies never asks the user to approve its binary.
-        inspectors: list[ToolInspector] = [PythonScreenInspector()]
+        inspectors: list[ToolInspector] = [PythonScreenInspector(), WritablePathsInspector()]
         try:
             tier_insp = CommandTierInspector(tiers_path, grants_path=self.grants_path)
         except FileNotFoundError as exc:
@@ -545,6 +548,8 @@ class GatewayRuntime:
         ReadLedgerCompactionHook().register(mgr)
         if cfg is not None and cfg.coding.verification_gate.enabled:
             VerificationGate(cfg.coding.verification_gate).register(mgr)
+        if cfg is not None and cfg.plans.enabled:
+            PlanContextHook(cfg.plans).register(mgr)
         self.hook_manager = mgr
         if fastapi_app is None:
             return
@@ -638,9 +643,12 @@ class GatewayRuntime:
                 "config slice rebuilt %s",
                 kv(slice="memory_hooks", revision=cfg.revision),
             )
-        if CODING_DIFF_KEY in diff.changed_env_keys:
+        if CODING_DIFF_KEY in diff.changed_env_keys or PLANS_DIFF_KEY in diff.changed_env_keys:
             self.rebuild_hooks(cfg, fastapi_app)
-            applied.append(CODING_DIFF_KEY)
+            if CODING_DIFF_KEY in diff.changed_env_keys:
+                applied.append(CODING_DIFF_KEY)
+            if PLANS_DIFF_KEY in diff.changed_env_keys:
+                applied.append(PLANS_DIFF_KEY)
             logger.info(
                 "config slice rebuilt %s",
                 kv(slice="coding", revision=cfg.revision),
@@ -1511,6 +1519,7 @@ class GatewayLoopPort:
                     ),
                     tool_scope=effective_tool_scope,
                     active_mode=active_mode_name,
+                    active_plan_path=bus.active_plan_path,
                     verification_gate_override=effective_gate_override,
                     restrict_subagents=effective_restrict_subagents,
                     preserved_scope_tools=effective_preserved_tools,

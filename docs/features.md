@@ -125,8 +125,9 @@ Do **not** conflate with HITL `ToolConfirmationRequest`. Cancel clears pending s
 1. `POST /sessions` → create session (optional `mode` selects an initial entry from `modes.definitions`)
 2. `GET /sessions/{id}/events` → SSE stream
 3. `POST /sessions/{id}/reply` → `start_turn()` (background; optional idle-gated `mode` switch before starting)
-4. `GET /sessions/{id}/mode` & `PUT /sessions/{id}/mode` → inspect or switch primary operating mode while idle (emits durable `SessionModeChanged`, swaps `agent_md`, tool scope, skills, subagent allowlist, and optional `verification_gate` while preserving thread history, `todo_list`, and `FileReadLedger`)
-5. Events: `Thinking`, `AssistantDelta`, `AssistantTextStarted`, `AssistantTextEnded`, `ToolCallStarted`, `ToolCallResult`, `ToolInputDelta`, `ThinkingBlockStarted`, `UserSteered`, `QueuedInputAccepted`, `ContextEpochStarted`, `SystemContextUpdated`, `ContextSummarizing`, `SystemPromptSnapshot`, `SessionModeChanged`, `TurnComplete`, `Error`
+4. `GET /sessions/{id}/mode` & `PUT /sessions/{id}/mode` → inspect or switch primary operating mode while idle (emits durable `SessionModeChanged`, swaps `agent_md`, tool scope, optional `writable_paths` carve-out, skills, subagent allowlist, and optional `verification_gate` while preserving thread history, `todo_list`, and `FileReadLedger`)
+5. `GET /sessions/{id}/plans`, `PUT /sessions/{id}/plans/active`, `GET /commands`, `POST /sessions/{id}/commands/{name}` → list/pin durable workspace markdown plans and run YAML-defined workflow slash commands (`PRE_TURN` active-plan summary injection sits in volatile `## Runtime notes` via `PlanContextHook`)
+6. Events: `Thinking`, `AssistantDelta`, `AssistantTextStarted`, `AssistantTextEnded`, `ToolCallStarted`, `ToolCallResult`, `ToolInputDelta`, `ThinkingBlockStarted`, `UserSteered`, `QueuedInputAccepted`, `ContextEpochStarted`, `SystemContextUpdated`, `ContextSummarizing`, `SystemPromptSnapshot`, `SessionModeChanged`, `TurnComplete`, `Error`
 6. `POST /sessions/{id}/steer` / `queue` → mid-turn inject / idle FIFO (see above)
 7. `POST /sessions/{id}/cancel` → cooperative cancellation (+ clear steer)
 
@@ -566,7 +567,7 @@ search — `Esc` interrupts the active turn (double-tap while idle to recall you
 it auto-answers tool *confirmation* prompts, elicitations still ask), `@` fuzzy-inserts a workspace
 file path, `!<command>` runs a local shell command shown in the transcript but never sent to the
 agent, and `?` opens a shortcuts overlay. Slash commands added: `/clear`, `/model` (starts a new
-session — no mid-session model swap exists), `/status`, `/config`. See
+session — no mid-session model swap exists), `/mode`, `/plans` (lists workspace markdown plans and pins active plan), `/status`, `/config`, plus dynamic server-defined slash commands fetched from `GET /commands`. See
 [getting-started.md](getting-started.md#chat-tui-shortcuts) for the full key table.
 
 **Agent-first dependencies:** The CLI is thin — provider/storage extras (`bedrock`, `postgres`, …) are declared on the **agent** `pyproject.toml`, not the global CLI. `monkeybot run` / `chat` / `talk` / `doctor` resolve the interpreter as:

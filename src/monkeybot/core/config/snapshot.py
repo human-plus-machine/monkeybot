@@ -35,6 +35,7 @@ from monkeybot.core.config.realtime_config import RealtimeConfig, realtime_confi
 from monkeybot.core.config.runtime_env import (
     _GCP_PROJECT_ENV_KEYS,
     CODING_DIFF_KEY,
+    COMMANDS_DIFF_KEY,
     COMPUTER_ENABLED_DIFF_KEY,
     CONTENT_DIGEST_TIERS,
     ENV_FIELD_PATHS,
@@ -43,6 +44,7 @@ from monkeybot.core.config.runtime_env import (
     FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
     MODES_DIFF_KEY,
+    PLANS_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
     SCHEDULER_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
@@ -74,24 +76,34 @@ from monkeybot.core.config.runtime_env import (
 )
 from monkeybot.core.config.settings import (
     CodingConfig,
+    CommandsConfig,
     ConfigError,
     GoalsConfig,
     ModesConfig,
+    PlansConfig,
     SubagentConfig,
     SubagentSettings,
     VerifierConfig,
     WspConfig,
     _coding_section,
+    _commands_section,
     _goals_section,
     _modes_section,
     _parse_subagent_entries,
     _persona_registry,
+    _plans_section,
     _subagents_section,
     _verifier_section,
     _wsp_section,
 )
 from monkeybot.core.config.settings import (
+    commands_config_from_section as _commands_config_from_section,
+)
+from monkeybot.core.config.settings import (
     modes_config_from_section as _modes_config_from_section,
+)
+from monkeybot.core.config.settings import (
+    plans_config_from_section as _plans_config_from_section,
 )
 from monkeybot.core.config.settings import (
     coding_config_from_section as _coding_config_from_section,
@@ -278,6 +290,8 @@ class RuntimeConfig:
     goals: GoalsConfig = field(default_factory=GoalsConfig)
     wsp: WspConfig = field(default_factory=WspConfig)
     modes: ModesConfig = field(default_factory=ModesConfig)
+    plans: PlansConfig = field(default_factory=PlansConfig)
+    commands: CommandsConfig = field(default_factory=CommandsConfig)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "env_values", MappingProxyType(dict(self.env_values)))
@@ -663,6 +677,8 @@ def build_runtime_config(
     goals = _parse_goals(merged)
     wsp = _parse_wsp(merged)
     modes = _parse_modes(merged, subagents=subagents)
+    plans = _parse_plans(merged)
+    commands = _parse_commands(merged, modes=modes)
     return RuntimeConfig(
         revision=revision,
         digest=digest,
@@ -697,6 +713,8 @@ def build_runtime_config(
         goals=goals,
         wsp=wsp,
         modes=modes,
+        plans=plans,
+        commands=commands,
     )
 
 
@@ -762,6 +780,12 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.modes != new.modes:
         changed_content.add("modes")
         changed_env.add(MODES_DIFF_KEY)
+    if old.plans != new.plans:
+        changed_content.add("plans")
+        changed_env.add(PLANS_DIFF_KEY)
+    if old.commands != new.commands:
+        changed_content.add("commands")
+        changed_env.add(COMMANDS_DIFF_KEY)
     if old.memory.enabled != new.memory.enabled:
         changed_content.add("memory")
         changed_env.add(MEMORY_ENABLED_DIFF_KEY)
@@ -823,6 +847,10 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         # Both consumers read ``ctx.config.wsp`` per call; the next turn picks it up.
         tiers.add(ConfigTier.HOT)
     if MODES_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if PLANS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if COMMANDS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
     return ConfigDiff(
         noop=False,
@@ -1371,6 +1399,16 @@ def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
 def _parse_modes(doc: Mapping[str, Any], *, subagents: Mapping[str, SubagentConfig]) -> ModesConfig:
     """Parse ``modes:`` for the snapshot (raises :class:`ConfigError` so reload fails closed)."""
     return _modes_config_from_section(_modes_section(dict(doc)), subagents=subagents)
+
+
+def _parse_plans(doc: Mapping[str, Any]) -> PlansConfig:
+    """Parse ``plans:`` for the snapshot."""
+    return _plans_config_from_section(_plans_section(dict(doc)))
+
+
+def _parse_commands(doc: Mapping[str, Any], *, modes: ModesConfig) -> CommandsConfig:
+    """Parse ``commands:`` for the snapshot (raises :class:`ConfigError` on collision or bad mode)."""
+    return _commands_config_from_section(_commands_section(dict(doc)), modes=modes)
 
 
 __all__ = [

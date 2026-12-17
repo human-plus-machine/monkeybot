@@ -183,12 +183,29 @@ subagents:
 #       agent_md: ./monkeybot_config/AGENT.md
 #       allow_task: true
 #     - name: plan
-#       description: "Read-only research and planning mode."
+#       description: "Read-only research and planning mode (can write markdown plans only)."
 #       agent_md: ./monkeybot_config/modes/plan.md
 #       tools: read_only
+#       writable_paths:
+#         - ".monkeybot/plans/**/*.md"
 #       allow_task: true
 #       allowed_subagents: [researcher]
 #       verification_gate: false
+
+# Durable workspace markdown plans under workspace/<directory> (YAML-only; rebuild reload).
+# plans:
+#   enabled: true
+#   directory: .monkeybot/plans
+#   inject_active_summary: true
+#   gate_unchecked_on_complete: false
+
+# Declarative workflow slash commands advertised by GET /commands (YAML-only; hot reload).
+# commands:
+#   - name: start-work
+#     description: "Switch to agent mode and execute the active plan."
+#     mode: agent
+#     requires_active_plan: true
+#     prompt: "Execute the active plan at {{active_plan_path}}. {{args}}"
 
 tools:
   # Substrings blocked in tool arguments. YAML only (MONKEYBOT_TOOL_DENIED_PATTERNS is ignored).

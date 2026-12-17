@@ -91,6 +91,7 @@ class SessionBus:
         self.provider = provider
         self.model_name = model_name
         self.active_mode: str | None = active_mode
+        self.active_plan_path: str | None = None
         self.current_request_id: str | None = None
         self.cancel_requested_for: str | None = None
         self.turn_cancel_event: asyncio.Event | None = None
