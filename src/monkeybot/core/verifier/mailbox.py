@@ -501,13 +501,6 @@ class VerdictMailbox:
             return None
         return active.text
 
-    def active_nudge_signals(self, thread_id: str, request_id: str) -> tuple[str, ...]:
-        """Signals still backing the sticky correction. Empty when none is armed."""
-        active = self._active_nudge(thread_id, request_id)
-        if active is None:
-            return ()
-        return active.triggering_signals
-
     def _active_nudge(self, thread_id: str, request_id: str) -> ActiveNudge | None:
         active = self._active.get(thread_id)
         if active is None or active.request_id != request_id:
