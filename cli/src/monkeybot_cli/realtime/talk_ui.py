@@ -227,20 +227,3 @@ def run_talk_ui_session(
         return 130
     finally:
         _cleanup_gateway(spawned)
-
-
-def run_talk_text_session(
-    *,
-    gateway_url: str,
-    session_id: str | None = None,
-    start_gateway: bool = True,
-    verbose: bool = False,
-) -> int:
-    """Backward-compatible text-only entry."""
-    return run_talk_ui_session(
-        gateway_url=gateway_url,
-        session_id=session_id,
-        start_gateway=start_gateway,
-        verbose=verbose,
-        audio_enabled=False,
-    )
