@@ -1090,6 +1090,35 @@ def _core_tool_defs(
             parallel_safe=True,
             read_only=True,
         ),
+        ToolDef(
+            "memory_search",
+            (
+                "Search past-session memory and return matching drawers. "
+                "Pass query as the words to recall. "
+                "Optional results is how many drawers to return. "
+                "Read-only. Do not read palace files. "
+                "When memory is disabled this call fails; do not retry it."
+            ),
+            {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "What to recall from past sessions.",
+                    },
+                    "results": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many drawers to return. Omit for the default.",
+                    },
+                },
+                "required": ["query"],
+            },
+            parallel_safe=True,
+            read_only=True,
+        ),
     ]
     if include_task_tool:
         tools.append(

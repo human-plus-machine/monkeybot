@@ -124,7 +124,15 @@ async def test_resolve_mode_overrides_and_build_context(tmp_path: Path) -> None:
     assert ctx.verification_gate_override is False
     assert [s.name for s in ctx.skills] == ["alpha"]
     tool_names = {t.name for t in ctx.tools}
-    assert {"read_file", "glob", "grep", "list_dir", "task", "docs__read"} <= tool_names
+    assert {
+        "read_file",
+        "glob",
+        "grep",
+        "list_dir",
+        "task",
+        "docs__read",
+        "memory_search",
+    } <= tool_names
     assert {
         "write_file",
         "replace_in_file",

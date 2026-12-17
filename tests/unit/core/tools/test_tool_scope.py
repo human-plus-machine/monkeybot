@@ -106,7 +106,15 @@ def test_filter_tools_read_only_and_allowlist() -> None:
     ]
 
     ro_names = {t.name for t in filter_tools(all_defs, READ_ONLY_TOOLS)}
-    assert {"read_file", "glob", "grep", "list_dir", "list_skills", "web_search"} <= ro_names
+    assert {
+        "read_file",
+        "glob",
+        "grep",
+        "list_dir",
+        "list_skills",
+        "memory_search",
+        "web_search",
+    } <= ro_names
     assert {
         "list_mcp_resources",
         "read_mcp_resource",
