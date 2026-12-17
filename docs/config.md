@@ -195,6 +195,7 @@ Persona fields:
 | `skills` | no | List of skill names. Default `[]`. |
 | `model` | no | Model id override for this persona. |
 | `vertex_location` | no | Vertex location override. `location` is accepted as an alias. |
+| `tools` | no | YAML-only tool scope for this persona. Omit for all default subagent tools; `read_only` keeps only `ToolDef.read_only` tools; or pass a non-empty list of tool names / `fnmatch` patterns (e.g. `[read_file, glob, grep, docs__*]`). `"task"` is forbidden. |
 
 ### `tools`
 

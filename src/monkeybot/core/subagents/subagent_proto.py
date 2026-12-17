@@ -21,6 +21,7 @@ from monkeybot.core.layout import (
     resolve_sqlite_url,
 )
 from monkeybot.core.logging_utils import kv
+from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, parse_tool_scope
 from monkeybot.core.runtime.events import (
     AgentEvent,
     Error,
@@ -164,6 +165,8 @@ class SubagentEnvelope:
     """Commands the parent session may already run."""
     sandbox_id: str | None = None
     """Parent OpenSandbox container to attach to. The child must not kill it."""
+    tools: ToolScope = ALL_TOOLS
+    """Declarative tool scope from the persona config (ALL_TOOLS = unrestricted)."""
 
     def to_json(self) -> str:
         """Serialize to a compact JSON object for stdin (UTF-8)."""
@@ -194,6 +197,8 @@ class SubagentEnvelope:
             payload["command_grants"] = list(self.command_grants)
         if self.sandbox_id is not None:
             payload["sandbox_id"] = self.sandbox_id
+        if self.tools.mode != "all":
+            payload["tools"] = self.tools.to_json_value()
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     @classmethod
@@ -222,6 +227,12 @@ class SubagentEnvelope:
             write_path_grants=_opt_str_tuple(decoded, "write_path_grants"),
             command_grants=_opt_str_tuple(decoded, "command_grants"),
             sandbox_id=_opt_str_field(decoded, "sandbox_id"),
+            tools=parse_tool_scope(
+                decoded.get("tools"),
+                field_path="envelope: 'tools'",
+                forbid_tools=("task",),
+                error_cls=ValueError,
+            ),
         )
 
 

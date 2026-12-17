@@ -31,6 +31,7 @@ from monkeybot.core.subagents.subagent_proto import (
     resolve_task_agent_md_path,
     spawn_subagent,
 )
+from monkeybot.core.tools.scope import ALL_TOOLS, READ_ONLY_TOOLS, ToolScope
 
 
 class FakeStdin:
@@ -518,3 +519,47 @@ async def test_spawn_subagent_streams_oversized_system_prompt_snapshot(
     assert isinstance(collected[1], SystemPromptSnapshot)
     assert len(collected[1].text) == 70 * 1024
     assert isinstance(collected[2], AssistantDelta)
+
+
+def test_subagent_envelope_tools_roundtrip_and_validation() -> None:
+    unrestricted = SubagentEnvelope(
+        task="t",
+        context="",
+        memory_storage_uri="local://m",
+        parent_run_id="p1",
+    )
+    assert unrestricted.tools == ALL_TOOLS
+    assert "tools" not in json.loads(unrestricted.to_json())
+    assert SubagentEnvelope.from_json(unrestricted.to_json()) == unrestricted
+
+    ro = SubagentEnvelope(
+        task="t",
+        context="",
+        memory_storage_uri="local://m",
+        parent_run_id="p1",
+        tools=READ_ONLY_TOOLS,
+    )
+    assert json.loads(ro.to_json())["tools"] == "read_only"
+    assert SubagentEnvelope.from_json(ro.to_json()) == ro
+
+    allow = SubagentEnvelope(
+        task="t",
+        context="",
+        memory_storage_uri="local://m",
+        parent_run_id="p1",
+        tools=ToolScope(mode="allowlist", allowlist=("read_file", "grep")),
+    )
+    assert json.loads(allow.to_json())["tools"] == ["read_file", "grep"]
+    assert SubagentEnvelope.from_json(allow.to_json()) == allow
+
+    bad_payload = json.dumps(
+        {
+            "task": "t",
+            "context": "",
+            "memory_storage_uri": "local://m",
+            "parent_run_id": "p1",
+            "tools": ["read_file", "task"],
+        }
+    )
+    with pytest.raises(ValueError, match="forbidden tool 'task'"):
+        SubagentEnvelope.from_json(bad_payload)

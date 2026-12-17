@@ -848,6 +848,54 @@ class TestSubagentSettings:
         with pytest.raises(ConfigError, match="subagents.agent_md was removed"):
             get_subagent_settings()
 
+    def test_parses_persona_tool_scope_and_rejects_invalid(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.config.validation import validate_monkeybot_yaml_doc
+        from monkeybot.core.tools.scope import ALL_TOOLS, READ_ONLY_TOOLS, ToolScope
+
+        monkeypatch.chdir(tmp_path)
+        self._write_config(
+            tmp_path,
+            "model:\n  provider: gemini\n  name: test\n"
+            "subagents:\n"
+            "  personas:\n"
+            "    - name: explorer\n"
+            "      description: Explore repo.\n"
+            "      agent_md: ./agents/explorer.md\n"
+            "      tools: [read_file, grep]\n"
+            "    - name: reviewer\n"
+            "      description: Review.\n"
+            "      agent_md: ./agents/reviewer.md\n"
+            "      tools: read_only\n"
+            "    - name: worker\n"
+            "      description: Edit.\n"
+            "      agent_md: ./agents/worker.md\n",
+        )
+        configs = get_subagent_configs()
+        by_name = {c.name: c for c in configs}
+        assert by_name["explorer"].tool_scope == ToolScope(
+            mode="allowlist", allowlist=("read_file", "grep")
+        )
+        assert by_name["reviewer"].tool_scope == READ_ONLY_TOOLS
+        assert by_name["worker"].tool_scope == ALL_TOOLS
+
+        with pytest.raises(ConfigError, match="forbidden tool 'task'"):
+            validate_monkeybot_yaml_doc(
+                {
+                    "model": {"provider": "gemini", "name": "test"},
+                    "subagents": {
+                        "personas": [
+                            {
+                                "name": "bad",
+                                "description": "Bad",
+                                "tools": ["read_file", "task"],
+                            }
+                        ]
+                    },
+                }
+            )
+
 
 class TestVerifierConfig:
     def _write_config(self, tmp_path: Path, yaml_text: str) -> Path:

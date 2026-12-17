@@ -495,6 +495,7 @@ async def _async_main() -> None:
             config=cfg,
             read_ledger=read_ledger,
             mcp_visibility=MCPSessionVisibility(),
+            tool_scope=envelope.tools,
         )
         ctx.turn_path_grants.update(envelope.path_grants)
         ctx.turn_write_path_grants.update(envelope.write_path_grants)

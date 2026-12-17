@@ -161,10 +161,17 @@ subagents:
   vertex_google_search: false
   # Named personas — parent selects via task(subagent_type=...).
   # Without a subagent_type, the task inherits the parent AGENT.md (paths.agent_md).
+  # Optional `tools`: omit for all default subagent tools, `read_only` for read-only tools,
+  # or an explicit list (fnmatch patterns like `docs__*` supported; `task` is forbidden).
   # personas:
   #   - name: researcher
   #     description: "Deep-dives a topic and returns a structured summary."
   #     agent_md: ./monkeybot_config/agents/researcher.md
+  #     tools: [read_file, glob, grep, list_skills, web_search]
+  #   - name: reviewer
+  #     description: "Read-only code review."
+  #     agent_md: ./monkeybot_config/agents/reviewer.md
+  #     tools: read_only
 
 tools:
   # Substrings blocked in tool arguments. YAML only (MONKEYBOT_TOOL_DENIED_PATTERNS is ignored).
