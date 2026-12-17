@@ -81,28 +81,3 @@ def mark_tool_args(nchars: int) -> None:
         marks.first_at = now
         marks.first_kind = "tool_args"
     marks.last_at = now
-
-
-def marks_report(marks: StreamMarks) -> dict[str, float | int | str | None]:
-    """Milliseconds from ``marks.started`` to the recorded chunk times."""
-
-    def rel(at: float | None) -> float | None:
-        if at is None:
-            return None
-        return round((at - marks.started) * 1000, 3)
-
-    decode_span_ms = None
-    if marks.first_at is not None and marks.last_at is not None:
-        decode_span_ms = round((marks.last_at - marks.first_at) * 1000, 3)
-    tool_arg_span_ms = None
-    if marks.arg_first_at is not None and marks.arg_last_at is not None:
-        tool_arg_span_ms = round((marks.arg_last_at - marks.arg_first_at) * 1000, 3)
-    return {
-        "first_chunk_ms": rel(marks.first_at),
-        "last_chunk_ms": rel(marks.last_at),
-        "first_chunk_kind": marks.first_kind,
-        "decode_span_ms": decode_span_ms,
-        "tool_arg_span_ms": tool_arg_span_ms,
-        "tool_arg_chars": marks.arg_chars,
-        "tool_arg_done_ms": rel(marks.arg_last_at),
-    }
