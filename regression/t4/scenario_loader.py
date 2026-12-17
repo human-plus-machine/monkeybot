@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from regression.fixtures.build import refresh_seeded_attachment_clocks
 from regression.schema.scenario import Scenario as SchemaScenario
 from regression.schema.scenario import load_scenario
+from regression.schema.steps import InvokeCommandStep
 from regression.t4.models import Scenario
 
 EVAL_ROOT = Path(__file__).resolve().parent
@@ -54,13 +55,14 @@ def _live(scenario: SchemaScenario) -> Scenario:
     if scenario.mode != "live":
         raise ValueError(f"{scenario.id}: T4 scenarios are mode live, not {scenario.mode!r}")
     ticks = any(step.action == "invoke_tick" for step in scenario.steps)
+    commands = any(step.action == "invoke_command" for step in scenario.steps)
     if scenario.sessions is not None:
         if not scenario.sessions or not all(scenario.sessions):
             raise ValueError("sessions must be a non-empty list of non-empty message lists")
-    elif not scenario.messages and not ticks:
+    elif not scenario.messages and not ticks and not commands:
         raise ValueError(
             "messages must be a non-empty list of strings (or set sessions, "
-            "or drive the turns with an invoke_tick step)"
+            "or drive the turns with an invoke_tick or invoke_command step)"
         )
     if ticks and not any(step.action == "create_loop" for step in scenario.steps):
         raise ValueError("invoke_tick needs a create_loop step before it")
@@ -208,10 +210,15 @@ def materialize_workspace(
         return scenario, None
     if not source.is_dir():
         raise FileNotFoundError(f"workspace_fixture not found: {source}")
+    root = workspace_root or agent_workspace_root()
     subdir = workspace_subdir_name(scenario)
-    dest = (workspace_root or agent_workspace_root()) / subdir
+    dest = root / subdir
     if dest.exists():
         shutil.rmtree(dest)
+    plans_dir = root / ".monkeybot" / "plans"
+    if plans_dir.is_dir():
+        for plan_file in plans_dir.glob("*.md"):
+            plan_file.unlink(missing_ok=True)
     shutil.copytree(source, dest)
     for overlay in scenario.workspace_overlays:
         overlay_dir = FIXTURES_ROOT / overlay
@@ -223,6 +230,12 @@ def materialize_workspace(
     def sub(text: str) -> str:
         return text.replace("{workspace_subdir}", subdir)
 
+    resolved_steps = [
+        step.model_copy(update={"args": sub(step.args)})
+        if isinstance(step, InvokeCommandStep)
+        else step
+        for step in scenario.steps
+    ]
     resolved = scenario.model_copy(
         update={
             "messages": [sub(m) for m in scenario.messages],
@@ -231,6 +244,7 @@ def materialize_workspace(
                 if scenario.sessions
                 else scenario.sessions
             ),
+            "steps": resolved_steps,
         }
     )
     return resolved, dest

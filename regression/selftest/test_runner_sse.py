@@ -203,6 +203,83 @@ def test_tool_result_without_call_id_pairs_with_open_call() -> None:
     assert [c.ok for c in calls] == [False, True]
 
 
+def test_unattended_tool_confirmations_are_denied() -> None:
+    from regression.schema.steps import ConfirmToolStep, EventPredicate
+    from regression.t4 import runner as runner_mod
+
+    posts: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/sessions" and request.method == "POST":
+            return httpx.Response(200, json={"session_id": "s1"})
+        if path.endswith("/reply"):
+            return httpx.Response(200, json={"ok": True})
+        if "/tool-confirmations/" in path:
+            posts.append((path, json.loads(request.content)))
+            return httpx.Response(202, json={"ok": True})
+        if path.endswith("/events"):
+            events = [
+                {
+                    "type": "ToolConfirmationRequest",
+                    "tool_call_id": "call-mem",
+                    "tool_name": "run_command",
+                    "arguments": {"argv": ["mempalace", "search", "x"]},
+                    "prompt": "mempalace is not on the allowed-commands list yet.",
+                },
+                {
+                    "type": "ToolConfirmationRequest",
+                    "tool_call_id": "call-loop",
+                    "tool_name": "start_loop",
+                    "arguments": {},
+                    "prompt": "Start scheduled loop?",
+                },
+                {"type": "AssistantDelta", "delta": "ok"},
+                {"type": "TurnComplete", "usage": {}},
+            ]
+            return httpx.Response(
+                200,
+                content=b"".join(_sse_block(e) for e in events),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(path)
+
+    orig = httpx.AsyncClient
+
+    def patched(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig(*args, **kwargs)
+
+    runner_mod.httpx.AsyncClient = patched  # type: ignore[attr-defined]
+    try:
+        scenario = Scenario(
+            id="a",
+            messages=["go"],
+            steps=[
+                ConfirmToolStep(
+                    action="confirm_tool",
+                    decision="approve",
+                    reason="scenario",
+                    when=EventPredicate(event="tool_confirmation", name="start_loop"),
+                )
+            ],
+        )
+        turns = asyncio.run(run_scenario_live(scenario, "http://fake"))
+    finally:
+        runner_mod.httpx.AsyncClient = orig  # type: ignore[attr-defined]
+    assert turns[0].output == "ok"
+    assert posts == [
+        (
+            "/sessions/s1/tool-confirmations/call-mem",
+            {"approved": False, "reason": runner_mod.NO_CONFIRM_REASON},
+        ),
+        (
+            "/sessions/s1/tool-confirmations/call-loop",
+            {"approved": True, "always": False, "reason": "scenario"},
+        ),
+    ]
+
+
 def test_ask_user_prompts_are_answered_so_the_turn_cannot_hang() -> None:
     from regression.t4 import runner as runner_mod
 
@@ -319,3 +396,96 @@ def test_path_args_extracts_apply_patch_headers() -> None:
     ]
     assert _path_args({"patch": "*** Add File: secret.env\n+x\n"}) == ["secret.env"]
     assert _path_args({"text": "*** Add File: ignored.sql\n+x\n"}) == []
+
+
+def test_set_mode_and_invoke_command_share_one_session() -> None:
+    from regression.schema.steps import InvokeCommandStep, SetModeStep
+    from regression.t4 import runner as runner_mod
+
+    orig_client_cls = httpx.AsyncClient
+    calls: list[tuple[str, str, dict]] = []
+    stream_opens = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = json.loads(request.content) if request.content else {}
+        if path == "/sessions" and request.method == "POST":
+            calls.append(("POST", path, body))
+            return httpx.Response(200, json={"session_id": "sess-cmd"})
+        if path == "/sessions/sess-cmd/mode" and request.method == "PUT":
+            calls.append(("PUT", path, body))
+            return httpx.Response(200, json={"session_id": "sess-cmd", "mode": body["mode"]})
+        if path.startswith("/sessions/sess-cmd/commands/") and request.method == "POST":
+            calls.append(("POST", path, body))
+            return httpx.Response(200, json={"ok": True})
+        if path == "/sessions/sess-cmd/events" and request.method == "GET":
+            stream_opens["n"] += 1
+            mode = "plan" if stream_opens["n"] == 1 else "execute"
+            events = [
+                {"type": "SessionModeChanged", "mode": mode},
+                {"type": "AssistantDelta", "delta": f"ran-{mode}"},
+                {"type": "TurnComplete", "usage": {"input_tokens": 10}},
+            ]
+            return httpx.Response(
+                200,
+                content=b"".join(_sse_block(e) for e in events),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected request: {request.method} {path}")
+
+    def patched_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig_client_cls(*args, **kwargs)
+
+    runner_mod.httpx.AsyncClient = patched_client  # type: ignore[attr-defined]
+    try:
+        scenario = Scenario(
+            id="coding/cmd",
+            messages=[],
+            steps=[
+                SetModeStep(action="set_mode", mode="default"),
+                InvokeCommandStep(action="invoke_command", name="plan", args="add power"),
+                InvokeCommandStep(action="invoke_command", name="start", args="go"),
+            ],
+        )
+        turns = asyncio.run(run_scenario_live(scenario, "http://fake-agent"))
+    finally:
+        runner_mod.httpx.AsyncClient = orig_client_cls  # type: ignore[attr-defined]
+
+    assert [t.input for t in turns] == ["/plan add power", "/start go"]
+    assert [t.output for t in turns] == ["ran-plan", "ran-execute"]
+    assert [t.session_id for t in turns] == ["sess-cmd", "sess-cmd"]
+    assert [method_path for method_path in [(m, p) for m, p, _ in calls]] == [
+        ("POST", "/sessions"),
+        ("PUT", "/sessions/sess-cmd/mode"),
+        ("POST", "/sessions/sess-cmd/commands/plan"),
+        ("POST", "/sessions/sess-cmd/commands/start"),
+    ]
+
+
+def test_materialize_workspace_substitutes_invoke_command_args_and_cleans_plans(tmp_path) -> None:
+    from regression.schema.steps import InvokeCommandStep
+    from regression.t4.scenario_loader import materialize_workspace
+
+    plans_dir = tmp_path / ".monkeybot" / "plans"
+    plans_dir.mkdir(parents=True)
+    stale = plans_dir / "stale.md"
+    stale.write_text("# Old\n- [ ] stale\n", encoding="utf-8")
+
+    scenario = Scenario(
+        id="coding/plan_mode_readonly",
+        workspace_fixture="calc_repo_green",
+        steps=[
+            InvokeCommandStep(
+                action="invoke_command",
+                name="plan",
+                args="Inspect {workspace_subdir}/calc/ops.py",
+            )
+        ],
+    )
+    resolved, dest = materialize_workspace(scenario, workspace_root=tmp_path)
+    assert dest == tmp_path / "eval-coding-plan_mode_readonly"
+    assert not stale.exists()
+    step = resolved.steps[0]
+    assert isinstance(step, InvokeCommandStep)
+    assert step.args == "Inspect eval-coding-plan_mode_readonly/calc/ops.py"

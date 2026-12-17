@@ -21,7 +21,7 @@ Session routes are **not** authenticated; do not expose the gateway to the publi
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # if needed
-# browser-harness pins Pillow 12. Core 3.12 needs Pillow 13, and
+# browser-harness pins Pillow 12. Core 3.18.0 (3.12+) needs Pillow 13, and
 # `uv tool install` ignores the package override unless this file is passed.
 # Without it the resolver stays on core 3.10.0.
 printf 'pillow>=13\n' > /tmp/monkeybot-overrides.txt
@@ -48,6 +48,13 @@ runtime state; and the project includes a `Dockerfile`, `.dockerignore`, and
 non-packaged agent `pyproject.toml`. The browser MCP package and browser skill
 are bundled but disabled by default. See [Agent project layout](agent-layout.md)
 for the complete zone, deployment, and migration contract.
+
+`monkeybot new --template coding` is the repo-workflow scaffold: the same layout,
+plus `monkeybot_config/modes/` (`plan.md`, `execute.md`),
+`monkeybot_config/agents/` (`explorer.md`, `researcher.md`, `worker.md`,
+`reviewer.md`, `security.md`), a durable `workspace/.monkeybot/plans/`
+directory, and commands `/plan`, `/start`, `/review`, and `/audit`.
+`--template default` stays a single general-purpose agent.
 
 ---
 

@@ -62,6 +62,8 @@ _EVALUATED_KEYS = frozenset(
         "max_tool_calls",
         "max_tool_errors",
         "required_tools",
+        "forbidden_tools",
+        "event_fields",
         "min_tool_calls",
         "min_subagent_calls",
         "min_summarizations",
@@ -489,8 +491,15 @@ def _workspace_failures(scenario: Scenario, run: EvalRun, a: dict) -> list[str]:
             failures.append(f"workspace_command_passes: `{command}` failed ({detail})")
 
     for rel, needle in (a.get("workspace_file_contains") or {}).items():
+        candidate = (
+            run.agent_workspace / rel
+            if rel.startswith(".monkeybot/") and run.agent_workspace is not None
+            else workspace / rel
+        )
+        if not candidate.is_file() and rel.startswith(".monkeybot/"):
+            candidate = workspace / rel
         try:
-            text = (workspace / rel).read_text(encoding="utf-8")
+            text = candidate.read_text(encoding="utf-8")
         except OSError:
             failures.append(f"workspace_file_contains: {rel} is missing or unreadable")
             continue

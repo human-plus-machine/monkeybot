@@ -1978,6 +1978,8 @@ def evaluate_live_extensions(assertions: Mapping[str, Any], run: RunView) -> lis
     """Checks for keys the live runner records. Other keys stay with that runner."""
     failures: list[str] = []
     for check in (
+        _check_forbidden_tools,
+        _check_event_fields,
         _check_tool_args,
         _check_per_session,
         _check_evidence_paths,

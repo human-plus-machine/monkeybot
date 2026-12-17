@@ -23,6 +23,10 @@ _TEMPLATES_DIR: Final = "templates"
 _OVERRIDES_FILE: Final = "monkeybot.overrides.yaml"
 # Files a template replaces in the base bundle (same output names).
 _TEMPLATE_FILES: Final[tuple[str, ...]] = ("AGENT.md", "command_allowlist.yaml", "permissions.yaml")
+# Extra packaged directories copied under monkeybot_config/ (coding personas and modes).
+_TEMPLATE_CONFIG_DIRS: Final[dict[str, tuple[str, ...]]] = {
+    "coding": ("modes", "agents"),
+}
 
 # (filename in packaged defaults, output name under <dest>/monkeybot_config/)
 _CONFIG_BUNDLE: Final[tuple[tuple[str, str], ...]] = (
@@ -98,6 +102,25 @@ def _install_file(dest: Path, src: Traversable, *, force: bool) -> str:
     return "overwritten" if existed else "created"
 
 
+def _install_template_config_dirs(cfg_dir: Path, template: str, *, force: bool) -> list[str]:
+    """Copy a template's extra config directories, skipping existing files unless ``force``."""
+    lines: list[str] = []
+    for dirname in _TEMPLATE_CONFIG_DIRS.get(template, ()):
+        src = _template_resource(template, dirname)
+        if not src.is_dir():
+            continue
+        dest_dir = cfg_dir / dirname
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        children = sorted(
+            (child for child in src.iterdir() if child.is_file()),
+            key=lambda item: item.name,
+        )
+        for child in children:
+            status = _install_file(dest_dir / child.name, child, force=force)
+            lines.append(f"  monkeybot_config/{dirname}/{child.name}: {status}")
+    return lines
+
+
 def install_config_bundle(
     cfg_dir: Path, *, force: bool, template: str = DEFAULT_TEMPLATE
 ) -> list[str]:
@@ -107,6 +130,7 @@ def install_config_bundle(
     for source, dest_name in _config_bundle(template):
         status = _install_file(cfg_dir / dest_name, source, force=force)
         lines.append(f"  monkeybot_config/{dest_name}: {status}")
+    lines.extend(_install_template_config_dirs(cfg_dir, template, force=force))
     return lines
 
 
@@ -202,6 +226,17 @@ def ensure_workspace(dest: Path, *, force: bool) -> list[str]:
 
     dest.joinpath("skills").mkdir(parents=True, exist_ok=True)
     return lines
+
+
+def ensure_coding_plan_dir(dest: Path) -> list[str]:
+    """Create the durable plan directory the coding template writes into."""
+    plans = dest / "workspace" / ".monkeybot" / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    gitkeep = plans / ".gitkeep"
+    if gitkeep.exists():
+        return ["  workspace/.monkeybot/plans/.gitkeep: skipped"]
+    gitkeep.touch()
+    return ["  workspace/.monkeybot/plans/.gitkeep: created"]
 
 
 def install_browser_skill(dest: Path, *, force: bool) -> str:
@@ -489,7 +524,8 @@ def run_new(
     """Full scaffold: config bundle, empty skills root, writable state, and image files.
 
     ``template`` selects the persona/policy overlay: ``default`` (general agent) or ``coding``
-    (repo workflow: coding mode, verification gate, toolchain allowlist, ask-before-push rules).
+    (repo workflow: modes, personas, plans, slash commands, verification gate,
+    toolchain allowlist, ask-before-push rules).
 
     Optional capability skills (``browser``, ``image-generator``, ``loop``) are packaged
     under ``scaffold_defaults`` but not installed into new agents for now —
@@ -507,6 +543,8 @@ def run_new(
     report.append(f"  monkeybot_config/monkeybot.yaml: {active_status}")
     report.extend(ensure_memory(dest, force=force))
     report.extend(ensure_workspace(dest, force=force))
+    if template == "coding":
+        report.extend(ensure_coding_plan_dir(dest))
     report.append(f"  skills/goal/SKILL.md: {install_goal_skill(dest, force=force)}")
     report.append(f"  .env.example: {install_env_example(dest, force=force)}")
     report.extend(install_container_files(dest, force=force))

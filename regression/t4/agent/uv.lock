@@ -1751,7 +1751,7 @@ wheels = [
 
 [[package]]
 name = "monkeybot"
-version = "3.17.3"
+version = "3.18.0"
 source = { editable = "../../../" }
 dependencies = [
     { name = "aiosqlite" },

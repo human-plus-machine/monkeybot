@@ -29,3 +29,100 @@ runtime:
 model:
   context_window: 200000
   max_turns: 100
+
+plans:
+  enabled: true
+  directory: ".monkeybot/plans"
+  inject_active_summary: true
+  gate_unchecked_on_complete: true
+
+modes:
+  default: default
+  definitions:
+    - name: default
+      description: "Lead engineer: direct answers, small fixes, or delegate/plan."
+      agent_md: ./monkeybot_config/AGENT.md
+      allow_task: true
+
+    - name: plan
+      description: "Read-only exploration and structured checkbox plan authoring."
+      agent_md: ./monkeybot_config/modes/plan.md
+      tools: read_only
+      writable_paths:
+        - ".monkeybot/plans/*.md"
+      allow_task: true
+      allowed_subagents:
+        - explorer
+        - researcher
+      verification_gate: false
+
+    - name: execute
+      description: "Step-by-step plan execution with worker fan-out and review gates."
+      agent_md: ./monkeybot_config/modes/execute.md
+      allow_task: true
+      verification_gate: true
+
+subagents:
+  personas:
+    - name: explorer
+      description: "Fast read-only codebase search, symbol lookup, and file mapping."
+      agent_md: ./monkeybot_config/agents/explorer.md
+      # read_only, not an allowlist: a read_only parent mode refuses any persona
+      # whose tools scope mode is not read_only.
+      tools: read_only
+
+    - name: researcher
+      description: "External documentation and web research with source citations."
+      agent_md: ./monkeybot_config/agents/researcher.md
+      tools: read_only
+
+    - name: worker
+      description: "Implements a bounded slice of code changes and verifies them."
+      agent_md: ./monkeybot_config/agents/worker.md
+
+    - name: reviewer
+      description: "Read-only code quality, correctness, and plan-adherence review gate."
+      agent_md: ./monkeybot_config/agents/reviewer.md
+      tools: read_only
+
+    - name: security
+      description: "Read-only security audit for auth, injection, secrets, and unsafe IO."
+      agent_md: ./monkeybot_config/agents/security.md
+      tools: read_only
+
+commands:
+  - name: plan
+    description: "Switch to plan mode and draft a durable checkbox plan."
+    mode: plan
+    prompt: |
+      Investigate the request using read-only tools (delegate broad repo scans to
+      `explorer` and external docs to `researcher`). Write a concise markdown plan
+      with `- [ ]` checklist tasks and verification criteria under `.monkeybot/plans/`.
+      Do not modify source files.
+
+      Request: {{args}}
+
+  - name: start
+    description: "Switch to execute mode and run/resume the active plan."
+    mode: execute
+    requires_active_plan: true
+    prompt: |
+      Execute the active plan (`{{active_plan_path}}`) starting from the first
+      unchecked `- [ ]` task. Update the plan file as each task is verified.
+      Before finishing, run the project's tests and invoke `reviewer` (and `security`
+      for auth/input/network/secret changes) on the final diff.
+      {{args}}
+
+  - name: review
+    description: "Run a read-only quality review of current workspace changes."
+    prompt: |
+      Spawn the `reviewer` subagent to inspect the current git diff and report
+      correctness, edge-case, and maintainability findings (PASS / NEEDS_CHANGES).
+      {{args}}
+
+  - name: audit
+    description: "Run a read-only security audit of current workspace changes."
+    prompt: |
+      Spawn the `security` subagent to audit the current git diff for injection,
+      auth/permission flaws, secret exposure, and unsafe path/shell handling.
+      {{args}}

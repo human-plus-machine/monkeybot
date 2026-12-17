@@ -409,6 +409,8 @@ async def test_rewind_drops_rows_after_the_anchor(tmp_path: Path) -> None:
         ("reconnect_sse", "last_event_id: '17'", "gateway"),
         ("client_text", "text: hello from the client", "realtime"),
         ("interrupt", "", "realtime"),
+        ("set_mode", "mode: plan", "live"),
+        ("invoke_command", "name: plan", "live"),
     ],
 )
 async def test_foreign_steps_are_rejected(
