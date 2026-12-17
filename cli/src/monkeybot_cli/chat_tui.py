@@ -37,6 +37,7 @@ from monkeybot_cli.chat_session import (
 from monkeybot_cli.chat_status_bar import (
     SessionUsageView,
     format_context_ring_markup,
+    format_mode_badge,
     format_voice_status,
 )
 from monkeybot_cli.chat_theme import MONKEYBOT_DARK, MONKEYBOT_LIGHT, resolve_theme_name
@@ -101,6 +102,7 @@ _SLASH_SPECS: tuple[tuple[str, str], ...] = (
     ("/clear", "Start a fresh session (alias of /new)"),
     ("/resume", "Resume a session by id"),
     ("/model", "Show or switch model — starts a new session"),
+    ("/mode", "Show or switch session mode"),
     ("/status", "Session, model, connection, usage"),
     ("/config", "Show agent monkeybot.yaml (edit: /config edit)"),
     ("/usage", "Toggle token/cost usage line (Ctrl+U)"),
@@ -365,6 +367,7 @@ class ChatApp(App[int]):
         self._hitl_card: HitlCard | None = None
         self._hitl_status_flash: str | None = None
         self._ring_text = "[dim]○ 0%[/]"
+        self._session_mode: str | None = None
         self._usage_text = ""
         self._session_cost_text = ""
         self._conn_text = ""
@@ -413,6 +416,9 @@ class ChatApp(App[int]):
 
     def _status_line(self) -> str:
         parts = [self._ring_text]
+        mode_badge = format_mode_badge(self._session_mode)
+        if mode_badge:
+            parts.append(mode_badge)
         if self.approval_mode == "auto-approve":
             parts.append("[yellow]⏵⏵ auto-approve[/]")
         elif self.approval_mode == "deny-confirms":
@@ -983,6 +989,11 @@ class ChatApp(App[int]):
         self._session_id = sid
         self._refresh_topbar()
 
+    def _ev_mode_changed(self, p: dict) -> None:
+        raw = p.get("mode")
+        self._session_mode = str(raw) if isinstance(raw, str) and raw else None
+        self._refresh_status()
+
     def _ev_connection_state(self, p: dict) -> None:
         state = str(p.get("state") or "")
         if state == "reconnecting":
@@ -1444,6 +1455,9 @@ class ChatApp(App[int]):
         if name == "model":
             self._cmd_model(arg)
             return
+        if name == "mode":
+            self._cmd_mode(arg)
+            return
         if name == "status":
             self._cmd_status()
             return
@@ -1583,6 +1597,59 @@ class ChatApp(App[int]):
         self._refresh_status()
         self.query_one("#prompt", Composer).focus()
 
+    def _cmd_mode(self, arg: str) -> None:
+        spec = arg.strip()
+        if not spec:
+            self._show_modes()
+            return
+        if self._session_mutating_blocked():
+            self._mount_system("Wait for the current turn to finish before /mode")
+            return
+        self._switch_mode(spec)
+
+    @work(exclusive=True, group="session")
+    async def _show_modes(self) -> None:
+        get_mode = getattr(self._controller, "get_mode", None)
+        if get_mode is None:
+            self._mount_system("Session modes are not supported by this controller")
+            return
+        try:
+            data = await get_mode()
+        except RuntimeError as exc:
+            self._mount_system(f"Could not read modes: {exc}", error=True)
+            return
+        active = data.get("mode")
+        available = data.get("available_modes") or []
+        if not available:
+            self._mount_system("No session modes configured in monkeybot.yaml")
+            return
+        lines = [f"Active mode: {active or '(none)'}", "Available modes:"]
+        for item in available:
+            if not isinstance(item, dict):
+                continue
+            mname = str(item.get("name") or "")
+            desc = str(item.get("description") or "").strip()
+            marker = "*" if mname == active else " "
+            lines.append(f"  {marker} {mname}" + (f" — {desc}" if desc else ""))
+        self._mount_system("\n".join(lines))
+
+    @work(exclusive=True, group="session")
+    async def _switch_mode(self, mode: str) -> None:
+        set_mode = getattr(self._controller, "set_mode", None)
+        if set_mode is None:
+            self._mount_system("Session modes are not supported by this controller")
+            return
+        try:
+            data = await set_mode(mode)
+        except RuntimeError as exc:
+            self._mount_system(f"Mode switch failed: {exc}", error=True)
+            return
+        new_mode = data.get("mode") or mode
+        self._session_mode = str(new_mode)
+        self._refresh_status()
+        self._mount_system(f"Switched mode to {new_mode}")
+        self.query_one("#prompt", Composer).focus()
+
     def _cmd_status(self) -> None:
         usage = self._controller.usage.usage
         lines = [
@@ -1594,6 +1661,8 @@ class ChatApp(App[int]):
             f"  agent     {self.agent_root}",
             f"  mode      {self.approval_mode}",
         ]
+        if self._session_mode:
+            lines.append(f"  session_mode {self._session_mode}")
         if self._controller.reconnecting:
             conn = "reconnecting"
         elif not self._controller.stream_alive:
@@ -1932,6 +2001,7 @@ _TUI_EVENT_HANDLERS = {
     "error": ChatApp._ev_error,
     "stream_failed": ChatApp._ev_stream_failed,
     "stream_ended": ChatApp._ev_stream_ended,
+    "mode_changed": ChatApp._ev_mode_changed,
     "thinking_trace": ChatApp._ev_thinking_trace,
     "thinking_block_delta": ChatApp._ev_thinking_block_delta,
     "thinking_block_complete": ChatApp._ev_thinking_block_complete,

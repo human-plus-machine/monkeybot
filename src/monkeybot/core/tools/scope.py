@@ -106,12 +106,23 @@ def parse_tool_scope(
     )
 
 
-def filter_tools(tools: Sequence[ToolDef], scope: ToolScope) -> list[ToolDef]:
-    """Filter ``tools`` according to ``scope``, preserving input order."""
+def filter_tools(
+    tools: Sequence[ToolDef],
+    scope: ToolScope,
+    *,
+    preserve_names: Collection[str] = (),
+) -> list[ToolDef]:
+    """Filter ``tools`` according to ``scope``, preserving input order.
+
+    ``preserve_names`` only keeps tools during ``read_only`` mode (e.g. ``task``
+    delegation to read-only subagents); ``allowlist`` already explicitly lists
+    the allowed tool names.
+    """
     if scope.mode == "all":
         return list(tools)
     if scope.mode == "read_only":
-        return [tool for tool in tools if tool.read_only]
+        preserved = frozenset(preserve_names)
+        return [tool for tool in tools if tool.read_only or tool.name in preserved]
     return [
         tool
         for tool in tools

@@ -147,3 +147,11 @@ def test_format_voice_status() -> None:
     assert "listening" in format_voice_status("listening")
     assert "PTT" in format_voice_status("ptt_held")
     assert "speaking" in format_voice_status("speaking", level_db=-20.0)
+
+
+def test_format_mode_badge() -> None:
+    from monkeybot_cli.chat_status_bar import format_mode_badge
+
+    assert format_mode_badge(None) == ""
+    assert format_mode_badge("   ") == ""
+    assert format_mode_badge("plan") == "[cyan]◆ plan[/]"

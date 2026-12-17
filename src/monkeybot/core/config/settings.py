@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -122,6 +123,52 @@ class SubagentSettings:
 
 
 _DEFAULT_SUBAGENT_SETTINGS = SubagentSettings()
+
+
+_MODE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
+
+
+@dataclass(frozen=True)
+class SessionModeConfig:
+    """Configuration for a single named primary session mode."""
+
+    name: str
+    description: str = ""
+    agent_md: str | None = None
+    tool_scope: ToolScope = ALL_TOOLS
+    skills: tuple[str, ...] | None = None
+    allow_task: bool = True
+    allowed_subagents: tuple[str, ...] | None = None
+    verification_gate: bool | None = None
+
+
+@dataclass(frozen=True)
+class ModesConfig:
+    """YAML-only ``modes:`` section for mid-session primary mode switching."""
+
+    default: str | None = None
+    definitions: tuple[SessionModeConfig, ...] = ()
+
+    @property
+    def is_active(self) -> bool:
+        """True when at least one session mode is configured."""
+        return bool(self.definitions)
+
+    def get(self, name: str | None) -> SessionModeConfig | None:
+        """Return matching mode definition by name, or ``None``."""
+        if not name:
+            return None
+        for mode in self.definitions:
+            if mode.name == name:
+                return mode
+        return None
+
+    def names(self) -> tuple[str, ...]:
+        """Ordered mode names."""
+        return tuple(mode.name for mode in self.definitions)
+
+
+_DEFAULT_MODES_CONFIG = ModesConfig()
 
 
 # Rank order is the source of truth. `steer` is reserved for an optional later
@@ -681,6 +728,177 @@ def get_subagent_registry(
     if config is not None:
         return dict(config.subagents)
     return _persona_registry(get_subagent_configs(config_path))
+
+
+def _modes_section(doc: dict[str, Any]) -> dict[str, Any]:
+    """Return the ``modes:`` mapping, or empty dict when absent."""
+    section = doc.get("modes")
+    if section is None:
+        return {}
+    if not isinstance(section, dict):
+        raise ConfigError(f"modes must be a mapping, got {type(section).__name__}")
+    return section
+
+
+def _parse_mode_str_list(raw: Any, label: str) -> tuple[str, ...] | None:
+    """Parse an optional list of non-empty strings, preserving order and deduplicating."""
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ConfigError(f"{label} must be a list of strings, got {raw!r}")
+    out: list[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise ConfigError(f"{label}[{idx}] must be a non-empty string, got {item!r}")
+        cleaned = item.strip()
+        if cleaned not in seen:
+            seen.add(cleaned)
+            out.append(cleaned)
+    return tuple(out)
+
+
+def modes_config_from_section(
+    section: dict[str, Any],
+    *,
+    subagents: Mapping[str, SubagentConfig] | None = None,
+) -> ModesConfig:
+    """Parse and cross-validate a ``modes:`` YAML mapping into :class:`ModesConfig`."""
+    if not section:
+        return _DEFAULT_MODES_CONFIG
+
+    raw_defs = section.get("definitions")
+    if raw_defs is None:
+        raw_defs = []
+    if not isinstance(raw_defs, list):
+        raise ConfigError(f"modes.definitions must be a list, got {type(raw_defs).__name__}")
+
+    definitions: list[SessionModeConfig] = []
+    seen_names: set[str] = set()
+    for idx, entry in enumerate(raw_defs):
+        if not isinstance(entry, dict):
+            raise ConfigError(
+                f"modes.definitions[{idx}] must be a mapping, got {type(entry).__name__}"
+            )
+        raw_name = entry.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            raise ConfigError(f"modes.definitions[{idx}].name must be a non-empty string")
+        name = raw_name.strip()
+        if not _MODE_NAME_RE.match(name):
+            raise ConfigError(f"modes.definitions[{idx}].name {name!r} must match [a-z0-9_-]+")
+        if name in seen_names:
+            raise ConfigError(f"Duplicate mode name in monkeybot.yaml: {name!r}")
+        seen_names.add(name)
+
+        raw_desc = entry.get("description")
+        if raw_desc is None:
+            description = ""
+        elif isinstance(raw_desc, str):
+            description = raw_desc.strip()
+        else:
+            raise ConfigError(
+                f"modes.definitions[{name!r}].description must be a string, got {raw_desc!r}"
+            )
+
+        raw_agent_md = entry.get("agent_md")
+        if raw_agent_md is None:
+            agent_md = None
+        elif isinstance(raw_agent_md, str) and raw_agent_md.strip():
+            agent_md = raw_agent_md.strip()
+        else:
+            raise ConfigError(
+                f"modes.definitions[{name!r}].agent_md must be a non-empty string, got {raw_agent_md!r}"
+            )
+
+        tool_scope = parse_tool_scope(
+            entry.get("tools"),
+            field_path=f"modes.definitions[{name!r}].tools",
+            error_cls=ConfigError,
+        )
+        skills = _parse_mode_str_list(
+            entry.get("skills"),
+            f"modes.definitions[{name!r}].skills",
+        )
+
+        raw_allow_task = entry.get("allow_task")
+        if raw_allow_task is None:
+            allow_task = True
+        elif isinstance(raw_allow_task, bool):
+            allow_task = raw_allow_task
+        else:
+            raise ConfigError(
+                f"modes.definitions[{name!r}].allow_task must be true or false, got {raw_allow_task!r}"
+            )
+
+        allowed_subagents = _parse_mode_str_list(
+            entry.get("allowed_subagents"),
+            f"modes.definitions[{name!r}].allowed_subagents",
+        )
+
+        raw_gate = entry.get("verification_gate")
+        if raw_gate is None:
+            verification_gate: bool | None = None
+        elif isinstance(raw_gate, bool):
+            verification_gate = raw_gate
+        else:
+            raise ConfigError(
+                f"modes.definitions[{name!r}].verification_gate must be true or false, got {raw_gate!r}"
+            )
+
+        if subagents is not None and allowed_subagents is not None:
+            for persona_name in allowed_subagents:
+                if persona_name not in subagents:
+                    raise ConfigError(
+                        f"modes.definitions[{name!r}].allowed_subagents references unknown "
+                        f"subagent persona {persona_name!r}"
+                    )
+                if (
+                    tool_scope.mode == "read_only"
+                    and subagents[persona_name].tool_scope.mode != "read_only"
+                ):
+                    raise ConfigError(
+                        f"modes.definitions[{name!r}] uses tools: read_only and cannot allow "
+                        f"non-read-only subagent persona {persona_name!r}"
+                    )
+
+        definitions.append(
+            SessionModeConfig(
+                name=name,
+                description=description,
+                agent_md=agent_md,
+                tool_scope=tool_scope,
+                skills=skills,
+                allow_task=allow_task,
+                allowed_subagents=allowed_subagents,
+                verification_gate=verification_gate,
+            )
+        )
+
+    raw_default = section.get("default")
+    default_mode: str | None
+    if raw_default is None:
+        default_mode = None
+    elif not isinstance(raw_default, str) or not raw_default.strip():
+        raise ConfigError(f"modes.default must be a non-empty string, got {raw_default!r}")
+    else:
+        default_mode = raw_default.strip()
+        if default_mode not in seen_names:
+            raise ConfigError(f"modes.default references unknown mode {default_mode!r}")
+
+    return ModesConfig(default=default_mode, definitions=tuple(definitions))
+
+
+def get_modes_config(
+    config_path: str | None = None,
+    *,
+    config: RuntimeConfig | None = None,
+) -> ModesConfig:
+    """``modes:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
+    if config is not None:
+        return config.modes
+    _, doc = load_monkeybot_yaml_dict(config_path)
+    subagents = get_subagent_registry(config_path)
+    return modes_config_from_section(_modes_section(doc), subagents=subagents)
 
 
 def _verifier_section(doc: dict[str, Any]) -> dict[str, Any]:

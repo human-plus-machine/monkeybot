@@ -70,7 +70,7 @@ def test_subagent_lifecycle_durable_classification() -> None:
 
 
 def test_file_change_round_trip_keeps_from_path() -> None:
-    from monkeybot.core.runtime.events import FileChange
+    from monkeybot.core.runtime.events import FileChange, SessionModeChanged
 
     moved = FileChange(
         request_id="r1",
@@ -96,6 +96,16 @@ def test_file_change_round_trip_keeps_from_path() -> None:
     assert event_from_json(event_to_json(moved)) == moved
     assert event_from_json(event_to_json(created)) == created
     assert "from_path" not in json.loads(event_to_json(created))
+    mode_ev = SessionModeChanged(
+        request_id="",
+        session_id="s1",
+        previous_mode="plan",
+        mode="agent",
+        reason="user",
+    )
+    assert is_durable_event(mode_ev)
+    assert "SessionModeChanged" in DURABLE_EVENT_KINDS
+    assert event_from_json(event_to_json(mode_ev)) == mode_ev
 
 
 def test_assistant_text_ended_roundtrip_with_text() -> None:

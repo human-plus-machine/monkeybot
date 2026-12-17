@@ -24,6 +24,7 @@ from monkeybot.core.runtime.events import (
     Error,
     FrontendToolRequestEvent,
     GroundingEvent,
+    SessionModeChanged,
     ThinkingBlockComplete,
     ThinkingBlockDelta,
     ToolCallResult,
@@ -232,6 +233,8 @@ class ChatSessionController:
         )
         self.usage = UsageStore()
         self.session_id: str | None = None
+        self.active_mode: str | None = None
+        self.available_modes: list[dict[str, Any]] = []
         self.stream_error = False
         self.transcript_dir: str | None = None
         self._client: httpx.AsyncClient | None = None
@@ -297,6 +300,7 @@ class ChatSessionController:
         self._start_idle_watch()
         self._emit("session_ready", session_id=self.session_id)
         self._emit("connection_state", state="connected")
+        await self._sync_mode()
         await self._emit_transcript_backfill()
 
     async def _create_session(self) -> None:
@@ -639,6 +643,9 @@ class ChatSessionController:
                 evt = self._decode_event(payload)
                 if evt is None:
                     continue
+                if isinstance(evt, SessionModeChanged):
+                    self._on_session_mode_changed(evt)
+                    continue
                 rid = getattr(evt, "request_id", "") or ""
                 if not rid or rid in self._abandoned:
                     continue
@@ -667,6 +674,10 @@ class ChatSessionController:
 
     async def _dispatch_turn_event(self, evt: Any, request_id: str, state: _TurnState) -> None:
         evt_rid = getattr(evt, "request_id", "") or ""
+
+        if isinstance(evt, SessionModeChanged):
+            self._on_session_mode_changed(evt)
+            return
 
         if isinstance(evt, _HITL_TYPES):
             if evt_rid and evt_rid != request_id:
@@ -966,6 +977,91 @@ class ChatSessionController:
             return
         await self._fetch_usage()
 
+    def _on_session_mode_changed(self, evt: SessionModeChanged) -> None:
+        self.active_mode = evt.mode or None
+        self._emit("mode_changed", mode=self.active_mode, previous_mode=evt.previous_mode)
+
+    @staticmethod
+    def _extract_error_message(resp: httpx.Response) -> str | None:
+        try:
+            body = resp.json()
+        except ValueError:
+            return None
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict) and isinstance(err.get("message"), str):
+                return err["message"]
+        return None
+
+    async def _sync_mode(self) -> None:
+        if self._client is None or self.session_id is None:
+            return
+        try:
+            data = await self.get_mode()
+        except RuntimeError:
+            self.active_mode = None
+            self.available_modes = []
+            self._emit("mode_changed", mode=None, previous_mode=None)
+            return
+        self._emit("mode_changed", mode=data.get("mode"), previous_mode=None)
+
+    async def get_mode(self) -> dict[str, Any]:
+        """Fetch current session mode and configured available modes."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        try:
+            resp = await self._client.get(f"{self.base}/sessions/{self.session_id}/mode")
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Mode query", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid mode response payload")
+        mode_raw = data.get("mode")
+        self.active_mode = str(mode_raw) if isinstance(mode_raw, str) and mode_raw else None
+        avail_raw = data.get("available_modes")
+        self.available_modes = (
+            [item for item in avail_raw if isinstance(item, dict)]
+            if isinstance(avail_raw, list)
+            else []
+        )
+        return data
+
+    async def set_mode(self, mode: str) -> dict[str, Any]:
+        """Switch session operating mode while idle."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        target = mode.strip()
+        if not target:
+            raise RuntimeError("Mode name required")
+        try:
+            resp = await self._client.put(
+                f"{self.base}/sessions/{self.session_id}/mode",
+                json={"mode": target, "reason": "user"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPStatusError as exc:
+            detail = self._extract_error_message(exc.response)
+            if detail:
+                raise RuntimeError(detail) from exc
+            raise RuntimeError(format_http_error("Mode switch", exc)) from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Mode switch", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid mode response payload")
+        prev = self.active_mode
+        mode_raw = data.get("mode")
+        self.active_mode = str(mode_raw) if isinstance(mode_raw, str) and mode_raw else None
+        avail_raw = data.get("available_modes")
+        self.available_modes = (
+            [item for item in avail_raw if isinstance(item, dict)]
+            if isinstance(avail_raw, list)
+            else []
+        )
+        self._emit("mode_changed", mode=self.active_mode, previous_mode=prev)
+        return data
+
     async def _teardown_stream(self) -> None:
         if self._hitl_future is not None and not self._hitl_future.done():
             self._hitl_future.set_result(HitlAnswer(cancelled=True))
@@ -1006,6 +1102,7 @@ class ChatSessionController:
         self._start_idle_watch()
         self._emit("session_ready", session_id=self.session_id)
         self._emit("connection_state", state="connected")
+        await self._sync_mode()
 
     async def resume_session(self, session_id: str) -> None:
         """Switch to an existing (or recreated) session id and backfill transcript."""
@@ -1020,6 +1117,7 @@ class ChatSessionController:
         self._start_idle_watch()
         self._emit("session_ready", session_id=self.session_id)
         self._emit("connection_state", state="connected")
+        await self._sync_mode()
         await self._emit_transcript_backfill()
 
     @property

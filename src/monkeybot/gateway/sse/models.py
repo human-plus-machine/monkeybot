@@ -60,6 +60,11 @@ class CreateSessionRequest(BaseModel):
         max_length=200,
         description="Model id for the chosen provider. None → server env default.",
     )
+    mode: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Initial session operating mode from monkeybot.yaml modes.definitions.",
+    )
 
     @field_validator("session_id")
     @classmethod
@@ -97,6 +102,11 @@ class ReplyRequest(ReplyBodyFields):
     """POST /sessions/{id}/reply body."""
 
     request_id: str
+    mode: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional mode switch applied when idle before starting this turn.",
+    )
 
 
 class SteerRequest(ReplyBodyFields):
@@ -292,6 +302,29 @@ class SetActiveBranchRequest(BaseModel):
     """PUT /sessions/{id}/branches/active body."""
 
     branch_id: str = Field(min_length=1, max_length=64)
+
+
+class ModeDefinitionResponse(BaseModel):
+    """One configured session mode advertised by GET/PUT /sessions/{id}/mode."""
+
+    name: str
+    description: str = ""
+    tools: str | list[str] | None = None
+    allow_task: bool = True
+
+
+class SessionModeResponse(BaseModel):
+    """GET and PUT /sessions/{id}/mode response."""
+
+    mode: str | None = None
+    available_modes: list[ModeDefinitionResponse] = Field(default_factory=list)
+
+
+class SetSessionModeRequest(BaseModel):
+    """PUT /sessions/{id}/mode body."""
+
+    mode: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="user", max_length=64)
 
 
 class ChatTitleRequest(BaseModel):

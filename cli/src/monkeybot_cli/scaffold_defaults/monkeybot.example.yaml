@@ -173,6 +173,23 @@ subagents:
   #     agent_md: ./monkeybot_config/agents/reviewer.md
   #     tools: read_only
 
+# Primary operating modes (YAML-only; mid-session switchable via GET/PUT /sessions/{id}/mode and /mode).
+# Omit this section if your agent only uses the single default AGENT.md.
+# modes:
+#   default: agent
+#   definitions:
+#     - name: agent
+#       description: "Full-capability coding & task execution mode."
+#       agent_md: ./monkeybot_config/AGENT.md
+#       allow_task: true
+#     - name: plan
+#       description: "Read-only research and planning mode."
+#       agent_md: ./monkeybot_config/modes/plan.md
+#       tools: read_only
+#       allow_task: true
+#       allowed_subagents: [researcher]
+#       verification_gate: false
+
 tools:
   # Substrings blocked in tool arguments. YAML only (MONKEYBOT_TOOL_DENIED_PATTERNS is ignored).
   # Omitted applies rm -rf, /etc/passwd, and DROP TABLE. An empty list disables the check.

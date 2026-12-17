@@ -42,6 +42,7 @@ from monkeybot.core.config.runtime_env import (
 )
 from monkeybot.core.config.settings import (
     ConfigError,
+    ModesConfig,
     SubagentConfig,
     auto_schema_enabled_from_config,
     get_provider_config,
@@ -62,12 +63,17 @@ from monkeybot.core.config.snapshot import (
     resolve_todo_list_enabled,
     resolve_tool_denied_patterns,
 )
-from monkeybot.core.context import LoopsToolRegistry, TurnContext, build_context
+from monkeybot.core.context import (
+    LoopsToolRegistry,
+    TurnContext,
+    build_context,
+    resolve_mode_overrides,
+)
 from monkeybot.core.context.common import text_from_blocks
 from monkeybot.core.context.slash_skills import apply_invoked_skill
 from monkeybot.core.hooks import HookEvent, HookManager
 from monkeybot.core.hooks.evidence_guard import EvidencePathGuard
-from monkeybot.core.layout import AgentLayout, resolve_agent_path
+from monkeybot.core.layout import AgentLayout, resolve_agent_path, resolve_agent_root
 from monkeybot.core.llm.provider import (
     Done,
     Message,
@@ -113,6 +119,7 @@ from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, scripted
 from monkeybot.core.tools.background_jobs import jobs_killed_at_turn_end_error
 from monkeybot.core.tools.change_recorder import UndoNoteHook
 from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
+from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.grant_store import build_grants_persist_hook
 from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector, ToolInspector
 from monkeybot.core.tools.loop_inspector import LoopStartInspector
@@ -1352,6 +1359,49 @@ class GatewayLoopPort:
                 return
 
             agent_path = _default_agent_path(bus)
+            modes_cfg = cfg.modes if cfg is not None else ModesConfig()
+            mode_cfg = modes_cfg.get(bus.active_mode)
+            if mode_cfg is None and bus.active_mode is not None:
+                logger.warning(
+                    "active_mode %r not found in config; falling back to default mode",
+                    bus.active_mode,
+                )
+                mode_cfg = modes_cfg.get(modes_cfg.default)
+                bus.active_mode = mode_cfg.name if mode_cfg is not None else None
+            elif mode_cfg is None and modes_cfg.default is not None:
+                mode_cfg = modes_cfg.get(modes_cfg.default)
+                if mode_cfg is not None:
+                    bus.active_mode = mode_cfg.name
+
+            if mode_cfg is not None:
+                agent_root = resolve_agent_root(
+                    config_path=cfg.source_path if cfg is not None else None
+                )
+                resolved_mode = resolve_mode_overrides(
+                    mode_cfg,
+                    default_agent_md_path=agent_path,
+                    agent_root=agent_root,
+                    subagent_registry=subagent_registry,
+                )
+                effective_agent_path = resolved_mode.agent_md_path
+                effective_tool_scope = resolved_mode.tool_scope
+                effective_include_task = resolved_mode.include_task_tool
+                effective_subagents = resolved_mode.subagent_registry
+                effective_skill_names = resolved_mode.skill_names
+                effective_gate_override = resolved_mode.verification_gate_override
+                effective_restrict_subagents = resolved_mode.restrict_subagents
+                effective_preserved_tools = resolved_mode.preserved_scope_tools
+                active_mode_name: str | None = mode_cfg.name
+            else:
+                effective_agent_path = agent_path
+                effective_tool_scope = ALL_TOOLS
+                effective_include_task = True
+                effective_subagents = subagent_registry
+                effective_skill_names = None
+                effective_gate_override = None
+                effective_restrict_subagents = False
+                effective_preserved_tools = frozenset()
+                active_mode_name = None
 
             workspace_root, skills_resolved, artifacts_resolved = _resolved_workspace_paths(cfg)
 
@@ -1367,7 +1417,7 @@ class GatewayLoopPort:
                         model=model_name,
                         provider=provider.name,
                         workspace_root=str(workspace_root),
-                        agent_md=str(agent_path),
+                        agent_md=str(effective_agent_path),
                         context_window_tokens=_env_context_window_tokens(),
                         memory_on=gateway_runtime.memory is not None,
                         mcp_catalog=mcp.catalog_names() if mcp is not None else [],
@@ -1429,18 +1479,19 @@ class GatewayLoopPort:
                     thread_id,
                     request_id,
                     session_id=session_id,
-                    agent_md_path=agent_path,
+                    agent_md_path=effective_agent_path,
                     memory=getattr(serving.state, "memory", None),
                     skills_path=skills_resolved,
                     mcp_client=mcp,
                     model=model_name,
+                    include_task_tool=effective_include_task,
                     cancelled=cancel_event,
                     context_window_tokens=context_window_tokens(cfg),
                     workspace_root=workspace_root,
                     sse_bus=bus,
                     event_publisher=_SessionBusEventPublisher(bus),
                     extra_tools=extra_tools,
-                    subagent_registry=subagent_registry,
+                    subagent_registry=effective_subagents,
                     scheduled_loops_available=loops_available,
                     loops_advertised=loops_advertised,
                     todo_store=todo_store,
@@ -1450,6 +1501,7 @@ class GatewayLoopPort:
                     goal_ledger=gateway_runtime.goal_ledger,
                     verdict_mailbox=gateway_runtime.verdict_mailbox,
                     read_ledger=read_ledger,
+                    skill_names=effective_skill_names,
                     mcp_visibility=bus.mcp_visibility,
                     background_tasks_available=True,
                     background_runs_view=supervisor.snapshot_text,
@@ -1457,6 +1509,11 @@ class GatewayLoopPort:
                     background_jobs_view=(
                         None if session_jobs is None else session_jobs.snapshot_text
                     ),
+                    tool_scope=effective_tool_scope,
+                    active_mode=active_mode_name,
+                    verification_gate_override=effective_gate_override,
+                    restrict_subagents=effective_restrict_subagents,
+                    preserved_scope_tools=effective_preserved_tools,
                 )
                 seed_turn_grants(ctx, bus)
             except Exception as exc:
@@ -1504,7 +1561,7 @@ class GatewayLoopPort:
                 scheduled_loop_store=(
                     storage_backend.scheduled_loops() if storage_backend is not None else None
                 ),
-                subagent_registry=subagent_registry,
+                subagent_registry=effective_subagents,
                 loops_registry=loops_registry,
                 config=cfg,
                 grants_path=grants_path,

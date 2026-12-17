@@ -42,6 +42,7 @@ from monkeybot.core.config.runtime_env import (
     ENV_TIERS,
     FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
+    MODES_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
     SCHEDULER_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
@@ -75,17 +76,22 @@ from monkeybot.core.config.settings import (
     CodingConfig,
     ConfigError,
     GoalsConfig,
+    ModesConfig,
     SubagentConfig,
     SubagentSettings,
     VerifierConfig,
     WspConfig,
     _coding_section,
     _goals_section,
+    _modes_section,
     _parse_subagent_entries,
     _persona_registry,
     _subagents_section,
     _verifier_section,
     _wsp_section,
+)
+from monkeybot.core.config.settings import (
+    modes_config_from_section as _modes_config_from_section,
 )
 from monkeybot.core.config.settings import (
     coding_config_from_section as _coding_config_from_section,
@@ -271,6 +277,7 @@ class RuntimeConfig:
     coding: CodingConfig = field(default_factory=CodingConfig)
     goals: GoalsConfig = field(default_factory=GoalsConfig)
     wsp: WspConfig = field(default_factory=WspConfig)
+    modes: ModesConfig = field(default_factory=ModesConfig)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "env_values", MappingProxyType(dict(self.env_values)))
@@ -655,6 +662,7 @@ def build_runtime_config(
     coding = _parse_coding(merged)
     goals = _parse_goals(merged)
     wsp = _parse_wsp(merged)
+    modes = _parse_modes(merged, subagents=subagents)
     return RuntimeConfig(
         revision=revision,
         digest=digest,
@@ -688,6 +696,7 @@ def build_runtime_config(
         coding=coding,
         goals=goals,
         wsp=wsp,
+        modes=modes,
     )
 
 
@@ -750,6 +759,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.wsp != new.wsp:
         changed_content.add("wsp")
         changed_env.add(WSP_DIFF_KEY)
+    if old.modes != new.modes:
+        changed_content.add("modes")
+        changed_env.add(MODES_DIFF_KEY)
     if old.memory.enabled != new.memory.enabled:
         changed_content.add("memory")
         changed_env.add(MEMORY_ENABLED_DIFF_KEY)
@@ -809,6 +821,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.REBUILD)
     if WSP_DIFF_KEY in changed_env:
         # Both consumers read ``ctx.config.wsp`` per call; the next turn picks it up.
+        tiers.add(ConfigTier.HOT)
+    if MODES_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
     return ConfigDiff(
         noop=False,
@@ -1352,6 +1366,11 @@ def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
     except ConfigError as exc:
         logger.error("Ignoring invalid coding section during snapshot load: %s", exc)
         return CodingConfig()
+
+
+def _parse_modes(doc: Mapping[str, Any], *, subagents: Mapping[str, SubagentConfig]) -> ModesConfig:
+    """Parse ``modes:`` for the snapshot (raises :class:`ConfigError` so reload fails closed)."""
+    return _modes_config_from_section(_modes_section(dict(doc)), subagents=subagents)
 
 
 __all__ = [
