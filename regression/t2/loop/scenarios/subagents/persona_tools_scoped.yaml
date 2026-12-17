@@ -1,0 +1,41 @@
+id: regression/t2/loop/scenarios/subagents/persona_tools_scoped
+case: T2-SUB-19
+description: Persona tools scope reaches the child envelope via SubagentEnvelope.tools
+mode: scripted
+driver: loop
+executor: real
+messages:
+- Ask the explorer persona
+config:
+  env:
+    MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
+  subagents:
+    personas:
+    - name: explorer
+      description: Read-only codebase explorer
+      agent_md: regression/t4/agent/monkeybot_config/AGENT.md
+      tools:
+      - read_file
+      - grep
+script:
+- - type: tool_call
+    call_id: c1
+    name: task
+    args:
+      task: echo
+      subagent_type: explorer
+  - type: done
+- - type: text
+    text: Scoped tools forwarded.
+  - type: done
+assertions:
+  required_tools:
+  - task
+  turn_completed: true
+  workspace_command_passes:
+  - |
+    python -c "import json
+    from pathlib import Path
+    data = json.loads(Path('child_echo.json').read_text())
+    assert data['envelope'].get('tools') == ['read_file', 'grep'], data"

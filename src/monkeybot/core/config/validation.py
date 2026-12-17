@@ -245,6 +245,20 @@ def _validate_memory_backend(doc: dict[str, Any]) -> None:
     )
 
 
+def _validate_subagents(doc: dict[str, Any]) -> None:
+    from monkeybot.core.config.settings import (
+        _parse_subagent_entries,
+        _persona_registry,
+        _subagents_section,
+        subagent_settings_from_section,
+    )
+
+    section = _subagents_section(doc)
+    subagent_settings_from_section(section)
+    entries = _parse_subagent_entries(section.get("personas"))
+    _persona_registry(entries)
+
+
 def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | None = None) -> None:
     """Validate a parsed monkeybot.yaml document (new schema).
 
@@ -270,6 +284,7 @@ def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | No
     _validate_harness_mode(doc)
     _validate_realtime_config(doc)
     _validate_pricing(doc)
+    _validate_subagents(doc)
 
     flat: dict[str, str] = {}
     if isinstance(model, dict) and model.get("provider"):

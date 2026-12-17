@@ -419,6 +419,43 @@ def test_subagent_settings_included_in_snapshot_and_diff(
     assert get_subagent_settings(config=reloaded).max_turns == 9
 
 
+def test_subagent_persona_tools_included_in_snapshot_and_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monkeybot.core.tools.scope import READ_ONLY_TOOLS, ToolScope
+
+    monkeypatch.chdir(tmp_path)
+    yaml_path = _write_yaml(
+        tmp_path,
+        "model:\n  provider: fake\n"
+        "subagents:\n"
+        "  personas:\n"
+        "    - name: explorer\n"
+        "      description: Explore\n"
+        "      tools: [read_file, grep]\n",
+    )
+    apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+    pinned = get_config_store().current()
+    assert pinned.subagents["explorer"].tool_scope == ToolScope(
+        mode="allowlist", allowlist=("read_file", "grep")
+    )
+
+    yaml_path.write_text(
+        "model:\n  provider: fake\n"
+        "subagents:\n"
+        "  personas:\n"
+        "    - name: explorer\n"
+        "      description: Explore\n"
+        "      tools: read_only\n",
+        encoding="utf-8",
+    )
+    reloaded, diff = get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    assert not diff.noop
+    assert "subagents.*" in diff.changed_env_keys
+    assert ConfigTier.REBUILD in diff.tiers
+    assert reloaded.subagents["explorer"].tool_scope == READ_ONLY_TOOLS
+
+
 def test_verifier_included_in_snapshot_and_diff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

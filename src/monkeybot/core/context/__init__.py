@@ -22,6 +22,7 @@ from monkeybot.core.memory.subsystem import MemorySubsystem
 from monkeybot.core.runtime.events import AgentEvent
 from monkeybot.core.tools.background_jobs import DEFAULT_MAX_JOB_SECONDS
 from monkeybot.core.tools.read_ledger import FileReadLedger
+from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, filter_tools
 from monkeybot.core.tools.types import ToolExecutionResult
 from monkeybot.core.tools.workspace_service import AGENT_READ_DEFAULT_LINES
 from monkeybot.core.types.types_tools import ToolDef
@@ -190,6 +191,8 @@ class TurnContext:
     session: str | None = None
     """Chat session when it differs from ``thread_id`` (a conversation branch's
     history thread); read it through :attr:`session_id`."""
+    tool_scope: ToolScope = ALL_TOOLS
+    """Active tool scope for this turn (``ALL_TOOLS`` = unrestricted)."""
 
     @property
     def session_id(self) -> str:
@@ -529,7 +532,7 @@ def refresh_tools_after_mcp_change(
     rebuilt = kept + _visible_mcp_tools(mcp_client, ctx.mcp_visibility)
     if _any_mcp_connected(mcp_client, ctx.mcp_visibility):
         rebuilt.extend(MCP_PROGRESSIVE_META_TOOL_DEFS)
-    ctx.tools[:] = rebuilt
+    ctx.tools[:] = filter_tools(rebuilt, ctx.tool_scope)
     return ctx
 
 
@@ -566,7 +569,7 @@ def refresh_tools_after_loops_change(
     kept = [t for t in ctx.tools if t.name not in SCHEDULED_LOOP_TOOL_NAMES]
     if loops_advertised:
         kept.extend(SCHEDULED_LOOP_TOOL_DEFS)
-    ctx.tools[:] = kept
+    ctx.tools[:] = filter_tools(kept, ctx.tool_scope)
     return ctx
 
 
@@ -1322,6 +1325,7 @@ async def build_context(
     background_runs_view: Callable[[], str] | None = None,
     background_jobs_view: Callable[[], str] | None = None,
     mcp_visibility: MCPSessionVisibility | None = None,
+    tool_scope: ToolScope = ALL_TOOLS,
 ) -> TurnContext:
     """Assemble a TurnContext from filesystem paths and the MCP client snapshot.
 
@@ -1383,7 +1387,18 @@ async def build_context(
         skills = [skill for skill in skills if skill.name in allowed]
     registry = subagent_registry or {}
     type_names = sorted(registry)
-    personas = tuple((name, registry[name].description) for name in type_names)
+    personas = tuple(
+        (
+            name,
+            (
+                f"[read-only] {registry[name].description}"
+                if registry[name].tool_scope.mode == "read_only"
+                and "[read-only]" not in registry[name].description.lower()
+                else registry[name].description
+            ),
+        )
+        for name in type_names
+    )
     await mcp_client.wait_until_ready()
     catalog_names = normalize_catalog_mcp_names(mcp_client.catalog_names())
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
@@ -1410,6 +1425,7 @@ async def build_context(
         tools.extend(SCHEDULED_LOOP_TOOL_DEFS)
     for ct in extra_tools or []:
         tools.append(ct.tool_def)
+    tools = filter_tools(tools, tool_scope)
     project_instructions = ""
     overview = ""
     if config is not None and workspace_root is not None:
@@ -1448,6 +1464,7 @@ async def build_context(
         session=session_id,
         background_runs_view=background_runs_view,
         background_jobs_view=background_jobs_view,
+        tool_scope=tool_scope,
     )
 
 

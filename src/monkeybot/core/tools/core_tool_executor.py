@@ -132,6 +132,7 @@ from monkeybot.core.tools.grant_store import (
 )
 from monkeybot.core.tools.inspector import norm_run_command_line, parse_run_command
 from monkeybot.core.tools.read_ledger import FileReadLedger, WriteProblem, stamp_of
+from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.sandbox_executor import SandboxConfig, SandboxExecutor
 from monkeybot.core.tools.session_jobs import SessionJobs
 from monkeybot.core.tools.spill_inventory import (
@@ -2246,6 +2247,7 @@ class CoreToolExecutor(ToolExecutorPort):
             sandbox_id=(
                 self._sandbox_session.sandbox_id if self._sandbox_session is not None else None
             ),
+            tools=persona.tool_scope if persona is not None else ALL_TOOLS,
         )
 
         scratch = self._workspace.repo_root / ".monkeybot" / "subagent-runs" / uuid.uuid4().hex

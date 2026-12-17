@@ -14,6 +14,7 @@ from monkeybot.core.config.yaml_loader import (
     resolve_monkeybot_config_path,
 )
 from monkeybot.core.llm.provider import Provider
+from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, parse_tool_scope
 from monkeybot.providers.claude import ClaudeProvider
 from monkeybot.providers.fireworks import FireworksProvider
 from monkeybot.providers.gemini import GeminiProvider
@@ -102,6 +103,7 @@ class SubagentConfig:
     agent_md: str | None = None
     model: str | None = None
     vertex_location: str | None = None
+    tool_scope: ToolScope = ALL_TOOLS
 
 
 @dataclass(frozen=True)
@@ -527,6 +529,12 @@ def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
         if agent_md is not None and not isinstance(agent_md, str):
             logger.warning("Skipping subagent %s: agent_md must be a string", entry.get("name"))
             continue
+        tool_scope = parse_tool_scope(
+            entry.get("tools"),
+            field_path=f"subagents.personas[{entry['name']!r}].tools",
+            forbid_tools=("task",),
+            error_cls=ConfigError,
+        )
         configs.append(
             SubagentConfig(
                 name=entry["name"],
@@ -537,6 +545,7 @@ def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
                 else None,
                 model=entry.get("model"),
                 vertex_location=vloc,
+                tool_scope=tool_scope,
             )
         )
     return configs

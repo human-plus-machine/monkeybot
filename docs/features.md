@@ -483,6 +483,7 @@ pricing:
 
 **How it works:**
 - Parent passes `subagent_type` to select a named persona from `monkeybot.yaml`.
+- Optional per-persona `tools` (`read_only` or an allowlist of tool names / `fnmatch` patterns) scopes `ctx.tools` at context build and refreshes, and `tool_dispatch.py` rejects out-of-scope tool calls with `code="tool_not_in_scope"` (`error_kind="policy"`). Read-only personas are annotated `[read-only]` in the parent's `Subagent personas` listing.
 - Omit `background` to wait for the result in this turn.
 - `background: true` returns immediately with `{status: "running", run_id, child_thread_id}`. The child keeps running after the turn ends. Read it back with `await_task`; stop it with `kill_task`.
 - A session may run `subagents.max_background` background children at once (default 4). Stop on a later turn does not kill them. Deleting the session does.

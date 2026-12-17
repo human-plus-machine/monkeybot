@@ -540,6 +540,7 @@ async def _gate_chunk_calls(
     # Collect ToolResponse blocks for this chunk; merged into
     # ``all_tool_responses`` after every chunk completes.
     chunk_responses: list[ContentBlock] = []
+    active_tool_names = {t.name for t in ctx.tools} if ctx.tool_scope.mode != "all" else None
 
     for call in chunk:
         if cancelled is not None and cancelled.is_set():
@@ -561,6 +562,23 @@ async def _gate_chunk_calls(
                 started_at=started_at,
             )
             result_evt, tool_resp = finish_tool(call, ToolExecutionResult.err(call.parse_error))
+            yield result_evt
+            chunk_responses.append(tool_resp)
+            continue
+
+        if active_tool_names is not None and call.name not in active_tool_names:
+            msg = format_denial(
+                f"Tool '{call.name}' is not available in this persona/mode.",
+                code="tool_not_in_scope",
+                error_kind="policy",
+            )
+            yield _started_event(
+                call,
+                ctx,
+                inspector_decision="deny",
+                started_at=started_at,
+            )
+            result_evt, tool_resp = finish_tool(call, ToolExecutionResult.err(msg))
             yield result_evt
             chunk_responses.append(tool_resp)
             continue

@@ -35,6 +35,7 @@ class WebSearchTool:
             "web_search",
             f"Search the web using {backend.name}. Returns titles, URLs, and text snippets.",
             _WEB_SEARCH_SCHEMA,
+            read_only=True,
         )
 
     async def execute(self, args: dict[str, object]) -> str:
