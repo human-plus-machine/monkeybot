@@ -275,6 +275,10 @@ COMPUTER_ENABLED_DIFF_KEY = "computer.enabled"
 WSP_DIFF_KEY = "wsp.*"
 # Synthetic diff key for ``modes:`` (not in ENV_MAP). Always HOT: read per turn from ctx.config.
 MODES_DIFF_KEY = "modes.*"
+# Synthetic diff key for ``plans:`` (not in ENV_MAP). Always REBUILD: PlanContextHook registers on HookManager.
+PLANS_DIFF_KEY = "plans.*"
+# Synthetic diff key for ``commands:`` (not in ENV_MAP). Always HOT: read per request from RuntimeConfig.
+COMMANDS_DIFF_KEY = "commands.*"
 
 # YAML keys that used to map to env but are retired. Still accepted in the file
 # (no unknown-key rejection), but warn so configs are not silently ignored.

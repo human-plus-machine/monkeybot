@@ -259,10 +259,22 @@ def _validate_subagents(doc: dict[str, Any]) -> dict[str, Any]:
     return _persona_registry(entries)
 
 
-def _validate_modes(doc: dict[str, Any], subagents: dict[str, Any]) -> None:
+def _validate_modes(doc: dict[str, Any], subagents: dict[str, Any]) -> Any:
     from monkeybot.core.config.settings import _modes_section, modes_config_from_section
 
-    modes_config_from_section(_modes_section(doc), subagents=subagents)
+    return modes_config_from_section(_modes_section(doc), subagents=subagents)
+
+
+def _validate_plans(doc: dict[str, Any]) -> None:
+    from monkeybot.core.config.settings import _plans_section, plans_config_from_section
+
+    plans_config_from_section(_plans_section(doc))
+
+
+def _validate_commands(doc: dict[str, Any], modes: Any) -> None:
+    from monkeybot.core.config.settings import _commands_section, commands_config_from_section
+
+    commands_config_from_section(_commands_section(doc), modes=modes)
 
 
 def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | None = None) -> None:
@@ -291,7 +303,9 @@ def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | No
     _validate_realtime_config(doc)
     _validate_pricing(doc)
     subagents = _validate_subagents(doc)
-    _validate_modes(doc, subagents)
+    modes = _validate_modes(doc, subagents)
+    _validate_plans(doc)
+    _validate_commands(doc, modes)
 
     flat: dict[str, str] = {}
     if isinstance(model, dict) and model.get("provider"):

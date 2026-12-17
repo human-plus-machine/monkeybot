@@ -5,11 +5,16 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import lru_cache
+from pathlib import PurePosixPath
+import re
 from typing import Any, Literal
 
 from monkeybot.core.types.types_tools import ToolDef
 
 ScopeMode = Literal["all", "read_only", "allowlist"]
+WRITABLE_CARVE_OUT_TOOLS: frozenset[str] = frozenset({"write_file", "replace_in_file"})
+_WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
 @dataclass(frozen=True)
@@ -17,17 +22,19 @@ class ToolScope:
     """Restricts which tools a turn exposes and allows at dispatch time.
 
     - ``mode == "all"``: unrestricted (default when ``tools`` is omitted).
-    - ``mode == "read_only"``: only tools with ``ToolDef.read_only == True``.
+    - ``mode == "read_only"``: only tools with ``ToolDef.read_only == True`` (plus
+      ``write_file`` / ``replace_in_file`` when ``writable_paths`` is non-empty).
     - ``mode == "allowlist"``: only tools matching ``fnmatchcase`` patterns in ``allowlist``.
     """
 
     mode: ScopeMode = "all"
     allowlist: tuple[str, ...] = ()
+    writable_paths: tuple[str, ...] = ()
 
     @property
     def is_unrestricted(self) -> bool:
-        """True when no tool filtering is active."""
-        return self.mode == "all"
+        """True when no tool or writable-path filtering is active."""
+        return self.mode == "all" and not self.writable_paths
 
     def to_json_value(self) -> str | list[str] | None:
         """Serialize to compact JSON-compatible config value (``None`` for ``all``)."""
@@ -106,6 +113,84 @@ def parse_tool_scope(
     )
 
 
+def validate_writable_paths(
+    raw: Any,
+    *,
+    field_path: str = "writable_paths",
+    error_cls: type[Exception] = ValueError,
+) -> tuple[str, ...]:
+    """Parse and validate workspace-relative write-path glob patterns."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise error_cls(f"{field_path} must be a list of relative glob patterns, got {raw!r}")
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, str) or not item.strip():
+            raise error_cls(
+                f"{field_path}[{idx}] must be a non-empty relative path pattern, got {item!r}"
+            )
+        norm = item.strip().replace("\\", "/")
+        while norm.startswith("./"):
+            norm = norm[2:]
+        if (
+            not norm
+            or norm.startswith("/")
+            or norm.startswith("~")
+            or _WINDOWS_DRIVE_RE.match(norm)
+        ):
+            raise error_cls(
+                f"{field_path}[{idx}] must be workspace-relative (no leading '/', '~', or drive): {item!r}"
+            )
+        if ".." in PurePosixPath(norm).parts:
+            raise error_cls(f"{field_path}[{idx}] must not contain '..' segments: {item!r}")
+        if norm not in seen:
+            seen.add(norm)
+            cleaned.append(norm)
+    return tuple(cleaned)
+
+
+@lru_cache(maxsize=256)
+def _compile_glob_pattern(pattern: str) -> re.Pattern[str]:
+    """Compile a POSIX path glob (supporting ``*``, ``?``, and ``**``) into an anchored regex."""
+    norm = pattern.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    out: list[str] = ["^"]
+    i = 0
+    n = len(norm)
+    while i < n:
+        if norm.startswith("**/", i):
+            out.append("(?:[^/]+/)*")
+            i += 3
+            continue
+        if norm.startswith("**", i):
+            out.append(".*")
+            i += 2
+            continue
+        ch = norm[i]
+        if ch == "*":
+            out.append("[^/]*")
+        elif ch == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(ch))
+        i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def matches_writable_path(rel_posix_path: str, patterns: Sequence[str]) -> bool:
+    """Return True when normalized workspace-relative ``rel_posix_path`` matches any glob in ``patterns``."""
+    clean = rel_posix_path.replace("\\", "/")
+    while clean.startswith("./"):
+        clean = clean[2:]
+    if not clean or clean.startswith("/"):
+        return False
+    return any(_compile_glob_pattern(pat).match(clean) is not None for pat in patterns)
+
+
 def filter_tools(
     tools: Sequence[ToolDef],
     scope: ToolScope,
@@ -114,14 +199,18 @@ def filter_tools(
 ) -> list[ToolDef]:
     """Filter ``tools`` according to ``scope``, preserving input order.
 
-    ``preserve_names`` only keeps tools during ``read_only`` mode (e.g. ``task``
-    delegation to read-only subagents); ``allowlist`` already explicitly lists
-    the allowed tool names.
+    ``preserve_names`` keeps explicit tools during ``read_only`` mode (e.g. ``task``
+    delegation to read-only subagents). When ``writable_paths`` is non-empty on a
+    ``read_only`` scope, ``write_file`` and ``replace_in_file`` are also kept so
+    ``WritablePathsInspector`` can permit scoped writes while ``run_command`` and
+    ``apply_patch`` remain excluded.
     """
     if scope.mode == "all":
         return list(tools)
     if scope.mode == "read_only":
         preserved = frozenset(preserve_names)
+        if scope.writable_paths:
+            preserved = preserved | WRITABLE_CARVE_OUT_TOOLS
         return [tool for tool in tools if tool.read_only or tool.name in preserved]
     return [
         tool
@@ -132,6 +221,8 @@ def filter_tools(
 
 def is_scope_read_only(scope: ToolScope, tools: Sequence[ToolDef] | None = None) -> bool:
     """Return True when ``scope`` guarantees only read-only tools are exposed."""
+    if scope.writable_paths:
+        return False
     if scope.mode == "read_only":
         return True
     if scope.mode == "allowlist" and tools is not None:
