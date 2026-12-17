@@ -1,4 +1,4 @@
-"""deepeval scoring + optional Langfuse score push."""
+"""deepeval scoring."""
 
 from __future__ import annotations
 
@@ -326,58 +326,3 @@ def score_scenario(
     if scores:
         pass_rate = sum(scores.values()) / max(len(scores), 1)
     return scores, details, pass_rate
-
-
-def push_langfuse_scores(
-    turns: list[TurnResult],
-    scores: dict[str, float],
-    pass_rate: float | None,
-) -> None:
-    """Push aggregate scores to Langfuse using the last turn's ``trace_id`` if present."""
-    host = os.environ.get("LANGFUSE_HOST") or os.environ.get("LANGFUSE_BASE_URL")
-    public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
-    secret_key = os.environ.get("LANGFUSE_SECRET_KEY")
-    if not host or not public_key or not secret_key:
-        return
-
-    trace_id = next((t.trace_id for t in reversed(turns) if t.trace_id), None)
-    if not trace_id:
-        _log.info("Langfuse keys set but no trace_id on turns; skipping score push")
-        return
-
-    try:
-        from langfuse import Langfuse
-    except ImportError:
-        return
-
-    try:
-        client = Langfuse(host=host, public_key=public_key, secret_key=secret_key)
-    except TypeError:
-        client = Langfuse(base_url=host, public_key=public_key, secret_key=secret_key)
-
-    for name, val in scores.items():
-        try:
-            client.create_score(
-                name=name,
-                value=float(val),
-                trace_id=trace_id,
-                data_type="NUMERIC",
-            )
-        except Exception as exc:
-            _log.warning("Langfuse create_score(%s): %s", name, exc)
-
-    if pass_rate is not None:
-        try:
-            client.create_score(
-                name="eval_pass_rate",
-                value=float(pass_rate),
-                trace_id=trace_id,
-                data_type="NUMERIC",
-            )
-        except Exception as exc:
-            _log.warning("Langfuse create_score(pass_rate): %s", exc)
-
-    try:
-        client.flush()
-    except Exception as exc:
-        _log.warning("Langfuse flush failed; scores may not have been delivered: %s", exc)
