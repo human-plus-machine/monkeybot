@@ -8,7 +8,6 @@ orchestration runtime.
 Remaining interfaces support backward compatibility.
 """
 
-from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 # ============================================================================
@@ -104,53 +103,3 @@ class SecurityError(MonkeybotError):
     """
 
     pass
-
-
-# ============================================================================
-# Agent Core Interface (for Gateway compatibility)
-# ============================================================================
-
-
-class AgentCoreInterface(ABC):
-    """Contract that Gateway calls.
-
-    This interface defines how external components (Gateway) interact with
-    the agent. Implemented by AgentWrapper in src/core/agent.py.
-
-    Key responsibilities:
-        - Process user messages
-        - Maintain conversation context (implementation-specific storage)
-        - Execute tools/skills
-        - Return formatted responses
-    """
-
-    @abstractmethod
-    async def process_message(self, user_id: str, content: str, trace_id: str) -> str:
-        """Process user message and return response.
-
-        This is the main entry point for all user interactions. The Gateway
-        filters PII before calling this method, so user_id is already hashed
-        and content contains only safe user input.
-
-        Args:
-            user_id: Hashed user identifier (NOT email - already filtered by Gateway)
-            content: Message text (PII already filtered by Gateway)
-            trace_id: Request trace ID for debugging and log correlation
-
-        Returns:
-            Response text to send back to user via Gateway
-
-        Raises:
-            AgentError: If processing fails (LLM error, tool error, etc.)
-
-        Example:
-            >>> agent = build_agent(model, tools)
-            >>> response = await agent.process_message(
-            ...     user_id="abc123",
-            ...     content="What can you help me with?",
-            ...     trace_id="trace_xyz"
-            ... )
-            >>> print(response)
-            "I can help you with..."
-        """
-        pass
