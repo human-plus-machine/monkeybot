@@ -963,33 +963,3 @@ class SQLiteScheduledLoopStore:
         )
         await self._conn.commit()
         return int(cursor.rowcount)
-
-    def row_to_json(self, row: ScheduledLoopRow) -> dict[str, object]:
-        return {
-            "loop_id": row.loop_id,
-            "session_id": row.session_id,
-            "status": row.status,
-            "prompt": row.prompt,
-            "interval_ms": row.interval_ms,
-            "max_ticks": row.max_ticks,
-            "max_runtime_ms": row.max_runtime_ms,
-            "skip_if_busy": row.skip_if_busy,
-            "tick_index": row.tick_index,
-            "next_tick_at_ms": row.next_tick_at_ms,
-            "started_at_ms": row.started_at_ms,
-            "last_tick_at_ms": row.last_tick_at_ms,
-            "last_error": row.last_error,
-            "stop_reason": row.stop_reason,
-            "tick_in_flight": row.tick_in_flight,
-            "kind": row.kind,
-            "objective": row.objective,
-            "consecutive_error_count": row.consecutive_error_count,
-            "budget_tick_start": row.budget_tick_start,
-            "budget_started_at_ms": row.budget_started_at_ms,
-            "wait_reason": row.wait_reason,
-            "wake_at_ms": row.wake_at_ms,
-            "wake_reason": row.wake_reason,
-            "wake_source": row.wake_source,
-            "wake_requested_at_ms": row.wake_requested_at_ms,
-            "completion_evidence": row.completion_evidence,
-        }
