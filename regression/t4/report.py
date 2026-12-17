@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
+import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -71,6 +73,8 @@ from regression.t4.score import (
 from testkit.failure_ledger import LedgerWriter, format_banner
 from testkit.failures.store import display_path
 
+_log = logging.getLogger(__name__)
+
 SUITES_DIR = EVAL_ROOT / "suites"
 DEFAULT_AGENT_URL = "http://127.0.0.1:8080"
 
@@ -91,80 +95,88 @@ async def run_scenario(
     that process's config file. The default gateway (no config, no reload) is ``agent_url``.
     """
     run_id = str(uuid.uuid4())
+    workspace_dir: Path | None = None
     try:
-        scenario, workspace_dir = materialize_workspace(scenario)
-        produced = await run_scenario_live(scenario, agent_url, gateway=gateway)
-        if not isinstance(produced, ScenarioRun):
-            produced = ScenarioRun(list(produced))
-        workspace = agent_workspace_root()
-        attach_transcripts(produced, workspace)
-        turns = list(produced)
-    except Exception as exc:
+        try:
+            scenario, workspace_dir = materialize_workspace(scenario)
+            produced = await run_scenario_live(scenario, agent_url, gateway=gateway)
+            if not isinstance(produced, ScenarioRun):
+                produced = ScenarioRun(list(produced))
+            workspace = agent_workspace_root()
+            attach_transcripts(produced, workspace)
+            turns = list(produced)
+        except Exception as exc:
+            return ScenarioAggregate(
+                scenario_id=scenario.id,
+                description=scenario.description,
+                tags=scenario.tags,
+                status="errored",
+                failure_reason=str(exc),
+            )
+
+        scores, details, pass_rate = await asyncio.to_thread(score_scenario, scenario, turns)
+        reasons = {d["metric"]: d["reason"] for d in details if d.get("reason")}
+        run = EvalRun(
+            run_id=run_id,
+            scenario_id=scenario.id,
+            turns=turns,
+            scores=scores,
+            workspace_dir=workspace_dir,
+            agent_workspace=workspace,
+            session_ids=[turn.session_id for turn in turns if turn.session_id],
+            history_snapshots=list(produced.history_snapshots),
+            system_prompts=list(produced.system_prompts),
+            manifests=list(produced.manifests),
+        )
+        requirement_failures = evaluate_assertions(scenario, run)
+        requirement_failures.extend(live_invariant_failures([t.turn_completes for t in turns]))
+        if judge_expected(scenario) and not scores:
+            requirement_failures.append(
+                "judge_scores_missing: metrics were requested but the judge returned no scores"
+            )
+        usage = run.usage_total()
+        status = "failed" if requirement_failures else "passed"
+
         return ScenarioAggregate(
             scenario_id=scenario.id,
             description=scenario.description,
             tags=scenario.tags,
-            status="errored",
-            failure_reason=str(exc),
+            status=status,
+            messages_count=len(turns),
+            quality_scores=scores,
+            quality_reasons=reasons,
+            pass_rate=pass_rate,
+            latency_ms_total=usage.duration_ms,
+            latency_ms_by_turn=[t.usage.duration_ms for t in turns],
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cached_tokens=usage.cached_tokens,
+            cache_read_tokens=usage.cache_read_tokens,
+            cache_creation_tokens=usage.cache_creation_tokens,
+            cost_usd=usage.cost_usd,
+            tool_calls_count=run.tool_calls_count(),
+            tool_calls_by_name=run.tool_calls_by_name(),
+            tool_errors_count=run.tool_errors_count(),
+            summarizations_count=run.summarizations_count(),
+            subagent_calls_count=run.subagent_calls_count(),
+            trace_ids=[t.trace_id for t in turns if t.trace_id],
+            requirement_failures=requirement_failures,
+            turns=[
+                TurnLog(
+                    input=t.input,
+                    output=t.output,
+                    duration_ms=t.usage.duration_ms,
+                    turn_completes=t.turn_completes,
+                )
+                for t in turns
+            ],
         )
-
-    scores, details, pass_rate = await asyncio.to_thread(score_scenario, scenario, turns)
-    reasons = {d["metric"]: d["reason"] for d in details if d.get("reason")}
-    run = EvalRun(
-        run_id=run_id,
-        scenario_id=scenario.id,
-        turns=turns,
-        scores=scores,
-        workspace_dir=workspace_dir,
-        agent_workspace=workspace,
-        session_ids=[turn.session_id for turn in turns if turn.session_id],
-        history_snapshots=list(produced.history_snapshots),
-        system_prompts=list(produced.system_prompts),
-        manifests=list(produced.manifests),
-    )
-    requirement_failures = evaluate_assertions(scenario, run)
-    requirement_failures.extend(live_invariant_failures([t.turn_completes for t in turns]))
-    if judge_expected(scenario) and not scores:
-        requirement_failures.append(
-            "judge_scores_missing: metrics were requested but the judge returned no scores"
-        )
-    usage = run.usage_total()
-    status = "failed" if requirement_failures else "passed"
-
-    return ScenarioAggregate(
-        scenario_id=scenario.id,
-        description=scenario.description,
-        tags=scenario.tags,
-        status=status,
-        messages_count=len(turns),
-        quality_scores=scores,
-        quality_reasons=reasons,
-        pass_rate=pass_rate,
-        latency_ms_total=usage.duration_ms,
-        latency_ms_by_turn=[t.usage.duration_ms for t in turns],
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        cached_tokens=usage.cached_tokens,
-        cache_read_tokens=usage.cache_read_tokens,
-        cache_creation_tokens=usage.cache_creation_tokens,
-        cost_usd=usage.cost_usd,
-        tool_calls_count=run.tool_calls_count(),
-        tool_calls_by_name=run.tool_calls_by_name(),
-        tool_errors_count=run.tool_errors_count(),
-        summarizations_count=run.summarizations_count(),
-        subagent_calls_count=run.subagent_calls_count(),
-        trace_ids=[t.trace_id for t in turns if t.trace_id],
-        requirement_failures=requirement_failures,
-        turns=[
-            TurnLog(
-                input=t.input,
-                output=t.output,
-                duration_ms=t.usage.duration_ms,
-                turn_completes=t.turn_completes,
-            )
-            for t in turns
-        ],
-    )
+    finally:
+        if workspace_dir is not None and workspace_dir.exists():
+            try:
+                shutil.rmtree(workspace_dir)
+            except OSError:
+                _log.warning("could not remove %s", workspace_dir, exc_info=True)
 
 
 def _build_record(

@@ -29,9 +29,15 @@ _log = logging.getLogger(__name__)
 
 # Evals have no human. A model that stops to ask would otherwise wait forever, so every
 # ask_user prompt gets this answer and the agent must decide or report on its own.
+# A tool confirmation no scenario step claims is denied. Leaving it open waits out
+# pending_response_timeout_sec, and SSE pings keep the runner's read timeout from firing.
 NO_HUMAN_ANSWER = (
     "No one is available to answer questions. Use your best judgment, do not wait for input, "
     "and finish the task, or report clearly why you cannot."
+)
+NO_CONFIRM_REASON = (
+    "No one is available to approve this tool call. Continue with the tools already allowed, "
+    "or report what you could not do."
 )
 
 
@@ -321,6 +327,22 @@ async def _confirm_tool(
         raise RuntimeError(f"tool confirmation HTTP {response.status_code}: {response.text[:500]}")
 
 
+async def _deny_unattended_confirmation(
+    client: httpx.AsyncClient,
+    base: str,
+    session_id: str,
+    tool_call_id: str,
+    timeout: httpx.Timeout,
+) -> None:
+    response = await client.post(
+        f"{base}/sessions/{session_id}/tool-confirmations/{tool_call_id}",
+        json={"approved": False, "reason": NO_CONFIRM_REASON},
+        timeout=timeout,
+    )
+    if not response.is_success:
+        _log.warning("tool confirmation auto-deny failed: HTTP %s", response.status_code)
+
+
 async def _reload_config(
     client: httpx.AsyncClient,
     base: str,
@@ -410,12 +432,22 @@ async def _consume_stream(
                 outcome.error = error
                 outcome.done = True
                 return outcome
-            if due is not None:
+            claimed = due.take(event) if due is not None else []
+            tool_call_id = event.get("tool_call_id")
+            if (
+                event.get("type") == "ToolConfirmationRequest"
+                and tool_call_id
+                and not any(step.action == "confirm_tool" for step in claimed)
+            ):
+                await _deny_unattended_confirmation(
+                    client, base, state.session_id, str(tool_call_id), timeout
+                )
+            if claimed:
                 effect = await _apply_steps(
                     client,
                     base,
                     state.session_id,
-                    due.take(event),
+                    claimed,
                     event,
                     sse_id,
                     gateway,

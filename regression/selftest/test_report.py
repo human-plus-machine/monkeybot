@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from regression.t4.persistence import (
     BaselineFile,
@@ -207,6 +209,47 @@ def test_suite_aggregate_p95_and_means() -> None:
     assert agg.scenario_count == 2
     assert agg.passed_count == 2
     assert agg.mean_quality_by_metric["m"] == 0.75
+
+
+def test_run_scenario_removes_its_fixture_directory() -> None:
+    from regression.t4.models import ScenarioRun
+    from regression.t4.report import run_scenario
+    from regression.t4.scenario_loader import parse_scenario_yaml
+
+    scenario = parse_scenario_yaml(
+        "case: T4-CODE-01\nmode: live\nworkspace_fixture: calc_repo\n"
+        "assertions:\n  metrics: []\n"
+        "messages:\n  - hi\n",
+        sid="coding/demo",
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        dest = root / "eval-coding-demo"
+
+        async def _live(*_args, **_kwargs):
+            assert dest.is_dir()
+            return ScenarioRun()
+
+        with (
+            patch("regression.t4.scenario_loader.agent_workspace_root", return_value=root),
+            patch("regression.t4.report.run_scenario_live", new=AsyncMock(side_effect=_live)),
+        ):
+            aggregate = asyncio.run(run_scenario(scenario, "http://fake"))
+        assert aggregate.status == "passed"
+        assert aggregate.failure_reason is None
+        assert not dest.exists()
+
+        async def _boom(*_args, **_kwargs):
+            assert dest.is_dir()
+            raise RuntimeError("provider down")
+
+        with (
+            patch("regression.t4.scenario_loader.agent_workspace_root", return_value=root),
+            patch("regression.t4.report.run_scenario_live", new=AsyncMock(side_effect=_boom)),
+        ):
+            failed = asyncio.run(run_scenario(scenario, "http://fake"))
+        assert failed.status == "errored"
+        assert not dest.exists()
 
 
 def test_materialize_workspace_copies_fixture_and_substitutes_subdir() -> None:

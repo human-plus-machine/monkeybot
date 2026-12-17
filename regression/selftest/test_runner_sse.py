@@ -203,6 +203,83 @@ def test_tool_result_without_call_id_pairs_with_open_call() -> None:
     assert [c.ok for c in calls] == [False, True]
 
 
+def test_unattended_tool_confirmations_are_denied() -> None:
+    from regression.schema.steps import ConfirmToolStep, EventPredicate
+    from regression.t4 import runner as runner_mod
+
+    posts: list[tuple[str, dict]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/sessions" and request.method == "POST":
+            return httpx.Response(200, json={"session_id": "s1"})
+        if path.endswith("/reply"):
+            return httpx.Response(200, json={"ok": True})
+        if "/tool-confirmations/" in path:
+            posts.append((path, json.loads(request.content)))
+            return httpx.Response(202, json={"ok": True})
+        if path.endswith("/events"):
+            events = [
+                {
+                    "type": "ToolConfirmationRequest",
+                    "tool_call_id": "call-mem",
+                    "tool_name": "run_command",
+                    "arguments": {"argv": ["mempalace", "search", "x"]},
+                    "prompt": "mempalace is not on the allowed-commands list yet.",
+                },
+                {
+                    "type": "ToolConfirmationRequest",
+                    "tool_call_id": "call-loop",
+                    "tool_name": "start_loop",
+                    "arguments": {},
+                    "prompt": "Start scheduled loop?",
+                },
+                {"type": "AssistantDelta", "delta": "ok"},
+                {"type": "TurnComplete", "usage": {}},
+            ]
+            return httpx.Response(
+                200,
+                content=b"".join(_sse_block(e) for e in events),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(path)
+
+    orig = httpx.AsyncClient
+
+    def patched(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig(*args, **kwargs)
+
+    runner_mod.httpx.AsyncClient = patched  # type: ignore[attr-defined]
+    try:
+        scenario = Scenario(
+            id="a",
+            messages=["go"],
+            steps=[
+                ConfirmToolStep(
+                    action="confirm_tool",
+                    decision="approve",
+                    reason="scenario",
+                    when=EventPredicate(event="tool_confirmation", name="start_loop"),
+                )
+            ],
+        )
+        turns = asyncio.run(run_scenario_live(scenario, "http://fake"))
+    finally:
+        runner_mod.httpx.AsyncClient = orig  # type: ignore[attr-defined]
+    assert turns[0].output == "ok"
+    assert posts == [
+        (
+            "/sessions/s1/tool-confirmations/call-mem",
+            {"approved": False, "reason": runner_mod.NO_CONFIRM_REASON},
+        ),
+        (
+            "/sessions/s1/tool-confirmations/call-loop",
+            {"approved": True, "always": False, "reason": "scenario"},
+        ),
+    ]
+
+
 def test_ask_user_prompts_are_answered_so_the_turn_cannot_hang() -> None:
     from regression.t4 import runner as runner_mod
 
