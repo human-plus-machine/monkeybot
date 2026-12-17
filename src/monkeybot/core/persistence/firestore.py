@@ -275,22 +275,6 @@ class FirestoreHistoryStore:
         """This store's summary doc id — see :func:`firestore_summary_doc_id`."""
         return firestore_summary_doc_id(self._agent_scope, thread_id)
 
-    async def _upsert_thread_summary(
-        self,
-        thread_id: str,
-        *,
-        created_at: int,
-        content: str,
-    ) -> None:
-        """Maintain one summary doc per (scope, thread) for indexed ``list_threads`` reads."""
-        thread_ref = self._client.collection(self._threads_collection).document(
-            self._summary_doc_id(thread_id)
-        )
-        await thread_ref.set(
-            _thread_summary_update(thread_id, created_at, content, self._agent_scope),
-            merge=True,
-        )
-
     def _summary_ref(self, thread_id: str) -> Any:
         return self._client.collection(self._threads_collection).document(
             self._summary_doc_id(thread_id)
