@@ -163,11 +163,6 @@ class SandboxSession:
     def note_prewarm_task(self, task: asyncio.Task[None]) -> None:
         self._prewarm_task = task
 
-    def command_view(self) -> tuple[bool, bool, bool]:
-        """``(reused, prewarmed, first)`` for the container about to run a command."""
-        matching = self._sandbox is not None and self._applied == self._desired
-        return matching, self._created_by_prewarm and matching, not self._commanded
-
     def now(self) -> float:
         return self._clock()
 
