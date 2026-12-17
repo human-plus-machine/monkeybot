@@ -2173,6 +2173,39 @@ class CoreToolExecutor(ToolExecutorPort):
 
         subagent_type = _str_arg(args, "subagent_type", "type", "persona")
 
+        if ctx.restrict_subagents or ctx.tool_scope.mode == "read_only":
+            if not subagent_type:
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "policy",
+                        "subagent_type is required in this mode.",
+                        "Pass an allowed read-only subagent_type from the harness Subagent personas list.",
+                        {"field": "subagent_type"},
+                    ),
+                )
+            if subagent_type not in self._subagent_registry:
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "policy",
+                        f"subagent_type {subagent_type!r} is not allowed in this mode.",
+                        "Use a subagent_type from the harness Subagent personas list.",
+                        {"field": "subagent_type", "subagent_type": subagent_type},
+                    ),
+                )
+            candidate = self._subagent_registry[subagent_type]
+            if ctx.tool_scope.mode == "read_only" and candidate.tool_scope.mode != "read_only":
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "policy",
+                        f"subagent_type {subagent_type!r} is not read-only and cannot run in this mode.",
+                        "Use a read-only subagent_type from the harness Subagent personas list.",
+                        {"field": "subagent_type", "subagent_type": subagent_type},
+                    ),
+                )
+
         try:
             expect_files = _parse_expect_files(args)
             for rel in expect_files:

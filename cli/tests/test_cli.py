@@ -367,3 +367,37 @@ def test_new_prompts_for_template_interactively(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
     assert "Choose template" in result.stdout
     assert "coding" in (tmp_path / "monkeybot_config" / "monkeybot.yaml").read_text()
+
+
+def test_validate_checks_mode_agent_md_exists(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / "monkeybot_config"
+    modes_dir = cfg_dir / "modes"
+    modes_dir.mkdir(parents=True)
+    (cfg_dir / "AGENT.md").write_text("# Agent\n", encoding="utf-8")
+    (tmp_path / "skills").mkdir()
+    yaml_path = cfg_dir / "monkeybot.yaml"
+    yaml_path.write_text(
+        "model:\n  provider: fake\n  name: fake\n"
+        "paths:\n"
+        "  agent_md: AGENT.md\n"
+        "  skills_path: skills\n"
+        "  db_url: sqlite:///data/monkeybot.db\n"
+        "  memory_storage_uri: local://memory\n"
+        "modes:\n"
+        "  default: plan\n"
+        "  definitions:\n"
+        "    - name: plan\n"
+        "      agent_md: monkeybot_config/modes/plan.md\n"
+        "      tools: read_only\n",
+        encoding="utf-8",
+    )
+
+    missing_res = _run_cli("validate", "--json", "--cwd", str(tmp_path))
+    assert missing_res.returncode == 1
+    checks = {c["id"]: c for c in json.loads(missing_res.stdout)["checks"]}
+    assert checks["modes.plan.agent_md.exists"]["status"] == "fail"
+
+    (modes_dir / "plan.md").write_text("# Plan\n", encoding="utf-8")
+    ok_res = _run_cli("validate", "--json", "--cwd", str(tmp_path))
+    checks_ok = {c["id"]: c for c in json.loads(ok_res.stdout)["checks"]}
+    assert checks_ok["modes.plan.agent_md.exists"]["status"] == "pass"

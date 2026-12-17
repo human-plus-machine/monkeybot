@@ -29,12 +29,17 @@ from monkeybot.core.attachments.store import (
     AttachmentTooLargeError,
     UnsupportedAttachmentTypeError,
 )
-from monkeybot.core.config.snapshot import context_window_tokens
+from monkeybot.core.config.settings import ModesConfig
+from monkeybot.core.config.snapshot import context_window_tokens, get_config_store
 from monkeybot.core.llm.usage import UsageGranularity
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.persistence.usage_buckets import coerce_granularity, validate_hour_bucket_window
 from monkeybot.core.runtime.context_budget import SUMMARY_TRIGGER_RATIO
-from monkeybot.core.runtime.events import QueuedInputAccepted, event_to_json
+from monkeybot.core.runtime.events import (
+    QueuedInputAccepted,
+    SessionModeChanged,
+    event_to_json,
+)
 from monkeybot.core.runtime.input_admission import (
     AdmissionQueueFullError,
     FollowUpItem,
@@ -63,12 +68,15 @@ from .models import (
     ElicitationPOST,
     FrontendToolResultPOST,
     HealthResponse,
+    ModeDefinitionResponse,
     QueueRequest,
     ReplyBodyFields,
     ReplyRequest,
     ReplyResponse,
     RevertChangesRequest,
+    SessionModeResponse,
     SessionUsageResponse,
+    SetSessionModeRequest,
     SteerRequest,
     ToolConfirmationPOST,
     error_payload_dict,
@@ -233,6 +241,44 @@ def _unblock_voice_calls(request: Request, session_id: str) -> None:
     realtime = getattr(request.app.state, "realtime_manager", None)
     if realtime is not None:
         realtime.end_rewrite(session_id)
+
+
+def _current_modes_config() -> ModesConfig:
+    cfg = get_config_store().current_or_none()
+    return cfg.modes if cfg is not None else ModesConfig()
+
+
+def _validate_mode_name(modes_cfg: ModesConfig, mode: str) -> str:
+    target = mode.strip()
+    if not modes_cfg.is_active:
+        raise APIError(
+            400,
+            "INVALID_MODE",
+            "No session modes are configured in monkeybot.yaml.",
+            uuid.uuid4().hex,
+        )
+    if modes_cfg.get(target) is None:
+        available = ", ".join(modes_cfg.names())
+        raise APIError(
+            400,
+            "INVALID_MODE",
+            f"Unknown mode {target!r}; available modes: {available}",
+            uuid.uuid4().hex,
+        )
+    return target
+
+
+def _mode_response(bus: SessionBus, modes_cfg: ModesConfig) -> SessionModeResponse:
+    available = [
+        ModeDefinitionResponse(
+            name=defn.name,
+            description=defn.description,
+            tools=defn.tool_scope.to_json_value(),
+            allow_task=defn.allow_task,
+        )
+        for defn in modes_cfg.definitions
+    ]
+    return SessionModeResponse(mode=bus.active_mode, available_modes=available)
 
 
 def _schedule_turn(
@@ -727,11 +773,16 @@ def create_app(
             error_message = reserved_thread_id_error(sid)
             if error_message is not None:
                 raise APIError(400, "BAD_REQUEST", error_message, uuid.uuid4().hex)
+        modes_cfg = _current_modes_config()
+        initial_mode = (
+            _validate_mode_name(modes_cfg, body.mode)
+            if body.mode is not None
+            else modes_cfg.default
+        )
         session_provider = None
         session_model = None
         if body.model_provider or body.model_name:
             from monkeybot.core.config.settings import get_provider_config
-            from monkeybot.core.config.snapshot import get_config_store
 
             try:
                 provider_cfg = get_provider_config(
@@ -760,6 +811,7 @@ def create_app(
                 created_at_ms=created_at_ms,
                 provider=session_provider,
                 model_name=session_model,
+                active_mode=initial_mode,
             )
         except SessionAlreadyExistsError:
             raise APIError(
@@ -804,6 +856,66 @@ def create_app(
         )
         return {"ok": True}
 
+    @api.get("/sessions/{session_id}/mode", response_model=SessionModeResponse)
+    async def get_session_mode(
+        session_id: str,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> SessionModeResponse:
+        """Return the active mode and available configured modes for a session."""
+        bus = _require_bus(reg_dep, session_id)
+        return _mode_response(bus, _current_modes_config())
+
+    @api.put("/sessions/{session_id}/mode", response_model=SessionModeResponse)
+    async def put_session_mode(
+        session_id: str,
+        body: SetSessionModeRequest,
+        request: Request,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> SessionModeResponse:
+        """Switch a session's active operating mode while idle."""
+        bus = _require_bus(reg_dep, session_id)
+        modes_cfg = _current_modes_config()
+        target = _validate_mode_name(modes_cfg, body.mode)
+        storage = getattr(request.app.state, "storage", None)
+        lock_id = f"mode:{uuid.uuid4().hex}"
+        _block_voice_calls(request, session_id)
+        try:
+            await _try_acquire_turn(
+                bus=bus,
+                storage=storage,
+                session_id=session_id,
+                request_id=lock_id,
+                busy_is_error=True,
+            )
+            try:
+                if bus.current_request_id is not None:
+                    raise APIError(
+                        409,
+                        "SESSION_BUSY",
+                        "Session already processing a request",
+                        uuid.uuid4().hex,
+                    )
+                prev = bus.active_mode
+                bus.active_mode = target
+                if prev != target:
+                    await bus.publish_data(
+                        event_to_json(
+                            SessionModeChanged(
+                                request_id="",
+                                session_id=session_id,
+                                previous_mode=prev,
+                                mode=target,
+                                reason=body.reason,
+                            )
+                        )
+                    )
+                return _mode_response(bus, modes_cfg)
+            finally:
+                if storage is not None:
+                    await storage.session_turns().release(session_id, lock_id)
+        finally:
+            _unblock_voice_calls(request, session_id)
+
     @api.post("/sessions/{session_id}/reply", response_model=ReplyResponse)
     async def post_reply(
         session_id: str,
@@ -813,6 +925,8 @@ def create_app(
     ) -> ReplyResponse:
         """Accept a user message and schedule the agent loop in the background."""
         bus = _require_bus(reg_dep, session_id)
+        modes_cfg = _current_modes_config()
+        target_mode = _validate_mode_name(modes_cfg, body.mode) if body.mode is not None else None
         storage = getattr(request.app.state, "storage", None)
         await _try_acquire_turn(
             bus=bus,
@@ -823,6 +937,20 @@ def create_app(
         )
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
         bus.current_request_id = body.request_id
+        if target_mode is not None and bus.active_mode != target_mode:
+            prev_mode = bus.active_mode
+            bus.active_mode = target_mode
+            await bus.publish_data(
+                event_to_json(
+                    SessionModeChanged(
+                        request_id=body.request_id,
+                        session_id=session_id,
+                        previous_mode=prev_mode,
+                        mode=target_mode,
+                        reason="reply",
+                    )
+                )
+            )
         _schedule_turn(
             bus=bus,
             loop_ref=request.app.state.loop,

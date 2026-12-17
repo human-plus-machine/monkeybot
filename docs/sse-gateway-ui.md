@@ -41,8 +41,10 @@ Errors use a common envelope:
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/health` | Liveness; returns `{ "status": "ok", "version": "2.0.0" }`. |
-| `POST` | `/sessions` | Create a session. Body (optional): `{ "session_id"?: string, "agent_md"?: string }`. **201** → `{ "session_id", "created_at" }` (`created_at` is Unix ms). **409** `SESSION_ALREADY_EXISTS` if you reuse an existing `session_id`. |
-| `POST` | `/sessions/{session_id}/reply` | Start a user turn. Body: `{ "request_id": string, "message"?: string, "content"?: ContentBlock[] }` — send **either** `message` **or** `content`, not both (message max 32000 chars). **200** → `{ "request_id" }`. See [Multimodal reply](#multimodal-reply) and error codes below. |
+| `POST` | `/sessions` | Create a session. Body (optional): `{ "session_id"?: string, "agent_md"?: string, "mode"?: string }`. **201** → `{ "session_id", "created_at" }` (`created_at` is Unix ms). **400** `INVALID_MODE` if `mode` is not in `modes.definitions`. **409** `SESSION_ALREADY_EXISTS` if you reuse an existing `session_id`. |
+| `GET` | `/sessions/{session_id}/mode` | Return `{ "mode": string \| null, "available_modes": [{ "name", "description", "tools", "allow_task" }] }` from `modes:` in `monkeybot.yaml`. |
+| `PUT` | `/sessions/{session_id}/mode` | Switch the session's active operating mode when idle. Body: `{ "mode": string, "reason"?: string }`. **200** → `SessionModeResponse` + durable `SessionModeChanged` SSE event. **400** `INVALID_MODE` on unknown mode; **409** `SESSION_BUSY` if a turn is running. |
+| `POST` | `/sessions/{session_id}/reply` | Start a user turn. Body: `{ "request_id": string, "message"?: string, "content"?: ContentBlock[], "mode"?: string }` — send **either** `message` **or** `content`, not both (message max 32000 chars); optional `mode` atomically switches mode when idle before scheduling the turn. **200** → `{ "request_id" }`. See [Multimodal reply](#multimodal-reply) and error codes below. |
 | `POST` | `/sessions/{session_id}/attachments` | Upload a session attachment (multipart). Field `file` (required). **201** → `{ attachment_id, mime_type, size_bytes, filename, created_at }`. Disabled when `ATTACHMENTS_ENABLED=false`. See [Attachments upload](#attachments-upload). |
 | `POST` | `/sessions/{session_id}/cancel` | Request cancellation for a turn. Body: `{ "request_id": string }`. **200** empty body on success. |
 | `GET` | `/sessions/{session_id}/usage` | Session aggregates and **last-turn** context hints (see [Session usage endpoint](#session-usage-endpoint)). Optional query: `since` (Unix ms). |
@@ -113,6 +115,7 @@ Common types you will handle in a chat UI:
 | `SystemNotificationEvent` | Toasts / inline system messages (`notification_type`, `msg`). |
 | `AttachmentDescriptor` | Frozen attachment metadata after an upload turn (`attachment_id`, `mime_type`, `filename`, `description`). Emitted once per ref when the turn ends; history stores a text descriptor line. |
 | `ContextSummarizing` / `ContextSummarized` | Context window maintenance (optional UI). |
+| `SessionModeChanged` | Durable event published when the session's primary mode changes (`session_id`, `previous_mode`, `mode`, `reason`). |
 | `SystemPromptSnapshot` | Debug: full system prompt for an inner iteration (`inner_turn`, `text`). When `sections` is present, each entry is one block's `name`, on-wire `chars`, `est_tokens` (characters // 4), and `cap_chars` when that block has a character cap. `tools` is the tool-schema JSON and is not part of `text`. |
 
 The canonical definitions are the `@dataclass` types in `src/monkeybot/core/runtime/events.py`.

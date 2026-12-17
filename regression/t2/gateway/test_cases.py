@@ -1584,3 +1584,106 @@ async def test_delete_todos_clears_finished_list_and_keeps_ids() -> None:
         assert body["items"] == [{"id": "t2", "text": "Fresh task", "status": "pending"}]
         mirror = _todos_mirror(gateway.agent_root, "s-todos")
         assert mirror["next_n"] == 3
+
+
+_MODE_SWITCH_SCRIPT = """\
+- - type: tool_call
+    call_id: ro_read
+    name: read_file
+    args:
+      path: notes.txt
+  - type: tool_call
+    call_id: blocked_write
+    name: write_file
+    args:
+      path: notes.txt
+      content: "blocked\\n"
+  - type: done
+- - type: text
+    text: planned from read-only mode
+  - type: done
+- - type: tool_call
+    call_id: rw_edit
+    name: replace_in_file
+    args:
+      path: notes.txt
+      old_string: initial
+      new_string: updated
+  - type: done
+- - type: text
+    text: applied edit in agent mode
+  - type: done
+"""
+
+
+@pytest.mark.case("T2-GW-25")
+async def test_mid_session_mode_switch_preserves_thread_and_ledger() -> None:
+    """Switch plan -> agent mid-session via PUT /mode preserving history and FileReadLedger."""
+    config: dict[str, Any] = {
+        "subagents": {
+            "personas": [
+                {"name": "explorer", "description": "Read-only inspector", "tools": "read_only"},
+                {"name": "worker", "description": "Full worker"},
+            ]
+        },
+        "modes": {
+            "default": "plan",
+            "definitions": [
+                {
+                    "name": "plan",
+                    "description": "Read-only planning mode",
+                    "agent_md": "./monkeybot_config/modes/plan.md",
+                    "tools": "read_only",
+                    "allow_task": True,
+                    "allowed_subagents": ["explorer"],
+                    "verification_gate": False,
+                },
+                {
+                    "name": "agent",
+                    "description": "Full execution mode",
+                },
+            ],
+        },
+    }
+    async with open_gateway(script=_MODE_SWITCH_SCRIPT, config=config) as gateway:
+        modes_dir = gateway.agent_root / "monkeybot_config" / "modes"
+        modes_dir.mkdir(parents=True, exist_ok=True)
+        (modes_dir / "plan.md").write_text("# Plan Mode Prompt\n", encoding="utf-8")
+        notes = gateway.agent_root / "workspace" / "notes.txt"
+        notes.write_text("initial\n", encoding="utf-8")
+
+        await gateway.create_session("s-modes")
+        async with listening(gateway, "s-modes") as reader:
+            await reader.until("ActiveRequests")
+            turn1 = await _turn(gateway, reader, "s-modes", "r1", "inspect notes and try edit")
+
+            results1 = {f["call_id"]: f for f in turn1 if f.get("type") == "ToolCallResult"}
+            assert results1["ro_read"]["error"] is None
+            assert "initial" in str(results1["ro_read"]["result"])
+            blocked_err = json.loads(str(results1["blocked_write"]["error"]))
+            assert blocked_err["error_kind"] == "policy"
+            assert blocked_err["details"]["code"] == "tool_not_in_scope"
+            assert notes.read_text(encoding="utf-8") == "initial\n"
+
+            switched = await gateway.client.put(
+                "/sessions/s-modes/mode",
+                json={"mode": "agent", "reason": "user"},
+            )
+            assert switched.status_code == 200
+            assert switched.json()["mode"] == "agent"
+            mode_frames = await reader.until("SessionModeChanged")
+            assert mode_frames[-1]["previous_mode"] == "plan"
+            assert mode_frames[-1]["mode"] == "agent"
+
+            turn2 = await _turn(gateway, reader, "s-modes", "r2", "now apply the edit")
+            results2 = {f["call_id"]: f for f in turn2 if f.get("type") == "ToolCallResult"}
+            assert results2["rw_edit"]["error"] is None
+
+        assert notes.read_text(encoding="utf-8") == "updated\n"
+        chat_hist = await gateway.client.get("/api/chat-history/s-modes")
+        assert chat_hist.status_code == 200
+        user_msgs = [m for m in chat_hist.json()["messages"] if m.get("role") == "user"]
+        assert [m.get("text") for m in user_msgs] == [
+            "inspect notes and try edit",
+            "now apply the edit",
+        ]

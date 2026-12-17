@@ -236,6 +236,25 @@ def run_validate(args: argparse.Namespace) -> int:
             message=str(exc).split("\n")[0],
         )
 
+    modes = merged.get("modes")
+    if isinstance(modes, dict) and isinstance(modes.get("definitions"), list):
+        for entry in modes["definitions"]:
+            if not isinstance(entry, dict):
+                continue
+            mname = str(entry.get("name", "") or "").strip()
+            m_agent_md = entry.get("agent_md")
+            if mname and isinstance(m_agent_md, str) and m_agent_md.strip():
+                mp = _resolve_path(base, m_agent_md.strip())
+                check(
+                    report,
+                    id=f"modes.{mname}.agent_md.exists",
+                    category="paths",
+                    severity="error",
+                    passed=mp.is_file(),
+                    message=f"Missing mode agent_md for '{mname}' at {mp}",
+                    field=f"modes.definitions.{mname}.agent_md",
+                )
+
     if isinstance(paths, dict):
         agent_md = str(paths.get("agent_md", ""))
         if agent_md:

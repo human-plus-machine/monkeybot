@@ -35,10 +35,10 @@ def test_catalog_pairing() -> None:
 
 
 def _assert_seed_shape(catalog: Catalog) -> None:
-    assert len(catalog.rows) == 505
+    assert len(catalog.rows) == 509
     filled = [row for row in catalog.rows if row.tests]
-    assert len(filled) == 499
-    assert sum(len(row.tests) for row in filled) == 526
+    assert len(filled) == 503
+    assert sum(len(row.tests) for row in filled) == 530
     ranged = catalog.covering("T4-CODE-05")
     assert ranged is not None and ranged.raw_id == "T4-CODE-04..10"
     earlier = catalog.covering("T4-CODE-03")

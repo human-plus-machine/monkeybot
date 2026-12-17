@@ -190,6 +190,14 @@ class UsageStore:
         )
 
 
+def format_mode_badge(mode: str | None) -> str:
+    """Rich markup mode badge for the chat status bar."""
+    cleaned = (mode or "").strip()
+    if not cleaned:
+        return ""
+    return f"[cyan]◆ {cleaned}[/]"
+
+
 def format_voice_status(state: str, level_db: float | None = None) -> str:
     """Rich markup voice indicator for the chat status bar."""
     labels = {

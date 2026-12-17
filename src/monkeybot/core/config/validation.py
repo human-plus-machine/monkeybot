@@ -245,7 +245,7 @@ def _validate_memory_backend(doc: dict[str, Any]) -> None:
     )
 
 
-def _validate_subagents(doc: dict[str, Any]) -> None:
+def _validate_subagents(doc: dict[str, Any]) -> dict[str, Any]:
     from monkeybot.core.config.settings import (
         _parse_subagent_entries,
         _persona_registry,
@@ -256,7 +256,13 @@ def _validate_subagents(doc: dict[str, Any]) -> None:
     section = _subagents_section(doc)
     subagent_settings_from_section(section)
     entries = _parse_subagent_entries(section.get("personas"))
-    _persona_registry(entries)
+    return _persona_registry(entries)
+
+
+def _validate_modes(doc: dict[str, Any], subagents: dict[str, Any]) -> None:
+    from monkeybot.core.config.settings import _modes_section, modes_config_from_section
+
+    modes_config_from_section(_modes_section(doc), subagents=subagents)
 
 
 def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | None = None) -> None:
@@ -284,7 +290,8 @@ def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | No
     _validate_harness_mode(doc)
     _validate_realtime_config(doc)
     _validate_pricing(doc)
-    _validate_subagents(doc)
+    subagents = _validate_subagents(doc)
+    _validate_modes(doc, subagents)
 
     flat: dict[str, str] = {}
     if isinstance(model, dict) and model.get("provider"):

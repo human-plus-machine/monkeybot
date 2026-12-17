@@ -122,12 +122,13 @@ Do **not** conflate with HITL `ToolConfirmationRequest`. Cancel clears pending s
 
 ### Gateway SSE flow
 
-1. `POST /sessions` → create session
+1. `POST /sessions` → create session (optional `mode` selects an initial entry from `modes.definitions`)
 2. `GET /sessions/{id}/events` → SSE stream
-3. `POST /sessions/{id}/reply` → `start_turn()` (background)
-4. Events: `Thinking`, `AssistantDelta`, `AssistantTextStarted`, `AssistantTextEnded`, `ToolCallStarted`, `ToolCallResult`, `ToolInputDelta`, `ThinkingBlockStarted`, `UserSteered`, `QueuedInputAccepted`, `ContextEpochStarted`, `SystemContextUpdated`, `ContextSummarizing`, `SystemPromptSnapshot`, `TurnComplete`, `Error`
-5. `POST /sessions/{id}/steer` / `queue` → mid-turn inject / idle FIFO (see above)
-6. `POST /sessions/{id}/cancel` → cooperative cancellation (+ clear steer)
+3. `POST /sessions/{id}/reply` → `start_turn()` (background; optional idle-gated `mode` switch before starting)
+4. `GET /sessions/{id}/mode` & `PUT /sessions/{id}/mode` → inspect or switch primary operating mode while idle (emits durable `SessionModeChanged`, swaps `agent_md`, tool scope, skills, subagent allowlist, and optional `verification_gate` while preserving thread history, `todo_list`, and `FileReadLedger`)
+5. Events: `Thinking`, `AssistantDelta`, `AssistantTextStarted`, `AssistantTextEnded`, `ToolCallStarted`, `ToolCallResult`, `ToolInputDelta`, `ThinkingBlockStarted`, `UserSteered`, `QueuedInputAccepted`, `ContextEpochStarted`, `SystemContextUpdated`, `ContextSummarizing`, `SystemPromptSnapshot`, `SessionModeChanged`, `TurnComplete`, `Error`
+6. `POST /sessions/{id}/steer` / `queue` → mid-turn inject / idle FIFO (see above)
+7. `POST /sessions/{id}/cancel` → cooperative cancellation (+ clear steer)
 
 ---
 

@@ -197,6 +197,28 @@ Persona fields:
 | `vertex_location` | no | Vertex location override. `location` is accepted as an alias. |
 | `tools` | no | YAML-only tool scope for this persona. Omit for all default subagent tools; `read_only` keeps only `ToolDef.read_only` tools; or pass a non-empty list of tool names / `fnmatch` patterns (e.g. `[read_file, glob, grep, docs__*]`). `"task"` is forbidden. |
 
+### `modes`
+
+YAML-only (no environment override; hot reload on `modes.*`). Defines switchable primary operating modes for a chat session (for example `agent` vs read-only `plan` / `review`) while preserving the thread, conversation history, `todo_list`, and `FileReadLedger`. Omitted → mode switching is inactive.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `modes.default` | string | none | Default mode selected by `POST /sessions` when `mode` is omitted. Must name an entry in `modes.definitions`. |
+| `modes.definitions` | list | `[]` | Mode definitions. Names must match `[a-z0-9_-]+` and be unique. |
+
+Definition fields:
+
+| Field | Required | Purpose |
+|---|---|---|
+| `name` | yes | Mode identifier used on `/mode <name>`, `POST /sessions`, and `PUT /sessions/{id}/mode`. |
+| `description` | no | Short summary shown by `GET /sessions/{id}/mode` and `/mode`. |
+| `agent_md` | no | Prompt file for this mode, resolved relative to the agent root. Omit to inherit `paths.agent_md`. |
+| `tools` | no | Tool scope using the same rule as `subagents.personas[*].tools` (`read_only` or non-empty list of names/`fnmatch` patterns; omit for unrestricted tools). |
+| `skills` | no | Optional list of skill directory names visible in this mode; omit for all discovered skills. |
+| `allow_task` | no | Allow calling `task` in this mode (default `true`). In `tools: read_only` modes, `task` stays exposed only when at least one read-only persona is available. |
+| `allowed_subagents` | no | Optional list of `subagents.personas` names permitted in this mode. On a `tools: read_only` mode, listing a non-read-only persona fails validation (`ConfigError`). |
+| `verification_gate` | no | Optional override for `coding.verification_gate` (set `false` on read-only modes). |
+
 ### `tools`
 
 | Key | Type | Default | Env | Tier | Purpose |

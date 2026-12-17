@@ -117,8 +117,9 @@ monkeybot chat --attach   # terminal 2
 | `Ctrl+C` | Cancel the current turn, clear the composer, or exit |
 
 New slash commands: `/clear` (alias of `/new`), `/model [<provider>/]<name>` (switches model by
-starting a fresh session — context is cleared), `/status` (session, model, connection, usage),
-`/config [edit]` (show or open `monkeybot.yaml`; changes need a gateway restart to take effect).
+starting a fresh session — context is cleared), `/mode [<name>]` (inspects or switches the
+session operating mode mid-conversation while keeping history and ledgers when `modes:` is configured),
+`/status` (session, model, connection, usage), `/config [edit]` (show or open `monkeybot.yaml`; changes need a gateway restart to take effect).
 Run `/help` in chat for the full list.
 
 ---

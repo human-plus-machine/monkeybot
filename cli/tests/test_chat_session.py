@@ -472,3 +472,100 @@ def test_idle_watch_shows_a_turn_the_user_did_not_send() -> None:
         assert any(event.kind == "turn_started" for event in events)
 
     asyncio.run(_run())
+
+
+def test_get_and_set_mode_and_sse_event() -> None:
+    import pytest
+
+    async def _run() -> None:
+        events: list[ChatUiEvent] = []
+        controller = ChatSessionController(base="http://localhost:8080", emit=events.append)
+        controller.session_id = "sess-mode"
+        client = AsyncMock()
+
+        async def fake_get(url: str) -> httpx.Response:
+            req = httpx.Request("GET", url)
+            return httpx.Response(
+                200,
+                json={
+                    "mode": "agent",
+                    "available_modes": [
+                        {"name": "agent", "description": "Full", "tools": None, "allow_task": True},
+                        {
+                            "name": "plan",
+                            "description": "RO",
+                            "tools": "read_only",
+                            "allow_task": True,
+                        },
+                    ],
+                },
+                request=req,
+            )
+
+        async def fake_put(url: str, json: object) -> httpx.Response:
+            req = httpx.Request("PUT", url)
+            payload = dict(json)  # type: ignore[arg-type]
+            if payload.get("mode") == "bad":
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "code": "INVALID_MODE",
+                            "message": "Unknown mode 'bad'",
+                            "request_id": "x",
+                        }
+                    },
+                    request=req,
+                )
+            return httpx.Response(
+                200,
+                json={
+                    "mode": payload["mode"],
+                    "available_modes": [
+                        {"name": "agent", "description": "Full", "tools": None, "allow_task": True},
+                        {
+                            "name": "plan",
+                            "description": "RO",
+                            "tools": "read_only",
+                            "allow_task": True,
+                        },
+                    ],
+                },
+                request=req,
+            )
+
+        client.get = fake_get
+        client.put = fake_put
+        controller._client = client
+
+        info = await controller.get_mode()
+        assert info["mode"] == "agent"
+        assert controller.active_mode == "agent"
+        assert [m["name"] for m in controller.available_modes] == ["agent", "plan"]
+
+        switched = await controller.set_mode("plan")
+        assert switched["mode"] == "plan"
+        assert controller.active_mode == "plan"
+        assert any(
+            e.kind == "mode_changed"
+            and e.payload["mode"] == "plan"
+            and e.payload["previous_mode"] == "agent"
+            for e in events
+        )
+
+        with pytest.raises(RuntimeError, match="Unknown mode"):
+            await controller.set_mode("bad")
+
+        # SSE SessionModeChanged without request_id updates active_mode in idle watch
+        controller._event_queue.put_nowait(
+            '{"type":"SessionModeChanged","request_id":"","session_id":"sess-mode","previous_mode":"plan","mode":"agent","reason":"user"}'
+        )
+        controller._start_idle_watch()
+        for _ in range(40):
+            if controller.active_mode == "agent":
+                break
+            await asyncio.sleep(0.05)
+        await controller._stop_idle_watch()
+        assert controller.active_mode == "agent"
+
+    asyncio.run(_run())
