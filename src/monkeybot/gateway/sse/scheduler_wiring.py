@@ -29,17 +29,6 @@ class StorageSessionBusyChecker:
         return await self._turn_locks.is_busy(session_id)
 
 
-class GatewaySessionBusyChecker:
-    """Legacy in-process checker; prefer :class:`StorageSessionBusyChecker`."""
-
-    def __init__(self, registry: SessionRegistry) -> None:
-        self._registry = registry
-
-    def is_busy(self, session_id: str) -> bool:
-        bus = self._registry.get(session_id)
-        return bus is not None and bus.current_request_id is not None
-
-
 class GatewaySessionEnsurer:
     def __init__(self, registry: SessionRegistry) -> None:
         self._registry = registry
