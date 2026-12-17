@@ -319,10 +319,6 @@ class GrantStoreCache:
     def command_names(self) -> frozenset[str]:
         return frozenset(c.command for c in self.get().commands)
 
-    def read_path_names(self) -> frozenset[str]:
-        """Folders granted for reading. A write grant implies read."""
-        return frozenset(p.path for p in self.get().paths)
-
     def write_path_names(self) -> frozenset[str]:
         return frozenset(p.path for p in self.get().paths if p.mode == "write")
 
