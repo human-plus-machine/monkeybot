@@ -190,12 +190,6 @@ ServerFrame = (
 )
 
 
-def _frame_size_for(fmt: AudioFormat) -> int:
-    bytes_per_sample = 2 if fmt.encoding.startswith("pcm_s") else 1
-    samples = int(fmt.sample_rate_hz * fmt.frame_ms / 1000)
-    return samples * bytes_per_sample * fmt.channels
-
-
 def audio_duration_sec(chunk: bytes, fmt: AudioFormat) -> float:
     """Duration in seconds for a PCM (or similar) audio chunk."""
     bytes_per_sample = 2 if fmt.encoding.startswith("pcm_s") else 1
