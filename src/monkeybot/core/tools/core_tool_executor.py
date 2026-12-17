@@ -190,6 +190,7 @@ _CORE_TOOL_NAMES = frozenset(
         "list_dir",
         "apply_patch",
         "list_skills",
+        "memory_search",
         "task",
         "run_command",
         "await_command",
@@ -1473,6 +1474,8 @@ class CoreToolExecutor(ToolExecutorPort):
                 result_text, err_text = await self._tool_await_task(args, ctx)
             elif name == "kill_task":
                 result_text, err_text = await self._tool_kill_task(args, ctx)
+            elif name == "memory_search":
+                result_text, err_text = await self._tool_memory_search(args, call=call, ctx=ctx)
             elif name == "run_command":
                 result_text, err_text = await self._tool_run_command(args, call=call, ctx=ctx)
             elif name == "await_command":
@@ -2560,6 +2563,47 @@ class CoreToolExecutor(ToolExecutorPort):
             with contextlib.suppress(OSError, WorkspaceError):
                 resolved.append(expand_user_path(str(folder)))
         return resolved
+
+    async def _tool_memory_search(
+        self,
+        args: dict[str, Any],
+        *,
+        call: ToolCall,
+        ctx: TurnContext,
+    ) -> tuple[str | None, str | None]:
+        if self._memory is None:
+            return (
+                None,
+                _built_in_tool_error(
+                    "policy",
+                    "Memory is unavailable; memory_search is disabled.",
+                    "Do not attempt memory recall when no memory subsystem is active.",
+                ),
+            )
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return (
+                None,
+                _built_in_tool_error(
+                    "validation",
+                    "query must be a non-empty string",
+                    "Pass query as the words to recall.",
+                ),
+            )
+        argv = ["mempalace", "search", query.strip()]
+        if args.get("results") is not None:
+            count = _coerce_int(args.get("results"), None)
+            if count is None or count < 1 or count > 20:
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "validation",
+                        "results must be an integer from 1 to 20",
+                        "Omit results to use the default, or pass a count in that range.",
+                    ),
+                )
+            argv.extend(["--results", str(count)])
+        return await self._tool_run_command({"argv": argv}, call=call, ctx=ctx)
 
     async def _tool_run_command(
         self,

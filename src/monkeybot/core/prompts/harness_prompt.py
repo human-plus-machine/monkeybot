@@ -96,10 +96,14 @@ def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
     if memory_on:
         return (
             f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
-            "drawers). **Outside** the workspace root. Prefer `mempalace search` via "
-            "`run_command` for past-session recall. Do not `read_file` palace paths.\n"
+            "drawers). **Outside** the workspace root. Prefer `memory_search` for "
+            "past-session recall. `mempalace search` via `run_command` is the same search. "
+            "Do not `read_file` palace paths.\n"
         )
-    return "- memory storage: disabled — do not call `mempalace search` or read palace paths.\n"
+    return (
+        "- memory storage: disabled — do not call `mempalace search` or `memory_search`, "
+        "or read palace paths.\n"
+    )
 
 
 # Always-on terse-emission guidance (Levers 1-2 of the honey writing style).
