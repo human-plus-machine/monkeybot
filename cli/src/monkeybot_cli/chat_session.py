@@ -194,12 +194,6 @@ async def iter_sse_frames(resp: httpx.Response) -> AsyncIterator[SseFrame]:
         yield SseFrame(data="\n".join(data_lines), event_id=event_id)
 
 
-async def iter_sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
-    """Yield SSE data payloads (compat wrapper around :func:`iter_sse_frames`)."""
-    async for frame in iter_sse_frames(resp):
-        yield frame.data
-
-
 class ChatSessionController:
     """Owns HTTP session + SSE turn loop. Emits UI events; never writes stdout."""
 
