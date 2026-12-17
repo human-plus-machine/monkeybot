@@ -279,6 +279,7 @@ async def test_build_context_merges_core_and_mcp_tools(tmp_path: Path) -> None:
         "list_dir",
         "apply_patch",
         "list_skills",
+        "memory_search",
         "task",
         "enable_loops",
         "list_mcp_resources",
