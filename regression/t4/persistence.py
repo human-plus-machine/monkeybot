@@ -142,13 +142,6 @@ def save_run(record: RunRecord, runs_dir: Path = RUNS_DIR) -> Path:
     return path
 
 
-def latest_run(runs_dir: Path = RUNS_DIR) -> Path | None:
-    if not runs_dir.is_dir():
-        return None
-    candidates = sorted(runs_dir.glob("*.json"), key=lambda p: p.stat().st_mtime)
-    return candidates[-1] if candidates else None
-
-
 def load_run(path: Path) -> RunRecord:
     return RunRecord.model_validate(json.loads(path.read_text()))
 
