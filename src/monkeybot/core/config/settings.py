@@ -1491,18 +1491,6 @@ def goals_config_from_section(section: dict[str, Any]) -> GoalsConfig:
     )
 
 
-def get_goals_config(
-    config_path: str | None = None,
-    *,
-    config: RuntimeConfig | None = None,
-) -> GoalsConfig:
-    """``goals:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
-    if config is not None:
-        return config.goals
-    _, doc = load_monkeybot_yaml_dict(config_path)
-    return goals_config_from_section(_goals_section(doc))
-
-
 def _wsp_section(doc: dict[str, Any]) -> dict[str, Any]:
     """Return the ``wsp:`` mapping, or empty dict when absent."""
     section = doc.get("wsp")
