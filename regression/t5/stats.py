@@ -69,12 +69,6 @@ class ScenarioVerdict:
     def point(self) -> float:
         return self.passed / self.runs
 
-    @property
-    def baseline_rate(self) -> float | None:
-        if self.baseline_passed is None or self.baseline_runs is None:
-            return None
-        return self.baseline_passed / self.baseline_runs
-
 
 def wilson_interval(passed: int, runs: int, *, z: float = Z_95) -> Interval:
     """Wilson score interval for ``passed`` successes in ``runs`` trials.
