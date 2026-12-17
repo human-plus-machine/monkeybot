@@ -458,17 +458,6 @@ def _mcp_auth_handler_cls() -> Any:
 
 
 @dataclass
-class MCPServer:
-    """Snapshot of configured MCP stdio settings plus discovered tools for one server."""
-
-    name: str
-    command: str
-    args: list[str]
-    env: dict[str, str]
-    tools: list[ToolDef]
-
-
-@dataclass
 class _ServerRecord:
     """Runtime connection state per logical server.
 
