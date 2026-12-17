@@ -102,10 +102,6 @@ class ComputerAwarePermissionInspector:
         self._overlay_rules: tuple[PermissionRule, ...] = ()
         self._overlay_stamp: tuple[int, int, int] | None = None
 
-    @property
-    def ruleset_default(self) -> Effect:
-        return self._base_ruleset.default
-
     def _stat_stamp(self) -> tuple[int, int, int] | None:
         try:
             st = self._approvals_path.stat()
