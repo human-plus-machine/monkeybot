@@ -7,7 +7,6 @@ text-only mode. The `pyaudio` package requires PortAudio system libraries.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from typing import cast
 
 logger = logging.getLogger(__name__)
@@ -90,10 +89,6 @@ class AudioRecorder:
         if peak == 0:
             return -96.0
         return 20.0 * math.log10(peak / 32768.0)
-
-    def iter_chunks(self) -> Iterator[bytes]:
-        while True:
-            yield self.read_chunk()
 
     def close(self) -> None:
         try:
