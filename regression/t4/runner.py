@@ -447,18 +447,21 @@ async def _collect_turn_output(
     due: DueSteps | None = None,
     gateway: Gateway | None = None,
     post: str = "reply",
+    command_name: str | None = None,
 ) -> tuple[TurnResult, str | None]:
     """Open the SSE stream first, then POST the turn; read until ``TurnComplete``.
 
-    ``post`` is ``reply`` (returns before the turn runs) or ``invoke_tick`` (blocks
-    until the turn finishes, so that POST runs while the stream is read). A
+    ``post`` is ``reply`` (returns before the turn runs), ``command`` (POSTs
+    ``/sessions/{id}/commands/{command_name}`` with ``args``), or ``invoke_tick``
+    (blocks until the turn finishes, so that POST runs while the stream is read). A
     ``disconnect_sse`` step closes the stream; ``reconnect_sse`` opens it again
     with ``Last-Event-ID`` set to the last frame id read. After the first
     ``TurnComplete`` the stream is read for ``duplicate_grace_sec`` more so a
     second one shows up in ``turn_completes`` (T4-GW-01).
     """
     base = agent_url.rstrip("/")
-    state = _TurnState(message, session_id, request_id, session_index)
+    turn_input = f"/{command_name} {message}".strip() if post == "command" else message
+    state = _TurnState(turn_input, session_id, request_id, session_index)
     timeout = httpx.Timeout(timeout_sec, connect=30.0)
     resume_id: str | None = None
     posted = False
@@ -487,6 +490,18 @@ async def _collect_turn_output(
                             timeout=timeout,
                         )
                     )
+                elif post == "command":
+                    if not command_name:
+                        return state.result(), "invoke_command requires a command name"
+                    reply = await client.post(
+                        f"{base}/sessions/{session_id}/commands/{command_name}",
+                        json={"request_id": request_id, "args": message},
+                        timeout=timeout,
+                    )
+                    if not reply.is_success:
+                        return state.result(), (
+                            f"command /{command_name} HTTP {reply.status_code}: {reply.text[:500]}"
+                        )
                 else:
                     reply = await client.post(
                         f"{base}/sessions/{session_id}/reply",
@@ -551,12 +566,14 @@ async def _run_session(
     due: DueSteps | None,
     gateway: Gateway | None,
     on_turn_complete: Callable[[int, TurnResult], Awaitable[None]] | None,
+    session_id: str | None = None,
 ) -> list[TurnResult]:
-    """Open one session and send ``messages`` through it sequentially."""
+    """Open one session (or reuse ``session_id``) and send ``messages`` sequentially."""
     base = agent_url.rstrip("/")
-    response = await client.post(f"{base}/sessions", json={})
-    response.raise_for_status()
-    session_id = str(response.json()["session_id"])
+    if not session_id:
+        response = await client.post(f"{base}/sessions", json={})
+        response.raise_for_status()
+        session_id = str(response.json()["session_id"])
     _log.info("eval session opened session=%s messages=%d", session_id, len(messages))
 
     turns: list[TurnResult] = []
@@ -662,6 +679,22 @@ async def _stop_loop(
         _log.warning("stop loop %s HTTP %s", loop_id, response.status_code)
 
 
+async def _set_mode(
+    client: httpx.AsyncClient,
+    base: str,
+    session_id: str,
+    mode: str,
+    timeout: httpx.Timeout,
+) -> None:
+    response = await client.put(
+        f"{base}/sessions/{session_id}/mode",
+        json={"mode": mode},
+        timeout=timeout,
+    )
+    if not response.is_success:
+        raise RuntimeError(f"set mode {mode!r} HTTP {response.status_code}: {response.text[:500]}")
+
+
 async def _run_setup(
     client: httpx.AsyncClient,
     agent_url: str,
@@ -670,13 +703,23 @@ async def _run_setup(
     gateway: Gateway | None,
     timeout_sec: float,
     on_turn_complete: Callable[[int, TurnResult], Awaitable[None]] | None,
-) -> list[str]:
-    """Steps with no ``when``: create a loop, invoke one tick, read history."""
+) -> tuple[list[str], str | None]:
+    """Steps with no ``when``: loops, mode switches, slash commands, and history reads."""
     base = agent_url.rstrip("/")
     timeout = httpx.Timeout(timeout_sec, connect=30.0)
     loop_session: str | None = None
+    command_session: str | None = None
     tick_prompt: str | None = None
     loop_ids: list[str] = []
+
+    async def _ensure_command_session() -> str:
+        nonlocal command_session
+        if command_session is None:
+            opened = await client.post(f"{base}/sessions", json={}, timeout=timeout)
+            opened.raise_for_status()
+            command_session = str(opened.json()["session_id"])
+        return command_session
+
     for step in scenario.steps:
         if step.when is not None:
             continue
@@ -703,14 +746,40 @@ async def _run_setup(
             produced.append(turn)
             if on_turn_complete is not None:
                 await on_turn_complete(len(produced) - 1, turn)
+        elif step.action == "set_mode":
+            sid = await _ensure_command_session()
+            await _set_mode(client, base, sid, step.mode, timeout)
+        elif step.action == "invoke_command":
+            sid = await _ensure_command_session()
+            request_id = str(uuid.uuid4())
+            turn, err = await _collect_turn_output(
+                client,
+                agent_url,
+                sid,
+                request_id,
+                step.args,
+                timeout_sec=timeout_sec,
+                session_index=1,
+                due=DueSteps(list(scenario.steps)),
+                gateway=gateway,
+                post="command",
+                command_name=step.name,
+            )
+            if err:
+                raise RuntimeError(err)
+            produced.append(turn)
+            if on_turn_complete is not None:
+                await on_turn_complete(len(produced) - 1, turn)
         elif step.action == "read_history":
-            session_id = loop_session or (produced[-1].session_id if produced else "")
+            session_id = (
+                loop_session or command_session or (produced[-1].session_id if produced else "")
+            )
             if not session_id:
                 raise RuntimeError("read_history needs a session")
             produced.history_snapshots.append(
                 await _read_history(client, base, session_id, timeout)
             )
-    return loop_ids
+    return loop_ids, command_session
 
 
 def attach_transcripts(produced: ScenarioRun, workspace: Path | None) -> None:
@@ -801,7 +870,7 @@ async def run_scenario_live(
     timeout = httpx.Timeout(timeout_sec, connect=30.0)
     produced = ScenarioRun()
     async with httpx.AsyncClient(timeout=timeout) as client:
-        loop_ids = await _run_setup(
+        loop_ids, command_session = await _run_setup(
             client,
             agent_url,
             scenario,
@@ -824,6 +893,7 @@ async def run_scenario_live(
                 due=DueSteps(list(scenario.steps)),
                 gateway=gateway,
                 on_turn_complete=on_turn_complete,
+                session_id=command_session if index == 0 else None,
             )
             produced.extend(group_turns)
         for loop_id in loop_ids:

@@ -180,6 +180,21 @@ class ReadHistoryStep(_LiveStep):
     action: Literal["read_history"]
 
 
+class SetModeStep(_LiveStep):
+    """``PUT /sessions/{session_id}/mode`` to switch the live session's active mode."""
+
+    action: Literal["set_mode"]
+    mode: str = Field(min_length=1)
+
+
+class InvokeCommandStep(_LiveStep):
+    """``POST /sessions/{session_id}/commands/{name}``; the command runs as one recorded turn."""
+
+    action: Literal["invoke_command"]
+    name: str = Field(min_length=1)
+    args: str = ""
+
+
 Step: TypeAlias = Annotated[
     CancelStep
     | SteerStep
@@ -198,7 +213,9 @@ Step: TypeAlias = Annotated[
     | InterruptStep
     | CreateLoopStep
     | InvokeTickStep
-    | ReadHistoryStep,
+    | ReadHistoryStep
+    | SetModeStep
+    | InvokeCommandStep,
     Field(discriminator="action"),
 ]
 
@@ -218,7 +235,9 @@ _PREDICATE_KINDS: dict[str, frozenset[str]] = {
 
 _GATEWAY_ONLY = frozenset({"disconnect_sse", "reconnect_sse"})
 _REALTIME_ONLY = frozenset({"client_text", "interrupt"})
-LIVE_ONLY_ACTIONS = frozenset({"create_loop", "invoke_tick", "read_history"})
+LIVE_ONLY_ACTIONS = frozenset(
+    {"create_loop", "invoke_tick", "read_history", "set_mode", "invoke_command"}
+)
 # Live ids are assigned by the running gateway, so a live resume names "the last frame read".
 LAST_SEEN_EVENT_ID = "last_seen"
 # Every step the live runner runs. The rest drive in-process fakes it does not have.
@@ -284,7 +303,8 @@ def loop_driver_rejection(action: str) -> str | None:
     if action in LIVE_ONLY_ACTIONS:
         return (
             f"loop driver does not run {action}; "
-            "create_loop, invoke_tick and read_history belong to the live runner (mode live)"
+            "create_loop, invoke_tick, read_history, set_mode and invoke_command "
+            "belong to the live runner (mode live)"
         )
     return None
 
@@ -598,6 +618,7 @@ __all__ = [
     "DueSteps",
     "EventPredicate",
     "InterruptStep",
+    "InvokeCommandStep",
     "InvokeTickStep",
     "PromoteFollowUpStep",
     "QueueFollowUpStep",
@@ -605,6 +626,7 @@ __all__ = [
     "ReconnectSseStep",
     "ReloadedConfig",
     "ReloadConfigStep",
+    "SetModeStep",
     "Step",
     "StepBindings",
     "StepExecutionError",

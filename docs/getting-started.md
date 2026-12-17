@@ -49,6 +49,13 @@ non-packaged agent `pyproject.toml`. The browser MCP package and browser skill
 are bundled but disabled by default. See [Agent project layout](agent-layout.md)
 for the complete zone, deployment, and migration contract.
 
+`monkeybot new --template coding` is the repo-workflow scaffold: the same layout,
+plus `monkeybot_config/modes/` (`plan.md`, `execute.md`),
+`monkeybot_config/agents/` (`explorer.md`, `researcher.md`, `worker.md`,
+`reviewer.md`, `security.md`), a durable `workspace/.monkeybot/plans/`
+directory, and commands `/plan`, `/start`, `/review`, and `/audit`.
+`--template default` stays a single general-purpose agent.
+
 ---
 
 ## 3. Sync deps and credentials

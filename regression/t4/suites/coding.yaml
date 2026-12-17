@@ -7,6 +7,8 @@ scenarios:
   - coding/fix_failing_test
   - coding/add_feature_with_tests
   - coding/navigate_repo
+  - coding/plan_mode_readonly
+  - coding/plan_then_execute_review
 # pytest --suite coding runs the regression/t4/python files named in `python`
 # and no others. With no --suite, every file in that directory runs, including
 # test_docker_image_health.py (T4-OPS-01). test_provider_live_matrix.py is named

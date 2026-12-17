@@ -82,6 +82,16 @@ def test_cli_wheel_includes_scaffold_defaults(tmp_path: Path) -> None:
         assert any(
             n.endswith("scaffold_defaults/templates/coding/monkeybot.overrides.yaml") for n in names
         )
+        for rel in (
+            "scaffold_defaults/templates/coding/modes/plan.md",
+            "scaffold_defaults/templates/coding/modes/execute.md",
+            "scaffold_defaults/templates/coding/agents/explorer.md",
+            "scaffold_defaults/templates/coding/agents/researcher.md",
+            "scaffold_defaults/templates/coding/agents/worker.md",
+            "scaffold_defaults/templates/coding/agents/reviewer.md",
+            "scaffold_defaults/templates/coding/agents/security.md",
+        ):
+            assert any(n.endswith(rel) for n in names), rel
         meta = next(n for n in names if n.endswith("METADATA"))
         requires = [
             line

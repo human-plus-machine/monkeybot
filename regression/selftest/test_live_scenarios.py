@@ -23,6 +23,8 @@ EXPECTED_CASES = {
     "coding/fix_failing_test": "T4-CODE-01",
     "coding/add_feature_with_tests": "T4-CODE-02",
     "coding/navigate_repo": "T4-CODE-03",
+    "coding/plan_mode_readonly": "T4-CODE-11",
+    "coding/plan_then_execute_review": "T4-CODE-12",
     "coding_hard/fix_discount_rounding": "T4-CODE-04",
     "coding_hard/add_bulk_discount": "T4-CODE-05",
     "coding_hard/noisy_test_failure": "T4-CODE-06",
@@ -126,4 +128,51 @@ def test_verdicts_bounds_and_status_in() -> None:
 def test_unknown_keys_fail_instead_of_being_dropped() -> None:
     assert _failures({"no_errors": True}, _run()) == [
         "assertion keys not evaluated by the live runner: ['no_errors']"
+    ]
+
+
+def test_live_forbidden_tools_event_fields_and_plan_file_assertions(tmp_path) -> None:
+    agent_ws = tmp_path / "agent-ws"
+    repo_dir = agent_ws / "eval-coding-plan"
+    (agent_ws / ".monkeybot" / "plans").mkdir(parents=True)
+    repo_dir.mkdir(parents=True)
+    (agent_ws / ".monkeybot" / "plans" / "feature.md").write_text(
+        "# Plan\n- [ ] Step 1\n", encoding="utf-8"
+    )
+    (repo_dir / "app.py").write_text("x = 1\n", encoding="utf-8")
+
+    turn = TurnResult(
+        input="/plan feature",
+        output="planned",
+        tool_calls=[ToolCallRecord(tool="write_file")],
+        events=[
+            {"type": "SessionModeChanged", "mode": "plan", "previous_mode": "default"},
+            {
+                "type": "ToolCallStarted",
+                "tool": "write_file",
+                "args": {"path": ".monkeybot/plans/feature.md"},
+            },
+        ],
+    )
+    run = EvalRun(
+        run_id="r",
+        scenario_id="s",
+        turns=[turn],
+        workspace_dir=repo_dir,
+        agent_workspace=agent_ws,
+    )
+    assertions = {
+        "forbidden_tools": ["run_command", "apply_patch"],
+        "event_fields": {"SessionModeChanged": {"mode": "plan"}},
+        "workspace_file_contains": {
+            ".monkeybot/plans/feature.md": "- [ ]",
+            "app.py": "x = 1",
+        },
+    }
+    assert _failures(assertions, run) == []
+    assert _failures({"forbidden_tools": ["write_file"]}, run) == [
+        "forbidden_tools: called ['write_file']"
+    ]
+    assert _failures({"event_fields": {"SessionModeChanged": {"mode": "execute"}}}, run) == [
+        "event_fields: no SessionModeChanged matched {'mode': 'execute'}"
     ]

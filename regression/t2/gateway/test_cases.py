@@ -1836,3 +1836,283 @@ async def test_workspace_plan_carve_out_and_start_work_command_flow() -> None:
         assert chat_hist.status_code == 200
         user_msgs = [m for m in chat_hist.json()["messages"] if m.get("role") == "user"]
         assert user_msgs[-1]["text"] == "Execute plan .monkeybot/plans/feature.md. Notes: ship it"
+
+
+_CODING_PACK_SCRIPT = """\
+- - type: tool_call
+    call_id: explore
+    name: task
+    args:
+      task: echo
+      subagent_type: explorer
+  - type: done
+- - type: tool_call
+    call_id: plan_write_ok
+    name: write_file
+    args:
+      path: .monkeybot/plans/feature.md
+      content: "# Feature\\n- [ ] Build the module\\n"
+  - type: tool_call
+    call_id: src_write_denied
+    name: write_file
+    args:
+      path: src/app.py
+      content: "blocked = True\\n"
+  - type: done
+- - type: text
+    text: wrote the plan
+  - type: done
+- - type: tool_call
+    call_id: src_write_ok
+    name: write_file
+    args:
+      path: src/app.py
+      content: "ready = True\\n"
+  - type: done
+- - type: tool_call
+    call_id: review
+    name: task
+    args:
+      task: echo
+      subagent_type: reviewer
+  - type: done
+- - type: tool_call
+    call_id: checkoff
+    name: write_file
+    args:
+      path: .monkeybot/plans/feature.md
+      content: "# Feature\\n- [x] Build the module\\n"
+  - type: done
+- - type: tool_call
+    call_id: verify
+    name: run_command
+    args:
+      argv:
+      - python
+      - -m
+      - pytest
+      - -q
+      - -p
+      - no:cacheprovider
+  - type: done
+- - type: text
+    text: plan executed
+  - type: done
+"""
+
+_CODING_PACK_CONFIG: dict[str, Any] = {
+    "model": {"max_turns": 20},
+    "coding": {"verification_gate": {"enabled": True}},
+    "plans": {
+        "enabled": True,
+        "directory": ".monkeybot/plans",
+        "inject_active_summary": True,
+        "gate_unchecked_on_complete": True,
+    },
+    "modes": {
+        "default": "default",
+        "definitions": [
+            {
+                "name": "default",
+                "description": "Lead engineer",
+                "agent_md": "./monkeybot_config/AGENT.md",
+                "allow_task": True,
+            },
+            {
+                "name": "plan",
+                "description": "Read-only planning",
+                "agent_md": "./monkeybot_config/modes/plan.md",
+                "tools": "read_only",
+                "writable_paths": [".monkeybot/plans/*.md"],
+                "allow_task": True,
+                "allowed_subagents": ["explorer", "researcher"],
+                "verification_gate": False,
+            },
+            {
+                "name": "execute",
+                "description": "Plan execution",
+                "agent_md": "./monkeybot_config/modes/execute.md",
+                "allow_task": True,
+                "verification_gate": True,
+            },
+        ],
+    },
+    "subagents": {
+        "personas": [
+            {
+                "name": "explorer",
+                "description": "Read-only explorer",
+                "agent_md": "./monkeybot_config/agents/explorer.md",
+                "tools": "read_only",
+            },
+            {
+                "name": "researcher",
+                "description": "Read-only researcher",
+                "agent_md": "./monkeybot_config/agents/researcher.md",
+                "tools": "read_only",
+            },
+            {
+                "name": "worker",
+                "description": "Implementer",
+                "agent_md": "./monkeybot_config/agents/worker.md",
+            },
+            {
+                "name": "reviewer",
+                "description": "Read-only reviewer",
+                "agent_md": "./monkeybot_config/agents/reviewer.md",
+                "tools": "read_only",
+            },
+            {
+                "name": "security",
+                "description": "Read-only auditor",
+                "agent_md": "./monkeybot_config/agents/security.md",
+                "tools": "read_only",
+            },
+        ]
+    },
+    "commands": [
+        {
+            "name": "plan",
+            "description": "Draft a plan",
+            "mode": "plan",
+            "prompt": "Draft a plan for {{args}}",
+        },
+        {
+            "name": "start",
+            "description": "Execute the plan",
+            "mode": "execute",
+            "requires_active_plan": True,
+            "prompt": "Execute {{active_plan_path}}. {{args}}",
+        },
+        {
+            "name": "review",
+            "description": "Review the diff",
+            "prompt": "Review {{args}}",
+        },
+        {
+            "name": "audit",
+            "description": "Audit the diff",
+            "prompt": "Audit {{args}}",
+        },
+    ],
+}
+
+
+def _write_coding_pack_prompts(agent_root: Path, repo: Path) -> None:
+    template_root = repo / "cli/src/monkeybot_cli/scaffold_defaults/templates/coding"
+    for rel in (
+        "AGENT.md",
+        "modes/plan.md",
+        "modes/execute.md",
+        "agents/explorer.md",
+        "agents/researcher.md",
+        "agents/worker.md",
+        "agents/reviewer.md",
+        "agents/security.md",
+    ):
+        dest = agent_root / "monkeybot_config" / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text((template_root / rel).read_text(encoding="utf-8"), encoding="utf-8")
+
+
+def _child_envelope(gateway: GatewaySession) -> dict[str, Any]:
+    raw = (gateway.agent_root / "workspace" / "child_echo.json").read_text(encoding="utf-8")
+    envelope = json.loads(raw)["envelope"]
+    assert isinstance(envelope, dict)
+    return envelope
+
+
+@pytest.mark.case("T2-GW-27")
+async def test_coding_pack_plan_then_execute() -> None:
+    """Coding-pack /plan delegates to a read-only explorer; /start edits, reviews, and verifies."""
+    repo = Path(__file__).resolve().parents[3]
+    script = repo / "testkit" / "subagent_worker.py"
+    allowlist = (
+        repo / "cli/src/monkeybot_cli/scaffold_defaults/templates/coding/command_allowlist.yaml"
+    )
+    async with open_gateway(
+        script=_CODING_PACK_SCRIPT,
+        config=_CODING_PACK_CONFIG,
+        env={
+            "MONKEYBOT_SUBAGENT_SCRIPT": str(script),
+            "COMMAND_ALLOWLIST_CONFIG": str(allowlist),
+        },
+    ) as gateway:
+        listed = await gateway.client.get("/commands")
+        assert listed.status_code == 200
+        assert [item["name"] for item in listed.json()["commands"]] == [
+            "plan",
+            "start",
+            "review",
+            "audit",
+        ]
+
+        _write_coding_pack_prompts(gateway.agent_root, repo)
+        workspace = gateway.agent_root / "workspace"
+        (workspace / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+
+        await gateway.create_session("s-coding-pack")
+        async with listening(gateway, "s-coding-pack") as reader:
+            await reader.until("ActiveRequests")
+            plan_resp = await gateway.client.post(
+                "/sessions/s-coding-pack/commands/plan",
+                json={"request_id": "r1", "args": "add a module"},
+            )
+            assert plan_resp.status_code == 200
+            turn1 = await reader.until("TurnComplete")
+            await wait_turn(gateway, "s-coding-pack")
+
+            mode_evts = [f for f in turn1 if f.get("type") == "SessionModeChanged"]
+            assert len(mode_evts) == 1
+            assert mode_evts[0]["previous_mode"] == "default"
+            assert mode_evts[0]["mode"] == "plan"
+            assert mode_evts[0]["reason"] == "command:plan"
+
+            results1 = {f["call_id"]: f for f in turn1 if f.get("type") == "ToolCallResult"}
+            assert results1["explore"]["error"] is None
+            assert results1["plan_write_ok"]["error"] is None
+            denied_err = json.loads(str(results1["src_write_denied"]["error"]))
+            assert denied_err["error_kind"] == "policy"
+            assert denied_err["details"]["code"] == "writable_path_denied"
+            plan_file = workspace / ".monkeybot" / "plans" / "feature.md"
+            src_file = workspace / "src" / "app.py"
+            assert "- [ ] Build the module" in plan_file.read_text(encoding="utf-8")
+            assert not src_file.exists()
+            explorer = _child_envelope(gateway)
+            assert explorer["subagent_type"] == "explorer"
+            assert explorer["tools"] == "read_only"
+
+            start_resp = await gateway.client.post(
+                "/sessions/s-coding-pack/commands/start",
+                json={"request_id": "r2", "args": "ship it"},
+            )
+            assert start_resp.status_code == 200
+            turn2 = await reader.until("TurnComplete")
+            await wait_turn(gateway, "s-coding-pack")
+
+            mode_evts = [f for f in turn2 if f.get("type") == "SessionModeChanged"]
+            assert len(mode_evts) == 1
+            assert mode_evts[0]["previous_mode"] == "plan"
+            assert mode_evts[0]["mode"] == "execute"
+            assert mode_evts[0]["reason"] == "command:start"
+
+            results2 = {f["call_id"]: f for f in turn2 if f.get("type") == "ToolCallResult"}
+            assert results2["src_write_ok"]["error"] is None
+            assert results2["review"]["error"] is None
+            assert results2["checkoff"]["error"] is None
+            assert results2["verify"]["error"] is None
+            assert src_file.read_text(encoding="utf-8") == "ready = True\n"
+            assert "- [x] Build the module" in plan_file.read_text(encoding="utf-8")
+            reviewer = _child_envelope(gateway)
+            assert reviewer["subagent_type"] == "reviewer"
+            assert reviewer["tools"] == "read_only"
+            assert not any(f.get("type") == "Error" for f in turn2)
+            deltas = "".join(
+                str(f.get("delta") or "") for f in turn2 if f.get("type") == "AssistantDelta"
+            )
+            assert "plan executed" in deltas
+
+        chat_hist = await gateway.client.get("/api/chat-history/s-coding-pack")
+        assert chat_hist.status_code == 200
+        user_msgs = [m for m in chat_hist.json()["messages"] if m.get("role") == "user"]
+        assert user_msgs[-1]["text"] == "Execute .monkeybot/plans/feature.md. ship it"

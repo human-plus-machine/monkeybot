@@ -319,3 +319,96 @@ def test_path_args_extracts_apply_patch_headers() -> None:
     ]
     assert _path_args({"patch": "*** Add File: secret.env\n+x\n"}) == ["secret.env"]
     assert _path_args({"text": "*** Add File: ignored.sql\n+x\n"}) == []
+
+
+def test_set_mode_and_invoke_command_share_one_session() -> None:
+    from regression.schema.steps import InvokeCommandStep, SetModeStep
+    from regression.t4 import runner as runner_mod
+
+    orig_client_cls = httpx.AsyncClient
+    calls: list[tuple[str, str, dict]] = []
+    stream_opens = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        body = json.loads(request.content) if request.content else {}
+        if path == "/sessions" and request.method == "POST":
+            calls.append(("POST", path, body))
+            return httpx.Response(200, json={"session_id": "sess-cmd"})
+        if path == "/sessions/sess-cmd/mode" and request.method == "PUT":
+            calls.append(("PUT", path, body))
+            return httpx.Response(200, json={"session_id": "sess-cmd", "mode": body["mode"]})
+        if path.startswith("/sessions/sess-cmd/commands/") and request.method == "POST":
+            calls.append(("POST", path, body))
+            return httpx.Response(200, json={"ok": True})
+        if path == "/sessions/sess-cmd/events" and request.method == "GET":
+            stream_opens["n"] += 1
+            mode = "plan" if stream_opens["n"] == 1 else "execute"
+            events = [
+                {"type": "SessionModeChanged", "mode": mode},
+                {"type": "AssistantDelta", "delta": f"ran-{mode}"},
+                {"type": "TurnComplete", "usage": {"input_tokens": 10}},
+            ]
+            return httpx.Response(
+                200,
+                content=b"".join(_sse_block(e) for e in events),
+                headers={"content-type": "text/event-stream"},
+            )
+        raise AssertionError(f"unexpected request: {request.method} {path}")
+
+    def patched_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(handler)
+        return orig_client_cls(*args, **kwargs)
+
+    runner_mod.httpx.AsyncClient = patched_client  # type: ignore[attr-defined]
+    try:
+        scenario = Scenario(
+            id="coding/cmd",
+            messages=[],
+            steps=[
+                SetModeStep(action="set_mode", mode="default"),
+                InvokeCommandStep(action="invoke_command", name="plan", args="add power"),
+                InvokeCommandStep(action="invoke_command", name="start", args="go"),
+            ],
+        )
+        turns = asyncio.run(run_scenario_live(scenario, "http://fake-agent"))
+    finally:
+        runner_mod.httpx.AsyncClient = orig_client_cls  # type: ignore[attr-defined]
+
+    assert [t.input for t in turns] == ["/plan add power", "/start go"]
+    assert [t.output for t in turns] == ["ran-plan", "ran-execute"]
+    assert [t.session_id for t in turns] == ["sess-cmd", "sess-cmd"]
+    assert [method_path for method_path in [(m, p) for m, p, _ in calls]] == [
+        ("POST", "/sessions"),
+        ("PUT", "/sessions/sess-cmd/mode"),
+        ("POST", "/sessions/sess-cmd/commands/plan"),
+        ("POST", "/sessions/sess-cmd/commands/start"),
+    ]
+
+
+def test_materialize_workspace_substitutes_invoke_command_args_and_cleans_plans(tmp_path) -> None:
+    from regression.schema.steps import InvokeCommandStep
+    from regression.t4.scenario_loader import materialize_workspace
+
+    plans_dir = tmp_path / ".monkeybot" / "plans"
+    plans_dir.mkdir(parents=True)
+    stale = plans_dir / "stale.md"
+    stale.write_text("# Old\n- [ ] stale\n", encoding="utf-8")
+
+    scenario = Scenario(
+        id="coding/plan_mode_readonly",
+        workspace_fixture="calc_repo_green",
+        steps=[
+            InvokeCommandStep(
+                action="invoke_command",
+                name="plan",
+                args="Inspect {workspace_subdir}/calc/ops.py",
+            )
+        ],
+    )
+    resolved, dest = materialize_workspace(scenario, workspace_root=tmp_path)
+    assert dest == tmp_path / "eval-coding-plan_mode_readonly"
+    assert not stale.exists()
+    step = resolved.steps[0]
+    assert isinstance(step, InvokeCommandStep)
+    assert step.args == "Inspect eval-coding-plan_mode_readonly/calc/ops.py"

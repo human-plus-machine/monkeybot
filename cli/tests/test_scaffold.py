@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 import pytest
@@ -277,6 +278,13 @@ def test_default_template_is_unchanged_by_the_coding_template(tmp_path: Path) ->
     assert "./" not in allow["allowed_path_prefixes"]
     perms = yaml.safe_load((cfg / "permissions.yaml").read_text(encoding="utf-8"))
     assert not perms.get("rules")
+    assert not (cfg / "modes").exists()
+    assert not (cfg / "agents").exists()
+    assert not (tmp_path / "workspace" / ".monkeybot").exists()
+    assert "modes" not in doc
+    assert "plans" not in doc
+    assert "commands" not in doc
+    assert not (doc.get("subagents") or {}).get("personas")
 
 
 def test_coding_template_installs_overlay_files(tmp_path: Path) -> None:
@@ -284,6 +292,7 @@ def test_coding_template_installs_overlay_files(tmp_path: Path) -> None:
     cfg = tmp_path / "monkeybot_config"
     agent_md = (cfg / "AGENT.md").read_text(encoding="utf-8")
     assert "Explore before editing" in agent_md and "verified by running" in agent_md
+    assert "# Routing & delegation" in agent_md and "/plan" in agent_md
     assert "Making files and code changes" not in agent_md
 
     allow = yaml.safe_load((cfg / "command_allowlist.yaml").read_text(encoding="utf-8"))
@@ -328,6 +337,39 @@ def test_coding_template_installs_overlay_files(tmp_path: Path) -> None:
     assert _permission_effect(cfg / "permissions.yaml", "rm -rf dist") == "deny"
     assert _permission_effect(cfg / "permissions.yaml", "pytest -q") == "allow"
 
+    expected_mode_markers = {
+        "plan.md": (".monkeybot/plans/<slug>.md", "/start"),
+        "execute.md": ("- [x]", "reviewer"),
+    }
+    for name, markers in expected_mode_markers.items():
+        text = (cfg / "modes" / name).read_text(encoding="utf-8")
+        assert not text.startswith("# Placeholder")
+        assert "has not been written yet" not in text
+        for marker in markers:
+            assert marker in text, (name, marker)
+
+    expected_agent_markers = {
+        "explorer.md": ("read-only", "path:line"),
+        "researcher.md": ("web_search", "Sources"),
+        "worker.md": ("DONE", "Verification"),
+        "reviewer.md": ("PASS", "NEEDS_CHANGES"),
+        "security.md": ("PASS", "BLOCK"),
+    }
+    for name, markers in expected_agent_markers.items():
+        text = (cfg / "agents" / name).read_text(encoding="utf-8")
+        assert not text.startswith("# Placeholder")
+        assert "has not been written yet" not in text
+        for marker in markers:
+            assert marker in text, (name, marker)
+    assert (tmp_path / "workspace" / ".monkeybot" / "plans" / ".gitkeep").is_file()
+
+    mode_md = cfg / "modes" / "plan.md"
+    mode_md.write_text("kept\n", encoding="utf-8")
+    run_new(dest=tmp_path, force=False, template="coding")
+    assert mode_md.read_text(encoding="utf-8") == "kept\n"
+    run_new(dest=tmp_path, force=True, template="coding")
+    assert ".monkeybot/plans/<slug>.md" in mode_md.read_text(encoding="utf-8")
+
 
 def test_coding_template_merges_overrides_into_active_config(tmp_path: Path) -> None:
     run_new(dest=tmp_path, force=False, template="coding", provider="anthropic", model="claude-x")
@@ -347,17 +389,75 @@ def test_coding_template_merges_overrides_into_active_config(tmp_path: Path) -> 
     assert doc["model"]["provider"] == "anthropic" and doc["model"]["name"] == "claude-x"
     assert doc["paths"]["workspace_root"] == "./workspace"
     assert doc["runtime"]["port"] == 8080
+    assert doc["plans"]["enabled"] is True
+    assert doc["plans"]["directory"] == ".monkeybot/plans"
+    assert doc["plans"]["gate_unchecked_on_complete"] is True
+    assert doc["modes"]["default"] == "default"
+    assert [item["name"] for item in doc["modes"]["definitions"]] == ["default", "plan", "execute"]
+    plan_mode = doc["modes"]["definitions"][1]
+    assert plan_mode["tools"] == "read_only"
+    assert plan_mode["writable_paths"] == [".monkeybot/plans/*.md"]
+    assert plan_mode["allowed_subagents"] == ["explorer", "researcher"]
+    assert plan_mode["verification_gate"] is False
+    assert doc["modes"]["definitions"][2]["verification_gate"] is True
+    personas = {item["name"]: item for item in doc["subagents"]["personas"]}
+    assert set(personas) == {"explorer", "researcher", "worker", "reviewer", "security"}
+    assert personas["explorer"]["tools"] == "read_only"
+    assert personas["researcher"]["tools"] == "read_only"
+    assert personas["reviewer"]["tools"] == "read_only"
+    assert personas["security"]["tools"] == "read_only"
+    assert "tools" not in personas["worker"]
+    assert [item["name"] for item in doc["commands"]] == ["plan", "start", "review", "audit"]
+    assert doc["commands"][1]["mode"] == "execute"
+    assert doc["commands"][1]["requires_active_plan"] is True
+    assert "{{active_plan_path}}" in doc["commands"][1]["prompt"]
 
 
 def test_coding_template_config_is_accepted_by_the_core_loader(tmp_path: Path) -> None:
-    from monkeybot.core.config.settings import get_coding_config, get_verifier_config
+    from monkeybot.core.config.settings import (
+        get_coding_config,
+        get_commands_config,
+        get_modes_config,
+        get_plans_config,
+        get_subagent_registry,
+        get_verifier_config,
+    )
+    from monkeybot.core.layout import resolve_agent_path
 
-    run_new(dest=tmp_path, force=False, template="coding", provider="anthropic")
+    from monkeybot_cli.commands.validate import run_validate
+
+    run_new(dest=tmp_path, force=False, template="coding", provider="fake", model="fake")
     cfg_path = str(tmp_path / "monkeybot_config" / "monkeybot.yaml")
     coding = get_coding_config(cfg_path)
     assert coding.verification_gate.enabled
     verifier = get_verifier_config(cfg_path)
     assert verifier.enabled and verifier.tracker.enabled and not verifier.judge.enabled
+    modes = get_modes_config(cfg_path)
+    assert modes.names() == ("default", "plan", "execute")
+    loaded_plan_mode = modes.get("plan")
+    assert loaded_plan_mode is not None and loaded_plan_mode.tool_scope.mode == "read_only"
+    plans = get_plans_config(cfg_path)
+    assert plans.enabled and plans.directory == ".monkeybot/plans"
+    commands = get_commands_config(cfg_path)
+    assert commands.names() == ("plan", "start", "review", "audit")
+    registry = get_subagent_registry(cfg_path)
+    assert registry["explorer"].tool_scope.mode == "read_only"
+    assert registry["worker"].tool_scope.mode == "all"
+    for mode in modes.definitions:
+        if mode.agent_md:
+            assert resolve_agent_path(mode.agent_md, tmp_path).is_file()
+    for persona in registry.values():
+        if persona.agent_md:
+            assert resolve_agent_path(persona.agent_md, tmp_path).is_file()
+    code = run_validate(
+        argparse.Namespace(
+            json=False,
+            config=cfg_path,
+            cwd=str(tmp_path),
+            check_mcp=False,
+        )
+    )
+    assert code == 0
 
 
 def test_coding_template_command_allowlist_loads_and_blocks_find_delete(tmp_path: Path) -> None:

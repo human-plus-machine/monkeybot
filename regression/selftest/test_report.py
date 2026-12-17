@@ -275,6 +275,7 @@ def test_workspace_fixture_must_be_relative() -> None:
 
 
 def test_coding_suite_scenarios_all_resolve() -> None:
+    from regression.schema.steps import InvokeCommandStep
     from regression.t4.scenario_loader import (
         EVAL_ROOT,
         fixture_source,
@@ -285,8 +286,12 @@ def test_coding_suite_scenarios_all_resolve() -> None:
     suite_id, ids = load_suite(EVAL_ROOT / "suites" / "coding.yaml")
     assert suite_id == "coding"
     scenarios = load_scenarios_by_id(ids)
-    assert len(scenarios) == 3
+    assert len(scenarios) == 5
     for scenario in scenarios:
         source = fixture_source(scenario)
         assert source is not None and source.is_dir(), scenario.id
-        assert "{workspace_subdir}" in scenario.messages[0], scenario.id
+        if scenario.messages:
+            assert "{workspace_subdir}" in scenario.messages[0], scenario.id
+        else:
+            cmd_steps = [s for s in scenario.steps if isinstance(s, InvokeCommandStep)]
+            assert cmd_steps and "{workspace_subdir}" in cmd_steps[0].args, scenario.id

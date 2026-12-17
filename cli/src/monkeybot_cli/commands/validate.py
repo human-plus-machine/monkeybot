@@ -255,6 +255,26 @@ def run_validate(args: argparse.Namespace) -> int:
                     field=f"modes.definitions.{mname}.agent_md",
                 )
 
+    subagents = merged.get("subagents")
+    personas = subagents.get("personas") if isinstance(subagents, dict) else None
+    if isinstance(personas, list):
+        for entry in personas:
+            if not isinstance(entry, dict):
+                continue
+            pname = str(entry.get("name", "") or "").strip()
+            p_agent_md = entry.get("agent_md")
+            if pname and isinstance(p_agent_md, str) and p_agent_md.strip():
+                pp = _resolve_path(base, p_agent_md.strip())
+                check(
+                    report,
+                    id=f"subagents.{pname}.agent_md.exists",
+                    category="paths",
+                    severity="error",
+                    passed=pp.is_file(),
+                    message=f"Missing persona agent_md for '{pname}' at {pp}",
+                    field=f"subagents.personas.{pname}.agent_md",
+                )
+
     if isinstance(paths, dict):
         agent_md = str(paths.get("agent_md", ""))
         if agent_md:
