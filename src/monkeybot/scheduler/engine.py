@@ -34,10 +34,6 @@ class SessionBusyChecker(Protocol):
     def is_busy(self, session_id: str) -> bool: ...
 
 
-class AsyncSessionBusyChecker(Protocol):
-    async def is_busy_async(self, session_id: str) -> bool: ...
-
-
 class SessionEnsurer(Protocol):
     async def ensure_session(self, session_id: str) -> None: ...
 
