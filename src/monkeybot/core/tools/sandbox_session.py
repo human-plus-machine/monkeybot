@@ -119,10 +119,6 @@ class SandboxSession:
         return self._used
 
     @property
-    def commanded(self) -> bool:
-        return self._commanded
-
-    @property
     def created_by_prewarm(self) -> bool:
         return self._created_by_prewarm
 
