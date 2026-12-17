@@ -328,6 +328,7 @@ def _harness_text(ctx: TurnContext) -> str:
         subagent_personas=ctx.subagent_personas,
         emission_style=emission_style_terse_from_env(ctx.config),
         catalog_mcp_servers=ctx.catalog_mcp_servers,
+        active_mode=ctx.active_mode,
     )
 
 

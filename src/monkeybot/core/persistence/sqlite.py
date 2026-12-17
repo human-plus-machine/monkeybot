@@ -175,7 +175,8 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
     context_json TEXT,
     estimated_prompt_tokens INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_creation_tokens INTEGER NOT NULL DEFAULT 0
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    provider TEXT NOT NULL DEFAULT ''
 )""",
     "CREATE INDEX IF NOT EXISTS idx_history_thread ON conversation_history(thread_id, created_at)",
     """CREATE INDEX IF NOT EXISTS idx_history_thread_last
@@ -368,6 +369,7 @@ async def apply_schema(conn: aiosqlite.Connection) -> None:
     await _ensure_session_branches_shape(conn)
     await _ensure_turn_usage_estimated_column(conn)
     await _ensure_turn_usage_cache_columns(conn)
+    await _ensure_turn_usage_provider_column(conn)
     await _ensure_subagent_runs_claim_columns(conn)
     await _ensure_conversation_history_agent_scope_column(conn)
     await _ensure_history_memory_columns(conn)
@@ -461,6 +463,15 @@ async def _ensure_turn_usage_cache_columns(conn: aiosqlite.Connection) -> None:
         if col in names:
             continue
         await conn.execute(f"ALTER TABLE turn_usage ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+    await conn.commit()
+
+
+async def _ensure_turn_usage_provider_column(conn: aiosqlite.Connection) -> None:
+    """Add ``provider`` column when upgrading an existing DB."""
+    names = await _column_names(conn, "turn_usage")
+    if "provider" in names:
+        return
+    await conn.execute("ALTER TABLE turn_usage ADD COLUMN provider TEXT NOT NULL DEFAULT ''")
     await conn.commit()
 
 

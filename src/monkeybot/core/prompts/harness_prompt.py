@@ -96,10 +96,14 @@ def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
     if memory_on:
         return (
             f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
-            "drawers). **Outside** the workspace root. Prefer `mempalace search` via "
-            "`run_command` for past-session recall. Do not `read_file` palace paths.\n"
+            "drawers). **Outside** the workspace root. Prefer `memory_search` for "
+            "past-session recall. `mempalace search` via `run_command` is the same search. "
+            "Do not `read_file` palace paths.\n"
         )
-    return "- memory storage: disabled — do not call `mempalace search` or read palace paths.\n"
+    return (
+        "- memory storage: disabled — do not call `mempalace search` or `memory_search`, "
+        "or read palace paths.\n"
+    )
 
 
 # Always-on terse-emission guidance (Levers 1-2 of the honey writing style).
@@ -166,6 +170,12 @@ def _subagent_personas_block(personas: Sequence[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _session_mode_block(active_mode: str | None) -> str:
+    if not active_mode:
+        return ""
+    return f"\n### Session mode\n- Active mode: `{active_mode}`.\n"
+
+
 def harness_fixed_context(
     *,
     include_task_tool: bool,
@@ -177,6 +187,7 @@ def harness_fixed_context(
     memory_on: bool = True,
     catalog_mcp_servers: Sequence[str] | None = None,
     include_enable_loops: bool = True,
+    active_mode: str | None = None,
 ) -> str:
     """Runtime-owned protocol, paths, MCP naming, and strict tool-call rules.
 
@@ -241,4 +252,5 @@ def harness_fixed_context(
         emission_style=emission_style,
         include_task_tool=include_task_tool,
     )
-    return body + personas_block + emission_block + HARNESS_TOOL_CALL_PROTOCOL
+    mode_block = _session_mode_block(active_mode)
+    return body + personas_block + emission_block + mode_block + HARNESS_TOOL_CALL_PROTOCOL

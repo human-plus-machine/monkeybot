@@ -35,6 +35,7 @@ from monkeybot.core.config.realtime_config import RealtimeConfig, realtime_confi
 from monkeybot.core.config.runtime_env import (
     _GCP_PROJECT_ENV_KEYS,
     CODING_DIFF_KEY,
+    COMMANDS_DIFF_KEY,
     COMPUTER_ENABLED_DIFF_KEY,
     CONTENT_DIGEST_TIERS,
     ENV_FIELD_PATHS,
@@ -42,6 +43,8 @@ from monkeybot.core.config.runtime_env import (
     ENV_TIERS,
     FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
+    MODES_DIFF_KEY,
+    PLANS_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
     SCHEDULER_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
@@ -51,6 +54,7 @@ from monkeybot.core.config.runtime_env import (
     VERIFIER_DIFF_KEY,
     WEB_SEARCH_BACKEND_DIFF_KEY,
     WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
+    WSP_DIFF_KEY,
     YAML_ONLY_ENV_KEYS,
     ConfigTier,
     _flatten_config,
@@ -72,17 +76,34 @@ from monkeybot.core.config.runtime_env import (
 )
 from monkeybot.core.config.settings import (
     CodingConfig,
+    CommandsConfig,
     ConfigError,
     GoalsConfig,
+    ModesConfig,
+    PlansConfig,
     SubagentConfig,
     SubagentSettings,
     VerifierConfig,
+    WspConfig,
     _coding_section,
+    _commands_section,
     _goals_section,
+    _modes_section,
     _parse_subagent_entries,
     _persona_registry,
+    _plans_section,
     _subagents_section,
     _verifier_section,
+    _wsp_section,
+)
+from monkeybot.core.config.settings import (
+    commands_config_from_section as _commands_config_from_section,
+)
+from monkeybot.core.config.settings import (
+    modes_config_from_section as _modes_config_from_section,
+)
+from monkeybot.core.config.settings import (
+    plans_config_from_section as _plans_config_from_section,
 )
 from monkeybot.core.config.settings import (
     coding_config_from_section as _coding_config_from_section,
@@ -95,6 +116,9 @@ from monkeybot.core.config.settings import (
 )
 from monkeybot.core.config.settings import (
     verifier_config_from_section as _verifier_config_from_section,
+)
+from monkeybot.core.config.settings import (
+    wsp_config_from_section as _wsp_config_from_section,
 )
 from monkeybot.core.layout import (
     resolve_agent_path,
@@ -264,6 +288,10 @@ class RuntimeConfig:
     env_values: Mapping[str, str]
     coding: CodingConfig = field(default_factory=CodingConfig)
     goals: GoalsConfig = field(default_factory=GoalsConfig)
+    wsp: WspConfig = field(default_factory=WspConfig)
+    modes: ModesConfig = field(default_factory=ModesConfig)
+    plans: PlansConfig = field(default_factory=PlansConfig)
+    commands: CommandsConfig = field(default_factory=CommandsConfig)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "env_values", MappingProxyType(dict(self.env_values)))
@@ -647,6 +675,10 @@ def build_runtime_config(
     verifier = _parse_verifier(merged)
     coding = _parse_coding(merged)
     goals = _parse_goals(merged)
+    wsp = _parse_wsp(merged)
+    modes = _parse_modes(merged, subagents=subagents)
+    plans = _parse_plans(merged)
+    commands = _parse_commands(merged, modes=modes)
     return RuntimeConfig(
         revision=revision,
         digest=digest,
@@ -679,6 +711,10 @@ def build_runtime_config(
         env_values=env_values,
         coding=coding,
         goals=goals,
+        wsp=wsp,
+        modes=modes,
+        plans=plans,
+        commands=commands,
     )
 
 
@@ -738,6 +774,18 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.coding != new.coding:
         changed_content.add("coding")
         changed_env.add(CODING_DIFF_KEY)
+    if old.wsp != new.wsp:
+        changed_content.add("wsp")
+        changed_env.add(WSP_DIFF_KEY)
+    if old.modes != new.modes:
+        changed_content.add("modes")
+        changed_env.add(MODES_DIFF_KEY)
+    if old.plans != new.plans:
+        changed_content.add("plans")
+        changed_env.add(PLANS_DIFF_KEY)
+    if old.commands != new.commands:
+        changed_content.add("commands")
+        changed_env.add(COMMANDS_DIFF_KEY)
     if old.memory.enabled != new.memory.enabled:
         changed_content.add("memory")
         changed_env.add(MEMORY_ENABLED_DIFF_KEY)
@@ -795,6 +843,15 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.REBUILD)
     if COMPUTER_ENABLED_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
+    if WSP_DIFF_KEY in changed_env:
+        # Both consumers read ``ctx.config.wsp`` per call; the next turn picks it up.
+        tiers.add(ConfigTier.HOT)
+    if MODES_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
+    if PLANS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
+    if COMMANDS_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
     return ConfigDiff(
         noop=False,
         changed_env_keys=frozenset(changed_env),
@@ -1319,6 +1376,17 @@ def _parse_goals(doc: Mapping[str, Any]) -> GoalsConfig:
         return GoalsConfig()
 
 
+def _parse_wsp(doc: Mapping[str, Any]) -> WspConfig:
+    """Parse ``wsp:`` for the snapshot.
+
+    Unlike ``coding:`` / ``verifier:``, an invalid section raises
+    :class:`ConfigError`: these are safety controls, and falling back to defaults
+    would turn them off on a typo. Bootstrap fails loudly and ``prepare_reload``
+    keeps the last good snapshot, as for duplicate subagent personas.
+    """
+    return _wsp_config_from_section(_wsp_section(dict(doc)))
+
+
 def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
     """Parse ``coding:`` for the snapshot (invalid shapes fall back to defaults)."""
     try:
@@ -1326,6 +1394,21 @@ def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
     except ConfigError as exc:
         logger.error("Ignoring invalid coding section during snapshot load: %s", exc)
         return CodingConfig()
+
+
+def _parse_modes(doc: Mapping[str, Any], *, subagents: Mapping[str, SubagentConfig]) -> ModesConfig:
+    """Parse ``modes:`` for the snapshot (raises :class:`ConfigError` so reload fails closed)."""
+    return _modes_config_from_section(_modes_section(dict(doc)), subagents=subagents)
+
+
+def _parse_plans(doc: Mapping[str, Any]) -> PlansConfig:
+    """Parse ``plans:`` for the snapshot."""
+    return _plans_config_from_section(_plans_section(dict(doc)))
+
+
+def _parse_commands(doc: Mapping[str, Any], *, modes: ModesConfig) -> CommandsConfig:
+    """Parse ``commands:`` for the snapshot (raises :class:`ConfigError` on collision or bad mode)."""
+    return _commands_config_from_section(_commands_section(dict(doc)), modes=modes)
 
 
 __all__ = [

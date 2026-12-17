@@ -118,6 +118,9 @@
           "$ref": "#/$defs/HistoryRewritten"
         },
         {
+          "$ref": "#/$defs/SessionModeChanged"
+        },
+        {
           "$ref": "#/$defs/ActiveRequests"
         },
         {
@@ -1276,6 +1279,41 @@
         "request_id",
         "branch_id",
         "op",
+        "session_id"
+      ]
+    },
+    "SessionModeChanged": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "SessionModeChanged"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string"
+        },
+        "previous_mode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "mode",
+        "previous_mode",
+        "reason",
         "session_id"
       ]
     },

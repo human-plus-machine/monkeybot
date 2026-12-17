@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
+import shutil
 import sys
 import uuid
 from pathlib import Path
@@ -31,6 +33,13 @@ from regression.t4.gateway import (
     verifier_mode_env,
 )
 from regression.t4.models import EvalRun, Scenario, ScenarioRun
+from regression.t4.paired import (
+    evaluate_guards,
+    guard_messages,
+    guard_table,
+    load_guards,
+    paired_table,
+)
 from regression.t4.persistence import (
     RUNS_DIR,
     BaselineFile,
@@ -64,6 +73,8 @@ from regression.t4.score import (
 from testkit.failure_ledger import LedgerWriter, format_banner
 from testkit.failures.store import display_path
 
+_log = logging.getLogger(__name__)
+
 SUITES_DIR = EVAL_ROOT / "suites"
 DEFAULT_AGENT_URL = "http://127.0.0.1:8080"
 
@@ -84,80 +95,88 @@ async def run_scenario(
     that process's config file. The default gateway (no config, no reload) is ``agent_url``.
     """
     run_id = str(uuid.uuid4())
+    workspace_dir: Path | None = None
     try:
-        scenario, workspace_dir = materialize_workspace(scenario)
-        produced = await run_scenario_live(scenario, agent_url, gateway=gateway)
-        if not isinstance(produced, ScenarioRun):
-            produced = ScenarioRun(list(produced))
-        workspace = agent_workspace_root()
-        attach_transcripts(produced, workspace)
-        turns = list(produced)
-    except Exception as exc:
+        try:
+            scenario, workspace_dir = materialize_workspace(scenario)
+            produced = await run_scenario_live(scenario, agent_url, gateway=gateway)
+            if not isinstance(produced, ScenarioRun):
+                produced = ScenarioRun(list(produced))
+            workspace = agent_workspace_root()
+            attach_transcripts(produced, workspace)
+            turns = list(produced)
+        except Exception as exc:
+            return ScenarioAggregate(
+                scenario_id=scenario.id,
+                description=scenario.description,
+                tags=scenario.tags,
+                status="errored",
+                failure_reason=str(exc),
+            )
+
+        scores, details, pass_rate = await asyncio.to_thread(score_scenario, scenario, turns)
+        reasons = {d["metric"]: d["reason"] for d in details if d.get("reason")}
+        run = EvalRun(
+            run_id=run_id,
+            scenario_id=scenario.id,
+            turns=turns,
+            scores=scores,
+            workspace_dir=workspace_dir,
+            agent_workspace=workspace,
+            session_ids=[turn.session_id for turn in turns if turn.session_id],
+            history_snapshots=list(produced.history_snapshots),
+            system_prompts=list(produced.system_prompts),
+            manifests=list(produced.manifests),
+        )
+        requirement_failures = evaluate_assertions(scenario, run)
+        requirement_failures.extend(live_invariant_failures([t.turn_completes for t in turns]))
+        if judge_expected(scenario) and not scores:
+            requirement_failures.append(
+                "judge_scores_missing: metrics were requested but the judge returned no scores"
+            )
+        usage = run.usage_total()
+        status = "failed" if requirement_failures else "passed"
+
         return ScenarioAggregate(
             scenario_id=scenario.id,
             description=scenario.description,
             tags=scenario.tags,
-            status="errored",
-            failure_reason=str(exc),
+            status=status,
+            messages_count=len(turns),
+            quality_scores=scores,
+            quality_reasons=reasons,
+            pass_rate=pass_rate,
+            latency_ms_total=usage.duration_ms,
+            latency_ms_by_turn=[t.usage.duration_ms for t in turns],
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cached_tokens=usage.cached_tokens,
+            cache_read_tokens=usage.cache_read_tokens,
+            cache_creation_tokens=usage.cache_creation_tokens,
+            cost_usd=usage.cost_usd,
+            tool_calls_count=run.tool_calls_count(),
+            tool_calls_by_name=run.tool_calls_by_name(),
+            tool_errors_count=run.tool_errors_count(),
+            summarizations_count=run.summarizations_count(),
+            subagent_calls_count=run.subagent_calls_count(),
+            trace_ids=[t.trace_id for t in turns if t.trace_id],
+            requirement_failures=requirement_failures,
+            turns=[
+                TurnLog(
+                    input=t.input,
+                    output=t.output,
+                    duration_ms=t.usage.duration_ms,
+                    turn_completes=t.turn_completes,
+                )
+                for t in turns
+            ],
         )
-
-    scores, details, pass_rate = await asyncio.to_thread(score_scenario, scenario, turns)
-    reasons = {d["metric"]: d["reason"] for d in details if d.get("reason")}
-    run = EvalRun(
-        run_id=run_id,
-        scenario_id=scenario.id,
-        turns=turns,
-        scores=scores,
-        workspace_dir=workspace_dir,
-        agent_workspace=workspace,
-        session_ids=[turn.session_id for turn in turns if turn.session_id],
-        history_snapshots=list(produced.history_snapshots),
-        system_prompts=list(produced.system_prompts),
-        manifests=list(produced.manifests),
-    )
-    requirement_failures = evaluate_assertions(scenario, run)
-    requirement_failures.extend(live_invariant_failures([t.turn_completes for t in turns]))
-    if judge_expected(scenario) and not scores:
-        requirement_failures.append(
-            "judge_scores_missing: metrics were requested but the judge returned no scores"
-        )
-    usage = run.usage_total()
-    status = "failed" if requirement_failures else "passed"
-
-    return ScenarioAggregate(
-        scenario_id=scenario.id,
-        description=scenario.description,
-        tags=scenario.tags,
-        status=status,
-        messages_count=len(turns),
-        quality_scores=scores,
-        quality_reasons=reasons,
-        pass_rate=pass_rate,
-        latency_ms_total=usage.duration_ms,
-        latency_ms_by_turn=[t.usage.duration_ms for t in turns],
-        input_tokens=usage.input_tokens,
-        output_tokens=usage.output_tokens,
-        cached_tokens=usage.cached_tokens,
-        cache_read_tokens=usage.cache_read_tokens,
-        cache_creation_tokens=usage.cache_creation_tokens,
-        cost_usd=usage.cost_usd,
-        tool_calls_count=run.tool_calls_count(),
-        tool_calls_by_name=run.tool_calls_by_name(),
-        tool_errors_count=run.tool_errors_count(),
-        summarizations_count=run.summarizations_count(),
-        subagent_calls_count=run.subagent_calls_count(),
-        trace_ids=[t.trace_id for t in turns if t.trace_id],
-        requirement_failures=requirement_failures,
-        turns=[
-            TurnLog(
-                input=t.input,
-                output=t.output,
-                duration_ms=t.usage.duration_ms,
-                turn_completes=t.turn_completes,
-            )
-            for t in turns
-        ],
-    )
+    finally:
+        if workspace_dir is not None and workspace_dir.exists():
+            try:
+                shutil.rmtree(workspace_dir)
+            except OSError:
+                _log.warning("could not remove %s", workspace_dir, exc_info=True)
 
 
 def _build_record(
@@ -536,6 +555,28 @@ def main(argv: list[str] | None = None) -> int:
         "is applied between scenarios rather than within one.",
     )
     parser.add_argument(
+        "--stats",
+        choices=("none", "paired"),
+        default="none",
+        help="'paired' adds a paired-bootstrap table (change vs baseline with a 95%% CI) for the "
+        "pass rate and every judge metric. Report only; never fails the run.",
+    )
+    parser.add_argument(
+        "--guards",
+        type=Path,
+        default=None,
+        help="YAML list of guards (name, metric, limit_pp, bad, scenarios). A guard whose harm "
+        "is past its limit even at the interval bound fails the run (exit 1, with or without "
+        "--fail-on-regression); one past it only at the point estimate is a warning. Needs a "
+        "baseline.",
+    )
+    parser.add_argument(
+        "--cluster-by",
+        choices=("scenario", "category"),
+        default="scenario",
+        help="Bootstrap unit for --stats/--guards: each scenario, or the id prefix before '/'.",
+    )
+    parser.add_argument(
         "--ledger-dir",
         type=Path,
         default=None,
@@ -547,6 +588,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Do not write a failure ledger for this run (MONKEYBOT_TEST_LEDGER=0 does the same).",
     )
     args = parser.parse_args(argv)
+    try:
+        guards = load_guards(args.guards) if args.guards else []
+    except (OSError, ValueError) as exc:
+        print(f"--guards: {exc}", file=sys.stderr)
+        return 2
 
     agent_url = args.agent_url or os.environ.get("AGENT_URL", DEFAULT_AGENT_URL)
     baseline_path = args.baseline or (EVAL_ROOT / "baselines" / f"{args.suite}.json")
@@ -614,9 +660,25 @@ def main(argv: list[str] | None = None) -> int:
 
     baseline = load_baseline(baseline_path)
     hard, warn = compare_to_baseline(baseline, record, require_baseline=args.require_baseline)
-    print(build_markdown_report(record, baseline, hard, warn))
+    sections: list[str] = []
+    guard_hard: list[str] = []
+    if guards and baseline is None:
+        guard_hard = ["--guards needs a baseline; none was found"]
+    elif guards and baseline is not None:
+        results = evaluate_guards(
+            guards, baseline.scenarios, record.scenarios, cluster_by=args.cluster_by
+        )
+        guard_hard, guard_warn = guard_messages(results)
+        warn.extend(guard_warn)
+        sections += guard_table(results)
+    hard.extend(guard_hard)
+    if args.stats == "paired" and baseline is not None:
+        sections += paired_table(baseline.scenarios, record.scenarios, cluster_by=args.cluster_by)
+    report = build_markdown_report(record, baseline, hard, warn)
+    print(report + ("\n" + "\n".join(sections) if sections else ""))
 
-    exit_status = 1 if args.fail_on_regression and hard else 0
+    # Guards are an explicit gate: they fail the run without --fail-on-regression.
+    exit_status = 1 if guard_hard or (args.fail_on_regression and hard) else 0
     _finish_ledger(ledger, None if args.run else record, exit_status)
     return exit_status
 

@@ -112,6 +112,8 @@ class UsageStore(Protocol):
         model: str,
         usage: Usage,
         run_id: str | None = None,
+        *,
+        provider: str = "",
     ) -> None: ...
 
     async def summary(

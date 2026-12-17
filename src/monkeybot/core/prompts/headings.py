@@ -22,7 +22,8 @@ from __future__ import annotations
 CURRENT_DATE_HEADING = "\n\n## Current date\n"
 MEMORY_INDEX_HEADING = (
     "\n\n## Memory wake-up\n"
-    "Past sessions live in the palace; prefer `mempalace search` to recall. "
+    "Past sessions live in the palace; prefer `memory_search` to recall "
+    "(`mempalace search` via `run_command` is the same search). "
     "Do not read_file palace paths.\n"
 )
 MEMORY_NUDGE_HEADING = "\n\n## Memory\n"

@@ -6,6 +6,28 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [cli v0.16.0] - 2026-12-17
+
+### Added
+
+- `monkeybot new --template coding` scaffolds the multi-agent coding persona pack (`modes/plan.md`, `modes/execute.md`, `agents/{explorer,researcher,worker,reviewer,security}.md`, durable `workspace/.monkeybot/plans/` directory, and matching `monkeybot.yaml` overrides).
+- `monkeybot chat` supports mid-session primary mode switching (`/mode` and status-bar mode badge), workspace plan management (`/plans`), and gateway-configured declarative slash commands (`/plan`, `/start`, `/review`, `/audit`).
+- `monkeybot validate` checks that configured `modes.definitions[].agent_md` and `subagents.personas[].agent_md` files exist.
+
+### Changed
+
+- Example `monkeybot.example.yaml` documents `modes:`, `commands:`, per-persona `tools:` scoping, and `wsp:` settings.
+
+## [core v3.18.0] - 2026-12-17
+
+### Added
+
+- Read-only `memory_search` tool backed by `mempalace search` so agents can recall past sessions across every tool scope, including read-only `plan` mode where `run_command` is unavailable.
+- Mid-session primary session modes (`modes:` in `monkeybot.yaml`, YAML-only), durable workspace plans (`PlanStore` / `PlanContextHook`) with `writable_paths` carve-outs (`.monkeybot/plans/*.md`), declarative slash commands (`/plan`, `/start`, `/review`, `/audit`), per-persona YAML `tools:` scoping, and T4 live runner support for `set_mode` / `invoke_command` steps (`T4-CODE-11`, `T4-CODE-12`).
+- Canonical `provider` column on `turn_usage` across SQLite, Postgres, and Firestore persistence backends.
+- `wsp:` section in `monkeybot.yaml` (YAML only, off by default) for pieces ported from [wsp_harness](https://github.com/GandharvMahajan/wsp_harness) (MIT). `wsp.python_screen` screens the Python a `run_command` runs with `ast` and denies calls such as `subprocess.*` and `os.system`; it also screens heredocs instead of refusing them. `wsp.memory_guard` kills the largest process in a local command's tree when its RSS passes `limit_mb`.
+- `regression.t4 --stats paired` reports the change against the baseline with a 95% interval, and `--guards <yaml>` fails a run only when a guarded score is worse past its limit even at the interval bound. `regression.t5 --compare` of two summaries prints the paired pass-rate change.
+
 ## [core v3.17.3] - 2026-12-15
 
 ### Added

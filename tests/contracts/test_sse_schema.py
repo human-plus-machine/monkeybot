@@ -80,6 +80,7 @@ _KIND_ORDER = (
     "CredentialEgressBlocked",
     "VerifierVerdict",
     "HistoryRewritten",
+    "SessionModeChanged",
     "ActiveRequests",
 )
 _BASIC_SCRIPT = """

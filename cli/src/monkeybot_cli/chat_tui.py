@@ -10,8 +10,10 @@ import shlex
 import shutil
 import subprocess
 import time
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 from monkeybot.core.layout import resolve_workspace_root
@@ -37,6 +39,7 @@ from monkeybot_cli.chat_session import (
 from monkeybot_cli.chat_status_bar import (
     SessionUsageView,
     format_context_ring_markup,
+    format_mode_badge,
     format_voice_status,
 )
 from monkeybot_cli.chat_theme import MONKEYBOT_DARK, MONKEYBOT_LIGHT, resolve_theme_name
@@ -101,6 +104,8 @@ _SLASH_SPECS: tuple[tuple[str, str], ...] = (
     ("/clear", "Start a fresh session (alias of /new)"),
     ("/resume", "Resume a session by id"),
     ("/model", "Show or switch model — starts a new session"),
+    ("/mode", "Show or switch session mode"),
+    ("/plans", "List workspace plans or pin active plan"),
     ("/status", "Session, model, connection, usage"),
     ("/config", "Show agent monkeybot.yaml (edit: /config edit)"),
     ("/usage", "Toggle token/cost usage line (Ctrl+U)"),
@@ -157,12 +162,17 @@ def parse_slash_command(line: str) -> tuple[str, str] | None:
     return name, arg
 
 
-def filter_slash_commands(prefix: str) -> list[tuple[str, str]]:
+def filter_slash_commands(
+    prefix: str,
+    extra: Sequence[tuple[str, str]] = (),
+) -> list[tuple[str, str]]:
     text = prefix.strip()
     if not text.startswith("/"):
         return []
     lower = text.lower()
-    return [(cmd, desc) for cmd, desc in _SLASH_SPECS if cmd.startswith(lower)]
+    builtin_cmds = {cmd for cmd, _ in _SLASH_SPECS}
+    merged = list(_SLASH_SPECS) + [(cmd, desc) for cmd, desc in extra if cmd not in builtin_cmds]
+    return [(cmd, desc) for cmd, desc in merged if cmd.startswith(lower)]
 
 
 def ensure_history_file(agent_root: Path) -> Path:
@@ -365,6 +375,8 @@ class ChatApp(App[int]):
         self._hitl_card: HitlCard | None = None
         self._hitl_status_flash: str | None = None
         self._ring_text = "[dim]○ 0%[/]"
+        self._session_mode: str | None = None
+        self._server_commands: list[dict[str, Any]] = []
         self._usage_text = ""
         self._session_cost_text = ""
         self._conn_text = ""
@@ -413,6 +425,9 @@ class ChatApp(App[int]):
 
     def _status_line(self) -> str:
         parts = [self._ring_text]
+        mode_badge = format_mode_badge(self._session_mode)
+        if mode_badge:
+            parts.append(mode_badge)
         if self.approval_mode == "auto-approve":
             parts.append("[yellow]⏵⏵ auto-approve[/]")
         elif self.approval_mode == "deny-confirms":
@@ -802,13 +817,26 @@ class ChatApp(App[int]):
             palette.display = False
             palette.clear_options()
 
+    def _server_command_specs(self) -> list[tuple[str, str]]:
+        specs: list[tuple[str, str]] = []
+        for cmd in self._server_commands:
+            name = str(cmd.get("name") or "").strip().lower()
+            if not name:
+                continue
+            desc = str(cmd.get("description") or "").strip() or "Configured command"
+            mode = cmd.get("mode")
+            if isinstance(mode, str) and mode.strip():
+                desc = f"{desc} [{mode.strip()}]"
+            specs.append((f"/{name}", desc))
+        return specs
+
     def _update_slash_palette(self, text: str) -> None:
         palette = self._palette()
         if self._hitl_active or not _SLASH_PREFIX_RE.match(text):
             palette.display = False
             palette.clear_options()
             return
-        matches = filter_slash_commands(text)
+        matches = filter_slash_commands(text, extra=self._server_command_specs())
         if not matches:
             palette.display = False
             palette.clear_options()
@@ -982,6 +1010,15 @@ class ChatApp(App[int]):
         sid = str(p.get("session_id") or "") or None
         self._session_id = sid
         self._refresh_topbar()
+
+    def _ev_mode_changed(self, p: dict) -> None:
+        raw = p.get("mode")
+        self._session_mode = str(raw) if isinstance(raw, str) and raw else None
+        self._refresh_status()
+
+    def _ev_commands_updated(self, p: dict) -> None:
+        raw = p.get("commands") or []
+        self._server_commands = [item for item in raw if isinstance(item, dict)]
 
     def _ev_connection_state(self, p: dict) -> None:
         state = str(p.get("state") or "")
@@ -1444,6 +1481,12 @@ class ChatApp(App[int]):
         if name == "model":
             self._cmd_model(arg)
             return
+        if name == "mode":
+            self._cmd_mode(arg)
+            return
+        if name == "plans":
+            self._cmd_plans(arg)
+            return
         if name == "status":
             self._cmd_status()
             return
@@ -1465,12 +1508,41 @@ class ChatApp(App[int]):
         if name == "export-trace":
             self._cmd_export_trace()
             return
+        server_cmd = next(
+            (
+                cmd
+                for cmd in self._server_commands
+                if str(cmd.get("name") or "").strip().lower() == name.lower()
+            ),
+            None,
+        )
+        if server_cmd is not None:
+            cmd_name = str(server_cmd.get("name") or name).strip().lower()
+            if self._session_mutating_blocked():
+                self._mount_system(f"Wait for the current turn to finish before /{cmd_name}")
+                return
+            if self._controller.reconnecting or not self._controller.stream_alive:
+                self._mount_system("Not connected — wait for reconnect", error=True)
+                self._refresh_status()
+                return
+            display_text = f"/{cmd_name} {arg}".strip() if arg.strip() else f"/{cmd_name}"
+            append_history(self.agent_root, display_text)
+            with contextlib.suppress(NoMatches):
+                self.query_one("#prompt", Composer).push_history(display_text)
+            self._mount_user(display_text)
+            self._submit_in_flight = True
+            self._run_server_command(cmd_name, arg)
+            return
         self._mount_system("Unknown command — try /help", error=True)
 
     def _cmd_help(self) -> None:
         lines = ["Commands:"]
         for cmd, desc in _SLASH_SPECS:
             lines.append(f"  {cmd}  —  {desc}")
+        if self._server_commands:
+            lines.append("Configured commands:")
+            for cmd, desc in self._server_command_specs():
+                lines.append(f"  {cmd}  —  {desc}")
         lines.append(
             "Keys: Enter send · Ctrl+J / Alt+Enter / Shift+Enter newline · "
             "↑ history · Ctrl+R search · Ctrl+U usage · F1 hints · "
@@ -1583,6 +1655,121 @@ class ChatApp(App[int]):
         self._refresh_status()
         self.query_one("#prompt", Composer).focus()
 
+    def _cmd_mode(self, arg: str) -> None:
+        spec = arg.strip()
+        if not spec:
+            self._show_modes()
+            return
+        if self._session_mutating_blocked():
+            self._mount_system("Wait for the current turn to finish before /mode")
+            return
+        self._switch_mode(spec)
+
+    @work(exclusive=True, group="session")
+    async def _show_modes(self) -> None:
+        get_mode = getattr(self._controller, "get_mode", None)
+        if get_mode is None:
+            self._mount_system("Session modes are not supported by this controller")
+            return
+        try:
+            data = await get_mode()
+        except RuntimeError as exc:
+            self._mount_system(f"Could not read modes: {exc}", error=True)
+            return
+        active = data.get("mode")
+        available = data.get("available_modes") or []
+        if not available:
+            self._mount_system("No session modes configured in monkeybot.yaml")
+            return
+        lines = [f"Active mode: {active or '(none)'}", "Available modes:"]
+        for item in available:
+            if not isinstance(item, dict):
+                continue
+            mname = str(item.get("name") or "")
+            desc = str(item.get("description") or "").strip()
+            marker = "*" if mname == active else " "
+            lines.append(f"  {marker} {mname}" + (f" — {desc}" if desc else ""))
+        self._mount_system("\n".join(lines))
+
+    @work(exclusive=True, group="session")
+    async def _switch_mode(self, mode: str) -> None:
+        set_mode = getattr(self._controller, "set_mode", None)
+        if set_mode is None:
+            self._mount_system("Session modes are not supported by this controller")
+            return
+        try:
+            data = await set_mode(mode)
+        except RuntimeError as exc:
+            self._mount_system(f"Mode switch failed: {exc}", error=True)
+            return
+        new_mode = data.get("mode") or mode
+        self._session_mode = str(new_mode)
+        self._refresh_status()
+        self._mount_system(f"Switched mode to {new_mode}")
+        self.query_one("#prompt", Composer).focus()
+
+    def _cmd_plans(self, arg: str) -> None:
+        spec = arg.strip()
+        if not spec:
+            self._show_plans()
+            return
+        if spec.lower() in {"clear", "none"}:
+            self._select_plan(None)
+            return
+        self._select_plan(spec)
+
+    @work(exclusive=True, group="session")
+    async def _show_plans(self) -> None:
+        list_plans = getattr(self._controller, "list_plans", None)
+        if list_plans is None:
+            self._mount_system("Workspace plans are not supported by this controller")
+            return
+        try:
+            data = await list_plans()
+        except RuntimeError as exc:
+            self._mount_system(f"Could not read plans: {exc}", error=True)
+            return
+        if not data.get("enabled", True):
+            self._mount_system("Workspace plans are disabled in monkeybot.yaml")
+            return
+        active = data.get("active_plan_path")
+        plans = data.get("plans") or []
+        plans_dir = str(data.get("plans_dir") or ".monkeybot/plans")
+        if not plans:
+            self._mount_system(f"No markdown plans found under {plans_dir}")
+            return
+        lines = [f"Active plan: {active or '(none)'}", "Workspace plans:"]
+        for item in plans:
+            if not isinstance(item, dict):
+                continue
+            path = str(item.get("path") or "")
+            title = str(item.get("title") or "").strip()
+            done = int(item.get("completed_items") or 0)
+            total = int(item.get("total_items") or 0)
+            marker = "*" if path == active else " "
+            title_suffix = f" — {title}" if title else ""
+            lines.append(f"  {marker} {path} ({done}/{total}){title_suffix}")
+        self._mount_system("\n".join(lines))
+
+    @work(exclusive=True, group="session")
+    async def _select_plan(self, path: str | None) -> None:
+        set_active_plan = getattr(self._controller, "set_active_plan", None)
+        if set_active_plan is None:
+            self._mount_system("Workspace plans are not supported by this controller")
+            return
+        try:
+            data = await set_active_plan(path)
+        except RuntimeError as exc:
+            self._mount_system(f"Plan update failed: {exc}", error=True)
+            return
+        active = data.get("active_plan_path")
+        if active:
+            self._mount_system(f"Active plan set to {active}")
+        else:
+            self._mount_system("Cleared active plan selection")
+        with contextlib.suppress(NoMatches):
+            self.query_one("#prompt", Composer).focus()
+
     def _cmd_status(self) -> None:
         usage = self._controller.usage.usage
         lines = [
@@ -1594,6 +1781,8 @@ class ChatApp(App[int]):
             f"  agent     {self.agent_root}",
             f"  mode      {self.approval_mode}",
         ]
+        if self._session_mode:
+            lines.append(f"  session_mode {self._session_mode}")
         if self._controller.reconnecting:
             conn = "reconnecting"
         elif not self._controller.stream_alive:
@@ -1812,6 +2001,23 @@ class ChatApp(App[int]):
         finally:
             self._submit_in_flight = False
 
+    @work(exclusive=True, group="submit")
+    async def _run_server_command(self, name: str, arg: str) -> None:
+        self._submit_in_flight = True
+        try:
+            run_command_slash = getattr(self._controller, "run_command_slash", None)
+            if run_command_slash is None:
+                self._mount_system(
+                    f"Command /{name} is not supported by this controller", error=True
+                )
+                return
+            await run_command_slash(name, arg)
+            if not self._controller.stream_alive:
+                self._exit_code = 1
+                self.exit(self._exit_code)
+        finally:
+            self._submit_in_flight = False
+
     def action_show_shortcuts(self) -> None:
         self.push_screen(ShortcutsScreen())
 
@@ -1932,6 +2138,8 @@ _TUI_EVENT_HANDLERS = {
     "error": ChatApp._ev_error,
     "stream_failed": ChatApp._ev_stream_failed,
     "stream_ended": ChatApp._ev_stream_ended,
+    "mode_changed": ChatApp._ev_mode_changed,
+    "commands_updated": ChatApp._ev_commands_updated,
     "thinking_trace": ChatApp._ev_thinking_trace,
     "thinking_block_delta": ChatApp._ev_thinking_block_delta,
     "thinking_block_complete": ChatApp._ev_thinking_block_complete,

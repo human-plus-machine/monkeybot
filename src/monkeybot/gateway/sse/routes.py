@@ -7,11 +7,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, FastAPI, File, Request, Response, UploadFile
@@ -29,12 +30,19 @@ from monkeybot.core.attachments.store import (
     AttachmentTooLargeError,
     UnsupportedAttachmentTypeError,
 )
-from monkeybot.core.config.snapshot import context_window_tokens
+from monkeybot.core.config.settings import CommandsConfig, ModesConfig, PlansConfig
+from monkeybot.core.config.snapshot import context_window_tokens, get_config_store
 from monkeybot.core.llm.usage import UsageGranularity
 from monkeybot.core.logging_utils import kv
+from monkeybot.core.path_safety import path_contained_under
 from monkeybot.core.persistence.usage_buckets import coerce_granularity, validate_hour_bucket_window
+from monkeybot.core.plans import PlanStore, PlanSummary
 from monkeybot.core.runtime.context_budget import SUMMARY_TRIGGER_RATIO
-from monkeybot.core.runtime.events import QueuedInputAccepted, event_to_json
+from monkeybot.core.runtime.events import (
+    QueuedInputAccepted,
+    SessionModeChanged,
+    event_to_json,
+)
 from monkeybot.core.runtime.input_admission import (
     AdmissionQueueFullError,
     FollowUpItem,
@@ -43,7 +51,7 @@ from monkeybot.core.runtime.input_admission import (
 from monkeybot.core.tools.change_recorder import ChangeRevertError, ChangeStore
 from monkeybot.core.tools.fs_worker import run_fs
 from monkeybot.core.tools.workspace_service import WorkspaceError, WorkspaceFileService
-from monkeybot.core.types.content_blocks import ContentBlock
+from monkeybot.core.types.content_blocks import ContentBlock, Text
 from monkeybot.core.verifier.rewrite_effects import VerifierRewriteEffects
 from monkeybot.todo_list.store import TodoListStore
 
@@ -57,18 +65,28 @@ from .models import (
     AttachmentUploadResponse,
     CancelRequest,
     ChatTitleRequest,
+    CommandDefinitionResponse,
+    CommandsListResponse,
     CreateSessionRequest,
     CreateSessionResponse,
     DeleteSessionResponse,
     ElicitationPOST,
     FrontendToolResultPOST,
     HealthResponse,
+    InvokeCommandRequest,
+    ModeDefinitionResponse,
+    PlanItemResponse,
+    PlanSummaryResponse,
     QueueRequest,
     ReplyBodyFields,
     ReplyRequest,
     ReplyResponse,
     RevertChangesRequest,
+    SessionModeResponse,
+    SessionPlansResponse,
     SessionUsageResponse,
+    SetActivePlanRequest,
+    SetSessionModeRequest,
     SteerRequest,
     ToolConfirmationPOST,
     error_payload_dict,
@@ -233,6 +251,180 @@ def _unblock_voice_calls(request: Request, session_id: str) -> None:
     realtime = getattr(request.app.state, "realtime_manager", None)
     if realtime is not None:
         realtime.end_rewrite(session_id)
+
+
+def _current_modes_config() -> ModesConfig:
+    cfg = get_config_store().current_or_none()
+    return cfg.modes if cfg is not None else ModesConfig()
+
+
+def _current_plans_config() -> PlansConfig:
+    cfg = get_config_store().current_or_none()
+    return cfg.plans if cfg is not None else PlansConfig()
+
+
+def _current_commands_config() -> CommandsConfig:
+    cfg = get_config_store().current_or_none()
+    return cfg.commands if cfg is not None else CommandsConfig()
+
+
+_COMMAND_PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-zA-Z0-9_]+)\s*\}\}")
+
+
+def render_command_prompt(
+    template: str,
+    *,
+    args: str = "",
+    active_plan: PlanSummary | None = None,
+    active_plan_path: str | None = None,
+    mode: str | None = None,
+) -> str:
+    """Single-pass literal placeholder expansion for declarative command prompts."""
+    values = {
+        "args": args,
+        "active_plan_path": (
+            active_plan.path if active_plan is not None else (active_plan_path or "")
+        ),
+        "active_plan_title": active_plan.title if active_plan is not None else "",
+        "active_plan_next_step": (
+            active_plan.next_item.text
+            if active_plan is not None and active_plan.next_item is not None
+            else ""
+        ),
+        "active_plan_summary": (
+            PlanStore.format_prompt_summary(active_plan) if active_plan is not None else ""
+        ),
+        "mode": mode or "",
+    }
+    return _COMMAND_PLACEHOLDER_RE.sub(
+        lambda m: values[m.group(1)] if m.group(1) in values else m.group(0),
+        template,
+    )
+
+
+def _plan_response(plan: PlanSummary) -> PlanSummaryResponse:
+    return PlanSummaryResponse(
+        path=plan.path,
+        title=plan.title,
+        updated_at=plan.updated_at_ms / 1000.0,
+        total_items=plan.total,
+        completed_items=plan.done,
+        items=[
+            PlanItemResponse(text=item.text, completed=item.checked, line=item.line_no)
+            for item in plan.items
+        ],
+    )
+
+
+def _plans_response(
+    bus: SessionBus,
+    plans_cfg: PlansConfig,
+    ws_root: Path,
+) -> SessionPlansResponse:
+    if not plans_cfg.enabled:
+        return SessionPlansResponse(
+            enabled=False,
+            plans_dir=plans_cfg.directory,
+            active_plan_path=bus.active_plan_path,
+            plans=[],
+        )
+    try:
+        store = PlanStore(ws_root, plans_cfg.directory)
+    except ValueError:
+        return SessionPlansResponse(
+            enabled=plans_cfg.enabled,
+            plans_dir=plans_cfg.directory,
+            active_plan_path=bus.active_plan_path,
+            plans=[],
+        )
+    listed = store.list_plans()
+    active = store.get_active_plan(bus.active_plan_path)
+    return SessionPlansResponse(
+        enabled=True,
+        plans_dir=plans_cfg.directory,
+        active_plan_path=active.path if active is not None else bus.active_plan_path,
+        plans=[_plan_response(p) for p in listed],
+    )
+
+
+def _resolve_plan_selection(
+    store: PlanStore,
+    ws_root: Path,
+    raw_path: str,
+) -> PlanSummary:
+    norm = raw_path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if (
+        not norm
+        or "\x00" in norm
+        or norm.startswith("/")
+        or norm.startswith("~")
+        or (len(norm) >= 2 and norm[0].isalpha() and norm[1] == ":")
+        or Path(raw_path).is_absolute()
+        or ".." in PurePosixPath(norm).parts
+    ):
+        raise APIError(
+            400,
+            "INVALID_PLAN_PATH",
+            f"Invalid workspace-relative plan path {raw_path!r}",
+            uuid.uuid4().hex,
+        )
+    candidate = (
+        ws_root / norm
+        if (norm == store.directory or norm.startswith(f"{store.directory}/"))
+        else (store.plans_root / norm)
+    )
+    if path_contained_under(store.plans_root, candidate) is None:
+        raise APIError(
+            400,
+            "INVALID_PLAN_PATH",
+            f"Plan path {raw_path!r} must stay inside {store.directory}",
+            uuid.uuid4().hex,
+        )
+    summary = store.get_plan(norm)
+    if summary is None:
+        raise APIError(
+            404,
+            "PLAN_NOT_FOUND",
+            f"Plan file {raw_path!r} was not found under {store.directory}",
+            uuid.uuid4().hex,
+        )
+    return summary
+
+
+def _validate_mode_name(modes_cfg: ModesConfig, mode: str) -> str:
+    target = mode.strip()
+    if not modes_cfg.is_active:
+        raise APIError(
+            400,
+            "INVALID_MODE",
+            "No session modes are configured in monkeybot.yaml.",
+            uuid.uuid4().hex,
+        )
+    if modes_cfg.get(target) is None:
+        available = ", ".join(modes_cfg.names())
+        raise APIError(
+            400,
+            "INVALID_MODE",
+            f"Unknown mode {target!r}; available modes: {available}",
+            uuid.uuid4().hex,
+        )
+    return target
+
+
+def _mode_response(bus: SessionBus, modes_cfg: ModesConfig) -> SessionModeResponse:
+    available = [
+        ModeDefinitionResponse(
+            name=defn.name,
+            description=defn.description,
+            tools=defn.tool_scope.to_json_value(),
+            writable_paths=list(defn.tool_scope.writable_paths),
+            allow_task=defn.allow_task,
+        )
+        for defn in modes_cfg.definitions
+    ]
+    return SessionModeResponse(mode=bus.active_mode, available_modes=available)
 
 
 def _schedule_turn(
@@ -727,11 +919,16 @@ def create_app(
             error_message = reserved_thread_id_error(sid)
             if error_message is not None:
                 raise APIError(400, "BAD_REQUEST", error_message, uuid.uuid4().hex)
+        modes_cfg = _current_modes_config()
+        initial_mode = (
+            _validate_mode_name(modes_cfg, body.mode)
+            if body.mode is not None
+            else modes_cfg.default
+        )
         session_provider = None
         session_model = None
         if body.model_provider or body.model_name:
             from monkeybot.core.config.settings import get_provider_config
-            from monkeybot.core.config.snapshot import get_config_store
 
             try:
                 provider_cfg = get_provider_config(
@@ -760,6 +957,7 @@ def create_app(
                 created_at_ms=created_at_ms,
                 provider=session_provider,
                 model_name=session_model,
+                active_mode=initial_mode,
             )
         except SessionAlreadyExistsError:
             raise APIError(
@@ -804,6 +1002,207 @@ def create_app(
         )
         return {"ok": True}
 
+    @api.get("/sessions/{session_id}/mode", response_model=SessionModeResponse)
+    async def get_session_mode(
+        session_id: str,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> SessionModeResponse:
+        """Return the active mode and available configured modes for a session."""
+        bus = _require_bus(reg_dep, session_id)
+        return _mode_response(bus, _current_modes_config())
+
+    @api.put("/sessions/{session_id}/mode", response_model=SessionModeResponse)
+    async def put_session_mode(
+        session_id: str,
+        body: SetSessionModeRequest,
+        request: Request,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> SessionModeResponse:
+        """Switch a session's active operating mode while idle."""
+        bus = _require_bus(reg_dep, session_id)
+        modes_cfg = _current_modes_config()
+        target = _validate_mode_name(modes_cfg, body.mode)
+        storage = getattr(request.app.state, "storage", None)
+        lock_id = f"mode:{uuid.uuid4().hex}"
+        _block_voice_calls(request, session_id)
+        try:
+            await _try_acquire_turn(
+                bus=bus,
+                storage=storage,
+                session_id=session_id,
+                request_id=lock_id,
+                busy_is_error=True,
+            )
+            try:
+                if bus.current_request_id is not None:
+                    raise APIError(
+                        409,
+                        "SESSION_BUSY",
+                        "Session already processing a request",
+                        uuid.uuid4().hex,
+                    )
+                prev = bus.active_mode
+                bus.active_mode = target
+                if prev != target:
+                    await bus.publish_data(
+                        event_to_json(
+                            SessionModeChanged(
+                                request_id="",
+                                session_id=session_id,
+                                previous_mode=prev,
+                                mode=target,
+                                reason=body.reason,
+                            )
+                        )
+                    )
+                return _mode_response(bus, modes_cfg)
+            finally:
+                if storage is not None:
+                    await storage.session_turns().release(session_id, lock_id)
+        finally:
+            _unblock_voice_calls(request, session_id)
+
+    @api.get("/commands", response_model=CommandsListResponse)
+    async def list_commands() -> CommandsListResponse:
+        """Return configured declarative slash commands from monkeybot.yaml."""
+        cmds_cfg = _current_commands_config()
+        return CommandsListResponse(
+            commands=[
+                CommandDefinitionResponse(
+                    name=cmd.name,
+                    description=cmd.description,
+                    mode=cmd.mode,
+                    requires_active_plan=cmd.requires_active_plan,
+                )
+                for cmd in cmds_cfg.definitions
+            ]
+        )
+
+    @api.get("/sessions/{session_id}/plans", response_model=SessionPlansResponse)
+    async def get_session_plans(
+        session_id: str,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> SessionPlansResponse:
+        """List workspace markdown plans and the session's active plan selection."""
+        bus = _require_bus(reg_dep, session_id)
+        return _plans_response(bus, _current_plans_config(), _api_workspace_root())
+
+    @api.put("/sessions/{session_id}/plans/active", response_model=SessionPlansResponse)
+    async def put_session_active_plan(
+        session_id: str,
+        body: SetActivePlanRequest,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> SessionPlansResponse:
+        """Pin or clear the active workspace plan file for a session."""
+        bus = _require_bus(reg_dep, session_id)
+        plans_cfg = _current_plans_config()
+        ws_root = _api_workspace_root()
+        if body.path is None or not body.path.strip():
+            bus.active_plan_path = None
+            return _plans_response(bus, plans_cfg, ws_root)
+        try:
+            store = PlanStore(ws_root, plans_cfg.directory)
+        except ValueError as exc:
+            raise APIError(
+                400,
+                "INVALID_PLAN_PATH",
+                str(exc),
+                uuid.uuid4().hex,
+            ) from None
+        summary = _resolve_plan_selection(store, ws_root, body.path)
+        bus.active_plan_path = summary.path
+        return _plans_response(bus, plans_cfg, ws_root)
+
+    @api.post("/sessions/{session_id}/commands/{name}", response_model=ReplyResponse)
+    async def invoke_session_command(
+        session_id: str,
+        name: str,
+        body: InvokeCommandRequest,
+        request: Request,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> ReplyResponse:
+        """Expand a declarative slash command and schedule a turn."""
+        bus = _require_bus(reg_dep, session_id)
+        cmd_cfg = _current_commands_config().get(name)
+        if cmd_cfg is None:
+            raise APIError(
+                404,
+                "COMMAND_NOT_FOUND",
+                f"Unknown command {name!r}",
+                uuid.uuid4().hex,
+            )
+        plans_cfg = _current_plans_config()
+        ws_root = _api_workspace_root()
+        active_plan: PlanSummary | None = None
+        if plans_cfg.enabled:
+            try:
+                active_plan = PlanStore(ws_root, plans_cfg.directory).get_active_plan(
+                    bus.active_plan_path
+                )
+            except ValueError:
+                active_plan = None
+        if cmd_cfg.requires_active_plan and active_plan is None:
+            raise APIError(
+                409,
+                "NO_ACTIVE_PLAN",
+                f"Command '/{cmd_cfg.name}' requires an active plan, but none is active.",
+                uuid.uuid4().hex,
+            )
+        modes_cfg = _current_modes_config()
+        target_mode = (
+            _validate_mode_name(modes_cfg, cmd_cfg.mode) if cmd_cfg.mode is not None else None
+        )
+        effective_mode = target_mode if target_mode is not None else bus.active_mode
+        prompt_text = render_command_prompt(
+            cmd_cfg.prompt,
+            args=body.args,
+            active_plan=active_plan,
+            active_plan_path=active_plan.path if active_plan is not None else bus.active_plan_path,
+            mode=effective_mode,
+        )
+        request_id = body.request_id or uuid.uuid4().hex
+        storage = getattr(request.app.state, "storage", None)
+        await _try_acquire_turn(
+            bus=bus,
+            storage=storage,
+            session_id=session_id,
+            request_id=request_id,
+            busy_is_error=True,
+        )
+        if bus.current_request_id is not None:
+            if storage is not None:
+                await storage.session_turns().release(session_id, request_id)
+            raise APIError(
+                409,
+                "SESSION_BUSY",
+                "Session already processing a request",
+                uuid.uuid4().hex,
+            )
+        bus.current_request_id = request_id
+        if target_mode is not None and bus.active_mode != target_mode:
+            prev_mode = bus.active_mode
+            bus.active_mode = target_mode
+            await bus.publish_data(
+                event_to_json(
+                    SessionModeChanged(
+                        request_id=request_id,
+                        session_id=session_id,
+                        previous_mode=prev_mode,
+                        mode=target_mode,
+                        reason=f"command:{cmd_cfg.name}",
+                    )
+                )
+            )
+        _schedule_turn(
+            bus=bus,
+            loop_ref=request.app.state.loop,
+            storage=storage,
+            session_id=session_id,
+            request_id=request_id,
+            user_content=[Text(text=prompt_text)],
+        )
+        return ReplyResponse(request_id=request_id)
+
     @api.post("/sessions/{session_id}/reply", response_model=ReplyResponse)
     async def post_reply(
         session_id: str,
@@ -813,6 +1212,8 @@ def create_app(
     ) -> ReplyResponse:
         """Accept a user message and schedule the agent loop in the background."""
         bus = _require_bus(reg_dep, session_id)
+        modes_cfg = _current_modes_config()
+        target_mode = _validate_mode_name(modes_cfg, body.mode) if body.mode is not None else None
         storage = getattr(request.app.state, "storage", None)
         await _try_acquire_turn(
             bus=bus,
@@ -823,6 +1224,20 @@ def create_app(
         )
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
         bus.current_request_id = body.request_id
+        if target_mode is not None and bus.active_mode != target_mode:
+            prev_mode = bus.active_mode
+            bus.active_mode = target_mode
+            await bus.publish_data(
+                event_to_json(
+                    SessionModeChanged(
+                        request_id=body.request_id,
+                        session_id=session_id,
+                        previous_mode=prev_mode,
+                        mode=target_mode,
+                        reason="reply",
+                    )
+                )
+            )
         _schedule_turn(
             bus=bus,
             loop_ref=request.app.state.loop,

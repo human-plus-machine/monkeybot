@@ -22,7 +22,7 @@ Reload tier is what a running gateway does when that key changes on disk:
 | reconnect_mcp | MCP clients reconnect. |
 | restart | Not applied in process. Restart the gateway. |
 
-YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, `computer.enabled`, and `fake_provider.events_json`) or hot (`compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
+YAML-only sections that are not in `ENV_MAP` are rebuild (`subagents`, `verifier`, `coding`, `memory.enabled`, `tools.denied_patterns`, `scheduler.enabled`, `web_search.backend`, `web_search.max_results`, `computer.enabled`, and `fake_provider.events_json`) or hot (`wsp`, `compression.resume_thinking_budget`, `todo_list.enabled`, and `todo_list.mirror_to_disk`). `goals`, `pricing`, `includes`, and the direct-read keys (`runtime.transcript_enabled`, `paths.auto_schema`, `model.keep_alive`, `model.num_ctx`, `tools.read_max_lines`, `web_search.vertex_google_search`) have no tier: they are read from the file when the snapshot or that feature loads.
 
 A YAML boolean is stored as the string `true` or `false` when it is copied to an environment variable. Readers that want a specific token are called out below.
 
@@ -195,6 +195,55 @@ Persona fields:
 | `skills` | no | List of skill names. Default `[]`. |
 | `model` | no | Model id override for this persona. |
 | `vertex_location` | no | Vertex location override. `location` is accepted as an alias. |
+| `tools` | no | YAML-only tool scope for this persona. Omit for all default subagent tools; `read_only` keeps only `ToolDef.read_only` tools; or pass a non-empty list of tool names / `fnmatch` patterns (e.g. `[read_file, glob, grep, docs__*]`). `"task"` is forbidden. |
+
+### `modes`
+
+YAML-only (no environment override; hot reload on `modes.*`). Defines switchable primary operating modes for a chat session (for example `agent` vs read-only `plan` / `review`) while preserving the thread, conversation history, `todo_list`, and `FileReadLedger`. Omitted → mode switching is inactive.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `modes.default` | string | none | Default mode selected by `POST /sessions` when `mode` is omitted. Must name an entry in `modes.definitions`. |
+| `modes.definitions` | list | `[]` | Mode definitions. Names must match `[a-z0-9_-]+` and be unique. |
+
+Definition fields:
+
+| Field | Required | Purpose |
+|---|---|---|
+| `name` | yes | Mode identifier used on `/mode <name>`, `POST /sessions`, and `PUT /sessions/{id}/mode`. |
+| `description` | no | Short summary shown by `GET /sessions/{id}/mode` and `/mode`. |
+| `agent_md` | no | Prompt file for this mode, resolved relative to the agent root. Omit to inherit `paths.agent_md`. |
+| `tools` | no | Tool scope using the same rule as `subagents.personas[*].tools` (`read_only` or non-empty list of names/`fnmatch` patterns; omit for unrestricted tools). |
+| `writable_paths` | no | Optional list of workspace-relative glob patterns (for example `[".monkeybot/plans/**/*.md"]`). On `tools: read_only` modes, keeps only `write_file`/`replace_in_file` and enforces the path allowlist fail-closed via `WritablePathsInspector` (anti-escalation forbids delegating to subagents with `writable_paths` from a `read_only` parent). |
+| `skills` | no | Optional list of skill directory names visible in this mode; omit for all discovered skills. |
+| `allow_task` | no | Allow calling `task` in this mode (default `true`). In `tools: read_only` modes, `task` stays exposed only when at least one read-only persona is available. |
+| `allowed_subagents` | no | Optional list of `subagents.personas` names permitted in this mode. On a `tools: read_only` mode, listing a non-read-only persona fails validation (`ConfigError`). |
+| `verification_gate` | no | Optional override for `coding.verification_gate` (set `false` on read-only modes). |
+
+### `plans`
+
+YAML-only (no environment override; rebuild reload on `plans.*`). Configures durable markdown plan files and progress injection under the workspace.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `plans.enabled` | bool | `false` | Enable workspace markdown plan discovery, `/sessions/{id}/plans`, and `PlanContextHook`. |
+| `plans.directory` | string | `.monkeybot/plans` | Workspace-relative directory scanned recursively for `*.md` plans (rejects `..`, `/`, `~`, or drive paths). |
+| `plans.inject_active_summary` | bool | `true` | Inject the active plan's bounded progress summary (`PRE_TURN`) into volatile `## Runtime notes`. |
+| `plans.gate_unchecked_on_complete` | bool | `false` | Reject final answers once (`max_rejections=1`) when the active plan still has unchecked `- [ ]` items; skipped in `read_only` mode and when `verification_gate_override` is `false`. |
+
+### `commands`
+
+YAML-only (no environment override; hot reload on `commands.*`). Defines a list of declarative slash commands advertised by `GET /commands` and runnable via `POST /sessions/{id}/commands/{name}` and the CLI TUI.
+
+Command names must match `[a-z0-9_-]+` and cannot collide with built-in CLI slash commands (`help`, `new`, `clear`, `resume`, `model`, `mode`, `plans`, `status`, `config`, `usage`, `timestamps`, `copy`, `export`, `export-trace`, `bye`).
+
+| Field | Required | Purpose |
+|---|---|---|
+| `name` | yes | Unique command identifier used on `/<name>` and `POST /sessions/{id}/commands/{name}`. |
+| `description` | no | Short summary shown in `GET /commands`, the slash palette, and `/help`. |
+| `mode` | no | Optional target mode in `modes.definitions` to switch to atomically before running the command. |
+| `requires_active_plan` | no | Reject with `409 NO_ACTIVE_PLAN` if no active workspace plan exists when invoked (default `false`). |
+| `prompt` | yes | Non-empty prompt template expanded in a single literal pass. Supports `{{args}}`, `{{active_plan_path}}`, `{{active_plan_title}}`, `{{active_plan_next_step}}`, `{{active_plan_summary}}`, and `{{mode}}`. |
 
 ### `tools`
 
@@ -297,6 +346,26 @@ Coding mode is always on (read-before-edit, project instructions, git notes). Th
 | `coding.verification_gate.verify_commands` | non-empty list of regex strings | `pytest`, `npm`/`pnpm`/`yarn test`, `cargo test`, `go test`, `make test` or `make check`, `ruff`, `mypy`, `tsc` | Replaces the built-in list. An invalid regex is an error. A background start, or a command that masks the exit (`pytest \|\| true`), does not count. |
 | `coding.verification_gate.max_rejections` | integer `>= 0` | `1` | How many times the gate may reject one message. |
 | `coding.project_instructions_files` | non-empty list of strings | `AGENTS.md`, `CLAUDE.md`, `.monkeybot/AGENTS.md` | First file found under `workspace_root` is injected into the prompt. |
+
+### `wsp`
+
+Pieces ported from [wsp_harness](https://github.com/GandharvMahajan/wsp_harness) (MIT), named after where they came from. YAML only. A change is hot: both features read the turn's pinned config, so the next turn uses it. Off unless `wsp.enabled` is `true`; an omitted nested `enabled` follows the parent, and an explicit `enabled: false` opts that feature out.
+
+| Key | Type | Default | Purpose |
+|---|---|---|---|
+| `wsp.enabled` | bool | `false` | Turns on both features below unless one opts out. |
+| `wsp.python_screen.enabled` | bool | `wsp.enabled` | Screen the Python a `run_command` executes (`python -c`, `python script.py`, Python fed a heredoc, here-string or `< file`) with `ast`, and deny calls that leave the command policy. Also lets `run_command` scripts with heredocs run: bodies are screened instead of the whole call being refused. A body read by `bash`/`sh` is checked against `deny_patterns` like any other script. |
+| `wsp.python_screen.deny_calls` | list of dotted names, each with an optional trailing `*` | `os.system`, `os.popen`, `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `subprocess.*`, `pty.spawn`, `shutil.rmtree` | Calls (or references) that deny the command. Import aliases and `from x import *` are resolved. An empty list turns the call check off. |
+| `wsp.python_screen.deny_imports` | list of module names (no `*`) | `[]` | Modules that deny the command when imported. A name also covers its submodules. A literal `__import__`/`importlib.import_module` of a module that holds a denied call (`__import__("os")`) is also denied, since the screen cannot follow the returned module. |
+| `wsp.python_screen.on_unreadable` | `deny`, `allow` | `deny` | What to do with Python the screen cannot judge: code that does not parse, `eval`/`exec` of computed code, `__import__`/`importlib.import_module` of a computed name, a script outside the workspace or over `max_script_bytes`. Inside a shell script also: Python piped in from another command, an unquoted heredoc or here-string with `$` or backticks, a script that does not exist yet, that the same script writes or changes, or that another Python step of the same command names, and a script behind a `cd` to a computed path. |
+| `wsp.python_screen.max_script_bytes` | integer `>= 1024` | `1048576` | Largest script file read for screening. |
+| `wsp.memory_guard.enabled` | bool | `wsp.enabled` | Cap the resident memory of each local `run_command` process tree, foreground and background. Over the limit the largest process in the tree is killed and a `[memory guard]` note goes to stderr or the job log. Not applied to `sandbox.enabled` commands; the container's own limit applies there. Not on Windows. |
+| `wsp.memory_guard.limit_mb` | integer `>= 64` | `4096` | RSS limit for one command's process tree. |
+| `wsp.memory_guard.poll_seconds` | number `>= 0.5` | `2.0` | How often the tree is sampled (one `ps` call). |
+
+An invalid `wsp:` section is an error, not a fallback to defaults: the gateway does not start, and a reload keeps the previous config. With `wsp.python_screen` on, heredoc screening also refuses (under `deny_patterns`) a shell reading its script from a pipe, `< file`, `<> file`, `<&N`, or stdin redirected into a compound command around it (`( bash ) <<EOF`, `a | { b; bash; }`); Python reading stdin that way is unreadable. `$(...)` and backticks in an unquoted heredoc body are screened like any other command. In every mode, `$(...)` is matched with its parentheses balanced, and one the screen cannot model (unbalanced, or holding a `case`) is unscreenable. A shell construct the screen cannot model in a command that mentions no `python` or `uv` is left to `deny_patterns`.
+
+The Python screen is defence in depth, not a sandbox. `getattr` tricks, native extensions and `python -m` are not caught; the filesystem jail around `run_command` stays the boundary.
 
 ### `goals`
 

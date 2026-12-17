@@ -33,6 +33,7 @@ from monkeybot.core.config.runtime_env import (
     COMPUTER_ENABLED_DIFF_KEY,
     FAKE_PROVIDER_EVENTS_DIFF_KEY,
     MEMORY_ENABLED_DIFF_KEY,
+    PLANS_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
     VERIFIER_DIFF_KEY,
@@ -42,6 +43,7 @@ from monkeybot.core.config.runtime_env import (
 )
 from monkeybot.core.config.settings import (
     ConfigError,
+    ModesConfig,
     SubagentConfig,
     auto_schema_enabled_from_config,
     get_provider_config,
@@ -62,12 +64,17 @@ from monkeybot.core.config.snapshot import (
     resolve_todo_list_enabled,
     resolve_tool_denied_patterns,
 )
-from monkeybot.core.context import LoopsToolRegistry, TurnContext, build_context
+from monkeybot.core.context import (
+    LoopsToolRegistry,
+    TurnContext,
+    build_context,
+    resolve_mode_overrides,
+)
 from monkeybot.core.context.common import text_from_blocks
 from monkeybot.core.context.slash_skills import apply_invoked_skill
 from monkeybot.core.hooks import HookEvent, HookManager
 from monkeybot.core.hooks.evidence_guard import EvidencePathGuard
-from monkeybot.core.layout import AgentLayout, resolve_agent_path
+from monkeybot.core.layout import AgentLayout, resolve_agent_path, resolve_agent_root
 from monkeybot.core.llm.provider import (
     Done,
     Message,
@@ -95,6 +102,7 @@ from monkeybot.core.persistence.transcript import (
     TranscriptWriter,
     runtime_manifest_fields,
 )
+from monkeybot.core.plans import PlanContextHook
 from monkeybot.core.runtime.error_text import client_error_text
 from monkeybot.core.runtime.events import (
     AgentEvent,
@@ -113,12 +121,15 @@ from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, scripted
 from monkeybot.core.tools.background_jobs import jobs_killed_at_turn_end_error
 from monkeybot.core.tools.change_recorder import UndoNoteHook
 from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
+from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.grant_store import build_grants_persist_hook
 from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector, ToolInspector
 from monkeybot.core.tools.loop_inspector import LoopStartInspector
 from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import seed_turn_grants, try_load_permission_inspector
+from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
+from monkeybot.core.tools.writable_paths_inspector import WritablePathsInspector
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 from monkeybot.core.verifier.actuator import NudgeActuator
 from monkeybot.core.verifier.binding import (
@@ -277,7 +288,9 @@ class GatewayRuntime:
         )
         self.grants_persist = build_grants_persist_hook(self.grants_path)
         had_policy = self.run_command_allowed_commands is not None
-        inspectors: list[ToolInspector] = []
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        # First, so a call it denies never asks the user to approve its binary.
+        inspectors: list[ToolInspector] = [PythonScreenInspector(), WritablePathsInspector()]
         try:
             tier_insp = CommandTierInspector(tiers_path, grants_path=self.grants_path)
         except FileNotFoundError as exc:
@@ -535,6 +548,8 @@ class GatewayRuntime:
         ReadLedgerCompactionHook().register(mgr)
         if cfg is not None and cfg.coding.verification_gate.enabled:
             VerificationGate(cfg.coding.verification_gate).register(mgr)
+        if cfg is not None and cfg.plans.enabled:
+            PlanContextHook(cfg.plans).register(mgr)
         self.hook_manager = mgr
         if fastapi_app is None:
             return
@@ -628,9 +643,12 @@ class GatewayRuntime:
                 "config slice rebuilt %s",
                 kv(slice="memory_hooks", revision=cfg.revision),
             )
-        if CODING_DIFF_KEY in diff.changed_env_keys:
+        if CODING_DIFF_KEY in diff.changed_env_keys or PLANS_DIFF_KEY in diff.changed_env_keys:
             self.rebuild_hooks(cfg, fastapi_app)
-            applied.append(CODING_DIFF_KEY)
+            if CODING_DIFF_KEY in diff.changed_env_keys:
+                applied.append(CODING_DIFF_KEY)
+            if PLANS_DIFF_KEY in diff.changed_env_keys:
+                applied.append(PLANS_DIFF_KEY)
             logger.info(
                 "config slice rebuilt %s",
                 kv(slice="coding", revision=cfg.revision),
@@ -815,6 +833,23 @@ def _resolved_workspace_paths(
 def _memory_storage_uri() -> str:
     """Effective memory storage URI (``MEMORY_STORAGE_URI`` or legacy ``MEMORY_PATH``)."""
     return AgentLayout.from_environment().memory_storage_uri
+
+
+def _canonical_usage_provider(provider: object) -> str:
+    """Map a monkeybot Provider instance to the canonical provider id stored on turn_usage."""
+    raw = str(getattr(provider, "name", "") or "").strip().lower()
+    if not raw:
+        return ""
+    if raw == "claude":
+        return "anthropic"
+    if raw == "bedrock":
+        return "aws_bedrock"
+    if raw in ("gemini", "gemini-live"):
+        return "google_genai" if getattr(provider, "_api_key", None) else "google_vertexai"
+    if raw == "ollama":
+        base_url = str(getattr(provider, "_base_url", "") or "").lower()
+        return "ollama-cloud" if "ollama.com" in base_url else "ollama-local"
+    return raw
 
 
 class _UsageStoreAdapter(UsagePort):
@@ -1332,6 +1367,49 @@ class GatewayLoopPort:
                 return
 
             agent_path = _default_agent_path(bus)
+            modes_cfg = cfg.modes if cfg is not None else ModesConfig()
+            mode_cfg = modes_cfg.get(bus.active_mode)
+            if mode_cfg is None and bus.active_mode is not None:
+                logger.warning(
+                    "active_mode %r not found in config; falling back to default mode",
+                    bus.active_mode,
+                )
+                mode_cfg = modes_cfg.get(modes_cfg.default)
+                bus.active_mode = mode_cfg.name if mode_cfg is not None else None
+            elif mode_cfg is None and modes_cfg.default is not None:
+                mode_cfg = modes_cfg.get(modes_cfg.default)
+                if mode_cfg is not None:
+                    bus.active_mode = mode_cfg.name
+
+            if mode_cfg is not None:
+                agent_root = resolve_agent_root(
+                    config_path=cfg.source_path if cfg is not None else None
+                )
+                resolved_mode = resolve_mode_overrides(
+                    mode_cfg,
+                    default_agent_md_path=agent_path,
+                    agent_root=agent_root,
+                    subagent_registry=subagent_registry,
+                )
+                effective_agent_path = resolved_mode.agent_md_path
+                effective_tool_scope = resolved_mode.tool_scope
+                effective_include_task = resolved_mode.include_task_tool
+                effective_subagents = resolved_mode.subagent_registry
+                effective_skill_names = resolved_mode.skill_names
+                effective_gate_override = resolved_mode.verification_gate_override
+                effective_restrict_subagents = resolved_mode.restrict_subagents
+                effective_preserved_tools = resolved_mode.preserved_scope_tools
+                active_mode_name: str | None = mode_cfg.name
+            else:
+                effective_agent_path = agent_path
+                effective_tool_scope = ALL_TOOLS
+                effective_include_task = True
+                effective_subagents = subagent_registry
+                effective_skill_names = None
+                effective_gate_override = None
+                effective_restrict_subagents = False
+                effective_preserved_tools = frozenset()
+                active_mode_name = None
 
             workspace_root, skills_resolved, artifacts_resolved = _resolved_workspace_paths(cfg)
 
@@ -1347,7 +1425,7 @@ class GatewayLoopPort:
                         model=model_name,
                         provider=provider.name,
                         workspace_root=str(workspace_root),
-                        agent_md=str(agent_path),
+                        agent_md=str(effective_agent_path),
                         context_window_tokens=_env_context_window_tokens(),
                         memory_on=gateway_runtime.memory is not None,
                         mcp_catalog=mcp.catalog_names() if mcp is not None else [],
@@ -1409,18 +1487,19 @@ class GatewayLoopPort:
                     thread_id,
                     request_id,
                     session_id=session_id,
-                    agent_md_path=agent_path,
+                    agent_md_path=effective_agent_path,
                     memory=getattr(serving.state, "memory", None),
                     skills_path=skills_resolved,
                     mcp_client=mcp,
                     model=model_name,
+                    include_task_tool=effective_include_task,
                     cancelled=cancel_event,
                     context_window_tokens=context_window_tokens(cfg),
                     workspace_root=workspace_root,
                     sse_bus=bus,
                     event_publisher=_SessionBusEventPublisher(bus),
                     extra_tools=extra_tools,
-                    subagent_registry=subagent_registry,
+                    subagent_registry=effective_subagents,
                     scheduled_loops_available=loops_available,
                     loops_advertised=loops_advertised,
                     todo_store=todo_store,
@@ -1430,6 +1509,7 @@ class GatewayLoopPort:
                     goal_ledger=gateway_runtime.goal_ledger,
                     verdict_mailbox=gateway_runtime.verdict_mailbox,
                     read_ledger=read_ledger,
+                    skill_names=effective_skill_names,
                     mcp_visibility=bus.mcp_visibility,
                     background_tasks_available=True,
                     background_runs_view=supervisor.snapshot_text,
@@ -1437,6 +1517,12 @@ class GatewayLoopPort:
                     background_jobs_view=(
                         None if session_jobs is None else session_jobs.snapshot_text
                     ),
+                    tool_scope=effective_tool_scope,
+                    active_mode=active_mode_name,
+                    active_plan_path=bus.active_plan_path,
+                    verification_gate_override=effective_gate_override,
+                    restrict_subagents=effective_restrict_subagents,
+                    preserved_scope_tools=effective_preserved_tools,
                 )
                 seed_turn_grants(ctx, bus)
             except Exception as exc:
@@ -1484,7 +1570,7 @@ class GatewayLoopPort:
                 scheduled_loop_store=(
                     storage_backend.scheduled_loops() if storage_backend is not None else None
                 ),
-                subagent_registry=subagent_registry,
+                subagent_registry=effective_subagents,
                 loops_registry=loops_registry,
                 config=cfg,
                 grants_path=grants_path,
@@ -1534,6 +1620,7 @@ class GatewayLoopPort:
                             estimated_prompt_tokens=u.estimated_prompt_tokens,
                         ),
                         run_id=request_id,
+                        provider=_canonical_usage_provider(provider),
                     )
                 if transcript_writer is not None:
                     await transcript_writer.write_event(evt)

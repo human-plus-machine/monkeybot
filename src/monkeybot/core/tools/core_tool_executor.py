@@ -132,6 +132,7 @@ from monkeybot.core.tools.grant_store import (
 )
 from monkeybot.core.tools.inspector import norm_run_command_line, parse_run_command
 from monkeybot.core.tools.read_ledger import FileReadLedger, WriteProblem, stamp_of
+from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.sandbox_executor import SandboxConfig, SandboxExecutor
 from monkeybot.core.tools.session_jobs import SessionJobs
 from monkeybot.core.tools.spill_inventory import (
@@ -189,6 +190,7 @@ _CORE_TOOL_NAMES = frozenset(
         "list_dir",
         "apply_patch",
         "list_skills",
+        "memory_search",
         "task",
         "run_command",
         "await_command",
@@ -1472,6 +1474,8 @@ class CoreToolExecutor(ToolExecutorPort):
                 result_text, err_text = await self._tool_await_task(args, ctx)
             elif name == "kill_task":
                 result_text, err_text = await self._tool_kill_task(args, ctx)
+            elif name == "memory_search":
+                result_text, err_text = await self._tool_memory_search(args, call=call, ctx=ctx)
             elif name == "run_command":
                 result_text, err_text = await self._tool_run_command(args, call=call, ctx=ctx)
             elif name == "await_command":
@@ -2172,6 +2176,39 @@ class CoreToolExecutor(ToolExecutorPort):
 
         subagent_type = _str_arg(args, "subagent_type", "type", "persona")
 
+        if ctx.restrict_subagents or ctx.tool_scope.mode == "read_only":
+            if not subagent_type:
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "policy",
+                        "subagent_type is required in this mode.",
+                        "Pass an allowed read-only subagent_type from the harness Subagent personas list.",
+                        {"field": "subagent_type"},
+                    ),
+                )
+            if subagent_type not in self._subagent_registry:
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "policy",
+                        f"subagent_type {subagent_type!r} is not allowed in this mode.",
+                        "Use a subagent_type from the harness Subagent personas list.",
+                        {"field": "subagent_type", "subagent_type": subagent_type},
+                    ),
+                )
+            candidate = self._subagent_registry[subagent_type]
+            if ctx.tool_scope.mode == "read_only" and candidate.tool_scope.mode != "read_only":
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "policy",
+                        f"subagent_type {subagent_type!r} is not read-only and cannot run in this mode.",
+                        "Use a read-only subagent_type from the harness Subagent personas list.",
+                        {"field": "subagent_type", "subagent_type": subagent_type},
+                    ),
+                )
+
         try:
             expect_files = _parse_expect_files(args)
             for rel in expect_files:
@@ -2246,6 +2283,7 @@ class CoreToolExecutor(ToolExecutorPort):
             sandbox_id=(
                 self._sandbox_session.sandbox_id if self._sandbox_session is not None else None
             ),
+            tools=persona.tool_scope if persona is not None else ALL_TOOLS,
         )
 
         scratch = self._workspace.repo_root / ".monkeybot" / "subagent-runs" / uuid.uuid4().hex
@@ -2526,6 +2564,47 @@ class CoreToolExecutor(ToolExecutorPort):
                 resolved.append(expand_user_path(str(folder)))
         return resolved
 
+    async def _tool_memory_search(
+        self,
+        args: dict[str, Any],
+        *,
+        call: ToolCall,
+        ctx: TurnContext,
+    ) -> tuple[str | None, str | None]:
+        if self._memory is None:
+            return (
+                None,
+                _built_in_tool_error(
+                    "policy",
+                    "Memory is unavailable; memory_search is disabled.",
+                    "Do not attempt memory recall when no memory subsystem is active.",
+                ),
+            )
+        query = args.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return (
+                None,
+                _built_in_tool_error(
+                    "validation",
+                    "query must be a non-empty string",
+                    "Pass query as the words to recall.",
+                ),
+            )
+        argv = ["mempalace", "search", query.strip()]
+        if args.get("results") is not None:
+            count = _coerce_int(args.get("results"), None)
+            if count is None or count < 1 or count > 20:
+                return (
+                    None,
+                    _built_in_tool_error(
+                        "validation",
+                        "results must be an integer from 1 to 20",
+                        "Omit results to use the default, or pass a count in that range.",
+                    ),
+                )
+            argv.extend(["--results", str(count)])
+        return await self._tool_run_command({"argv": argv}, call=call, ctx=ctx)
+
     async def _tool_run_command(
         self,
         args: dict[str, Any],
@@ -2587,6 +2666,11 @@ class CoreToolExecutor(ToolExecutorPort):
                 jail_roots = self._jail_roots(ctx, cmd)
                 execute_kwargs["jail_roots"] = jail_roots
                 execute_kwargs["extra_allowed_paths"] = self._granted_command_paths(ctx)
+                # Host processes only: a sandbox container has its own memory limit.
+                guard_cfg = ctx.config.wsp.memory_guard if ctx.config is not None else None
+                if guard_cfg is not None and guard_cfg.enabled:
+                    execute_kwargs["memory_limit_bytes"] = guard_cfg.limit_mb * 1024 * 1024
+                    execute_kwargs["memory_poll_seconds"] = guard_cfg.poll_seconds
                 # Same boundary: default caches live under the denied home.
                 # The container path keeps the host environment instead, and so
                 # does a host where the jail fails open (~/.cache is reachable).

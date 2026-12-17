@@ -355,6 +355,8 @@ class VerificationGate:
         return list(state.unverified), self._open_todos(payload, state)
 
     async def on_before_provider(self, payload: HookPayload) -> None:
+        if payload.ctx.verification_gate_override is False:
+            return
         state = self._state(payload.thread_id)
         if state.rejections >= self._max_rejections:
             return
@@ -363,6 +365,8 @@ class VerificationGate:
             payload.hold_assistant_text = True
 
     async def on_pre_final_answer(self, payload: HookPayload) -> None:
+        if payload.ctx.verification_gate_override is False:
+            return
         state = self._state(payload.thread_id)
         if state.rejections >= self._max_rejections:
             return

@@ -84,11 +84,14 @@ class SessionBus:
         nested_replay_maxlen: int | None = None,
         provider: Any | None = None,
         model_name: str | None = None,
+        active_mode: str | None = None,
     ) -> None:
         self.created_at_ms = created_at_ms
         self.agent_md = agent_md
         self.provider = provider
         self.model_name = model_name
+        self.active_mode: str | None = active_mode
+        self.active_plan_path: str | None = None
         self.current_request_id: str | None = None
         self.cancel_requested_for: str | None = None
         self.turn_cancel_event: asyncio.Event | None = None
@@ -320,6 +323,7 @@ class SessionRegistry:
         created_at_ms: int,
         provider: Any | None = None,
         model_name: str | None = None,
+        active_mode: str | None = None,
     ) -> SessionBus:
         """Create a new session bus or raise SessionAlreadyExistsError."""
         if session_id in self._sessions:
@@ -329,6 +333,7 @@ class SessionRegistry:
             agent_md=agent_md,
             provider=provider,
             model_name=model_name,
+            active_mode=active_mode,
         )
         bus.attachment_catalog = SessionAttachmentCatalog(session_id=session_id)
         self._sessions[session_id] = bus

@@ -24,6 +24,7 @@ from monkeybot.core.runtime.events import (
     Error,
     FrontendToolRequestEvent,
     GroundingEvent,
+    SessionModeChanged,
     ThinkingBlockComplete,
     ThinkingBlockDelta,
     ToolCallResult,
@@ -232,6 +233,9 @@ class ChatSessionController:
         )
         self.usage = UsageStore()
         self.session_id: str | None = None
+        self.active_mode: str | None = None
+        self.available_modes: list[dict[str, Any]] = []
+        self.commands: list[dict[str, Any]] = []
         self.stream_error = False
         self.transcript_dir: str | None = None
         self._client: httpx.AsyncClient | None = None
@@ -297,6 +301,8 @@ class ChatSessionController:
         self._start_idle_watch()
         self._emit("session_ready", session_id=self.session_id)
         self._emit("connection_state", state="connected")
+        await self._sync_mode()
+        await self._sync_commands()
         await self._emit_transcript_backfill()
 
     async def _create_session(self) -> None:
@@ -639,6 +645,9 @@ class ChatSessionController:
                 evt = self._decode_event(payload)
                 if evt is None:
                     continue
+                if isinstance(evt, SessionModeChanged):
+                    self._on_session_mode_changed(evt)
+                    continue
                 rid = getattr(evt, "request_id", "") or ""
                 if not rid or rid in self._abandoned:
                     continue
@@ -667,6 +676,10 @@ class ChatSessionController:
 
     async def _dispatch_turn_event(self, evt: Any, request_id: str, state: _TurnState) -> None:
         evt_rid = getattr(evt, "request_id", "") or ""
+
+        if isinstance(evt, SessionModeChanged):
+            self._on_session_mode_changed(evt)
+            return
 
         if isinstance(evt, _HITL_TYPES):
             if evt_rid and evt_rid != request_id:
@@ -966,6 +979,220 @@ class ChatSessionController:
             return
         await self._fetch_usage()
 
+    def _on_session_mode_changed(self, evt: SessionModeChanged) -> None:
+        self.active_mode = evt.mode or None
+        self._emit("mode_changed", mode=self.active_mode, previous_mode=evt.previous_mode)
+
+    @staticmethod
+    def _extract_error_message(resp: httpx.Response) -> str | None:
+        try:
+            body = resp.json()
+        except ValueError:
+            return None
+        if isinstance(body, dict):
+            err = body.get("error")
+            if isinstance(err, dict) and isinstance(err.get("message"), str):
+                return err["message"]
+        return None
+
+    async def _sync_mode(self) -> None:
+        if self._client is None or self.session_id is None:
+            return
+        try:
+            data = await self.get_mode()
+        except RuntimeError:
+            self.active_mode = None
+            self.available_modes = []
+            self._emit("mode_changed", mode=None, previous_mode=None)
+            return
+        self._emit("mode_changed", mode=data.get("mode"), previous_mode=None)
+
+    async def get_mode(self) -> dict[str, Any]:
+        """Fetch current session mode and configured available modes."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        try:
+            resp = await self._client.get(f"{self.base}/sessions/{self.session_id}/mode")
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Mode query", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid mode response payload")
+        mode_raw = data.get("mode")
+        self.active_mode = str(mode_raw) if isinstance(mode_raw, str) and mode_raw else None
+        avail_raw = data.get("available_modes")
+        self.available_modes = (
+            [item for item in avail_raw if isinstance(item, dict)]
+            if isinstance(avail_raw, list)
+            else []
+        )
+        return data
+
+    async def set_mode(self, mode: str) -> dict[str, Any]:
+        """Switch session operating mode while idle."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        target = mode.strip()
+        if not target:
+            raise RuntimeError("Mode name required")
+        try:
+            resp = await self._client.put(
+                f"{self.base}/sessions/{self.session_id}/mode",
+                json={"mode": target, "reason": "user"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPStatusError as exc:
+            detail = self._extract_error_message(exc.response)
+            if detail:
+                raise RuntimeError(detail) from exc
+            raise RuntimeError(format_http_error("Mode switch", exc)) from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Mode switch", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid mode response payload")
+        prev = self.active_mode
+        mode_raw = data.get("mode")
+        self.active_mode = str(mode_raw) if isinstance(mode_raw, str) and mode_raw else None
+        avail_raw = data.get("available_modes")
+        self.available_modes = (
+            [item for item in avail_raw if isinstance(item, dict)]
+            if isinstance(avail_raw, list)
+            else []
+        )
+        self._emit("mode_changed", mode=self.active_mode, previous_mode=prev)
+        return data
+
+    async def _sync_commands(self) -> None:
+        if self._client is None or self.session_id is None:
+            return
+        try:
+            cmds = await self.get_commands()
+        except RuntimeError:
+            self.commands = []
+            self._emit("commands_updated", commands=[])
+            return
+        self._emit("commands_updated", commands=list(cmds))
+
+    async def get_commands(self) -> list[dict[str, Any]]:
+        """Fetch configured declarative slash commands from the gateway."""
+        if self._client is None:
+            raise RuntimeError("Session not connected")
+        try:
+            resp = await self._client.get(f"{self.base}/commands")
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Commands query", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid commands response payload")
+        raw = data.get("commands")
+        self.commands = (
+            [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+        )
+        return list(self.commands)
+
+    async def list_plans(self) -> dict[str, Any]:
+        """Fetch workspace markdown plans and the session's active plan."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        try:
+            resp = await self._client.get(f"{self.base}/sessions/{self.session_id}/plans")
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Plans query", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid plans response payload")
+        return data
+
+    async def set_active_plan(self, path: str | None) -> dict[str, Any]:
+        """Pin or clear the session's active workspace plan."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        try:
+            resp = await self._client.put(
+                f"{self.base}/sessions/{self.session_id}/plans/active",
+                json={"path": path},
+            )
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPStatusError as exc:
+            detail = self._extract_error_message(exc.response)
+            if detail:
+                raise RuntimeError(detail) from exc
+            raise RuntimeError(format_http_error("Plan update", exc)) from exc
+        except (httpx.HTTPError, ValueError) as exc:
+            raise RuntimeError(format_http_error("Plan update", exc)) from exc
+        if not isinstance(data, dict):
+            raise RuntimeError("Invalid plans response payload")
+        return data
+
+    async def run_command_slash(self, name: str, args: str = "") -> None:
+        """Invoke a configured declarative slash command as a turn."""
+        if self._client is None or self.session_id is None:
+            raise RuntimeError("Session not connected")
+        if not self._stream_alive or self._reconnecting:
+            self._emit("error", message="Not connected — wait for reconnect")
+            return
+
+        request_id = str(uuid.uuid4())
+        if self._active_request_id is not None:
+            self._emit("session_busy")
+            return
+        await self._stop_idle_watch()
+        if self._active_request_id is not None:
+            self._emit("session_busy")
+            self._start_idle_watch()
+            return
+        self._active_request_id = request_id
+        self._last_cancel_ok = None
+        self._turn_abort.clear()
+        try:
+            resp = await self._client.post(
+                f"{self.base}/sessions/{self.session_id}/commands/{name}",
+                json={"request_id": request_id, "args": args},
+            )
+            if resp.status_code == 409:
+                self._active_request_id = None
+                err_code: str | None = None
+                try:
+                    payload = resp.json()
+                    if isinstance(payload, dict) and isinstance(payload.get("error"), dict):
+                        raw_code = payload["error"].get("code")
+                        err_code = str(raw_code) if raw_code else None
+                except ValueError:
+                    err_code = None
+                if err_code == "SESSION_BUSY":
+                    self._emit("session_busy")
+                else:
+                    detail = self._extract_error_message(resp) or f"Command /{name} conflict"
+                    self._emit("error", message=detail)
+                self._start_idle_watch()
+                return
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            self._active_request_id = None
+            detail = self._extract_error_message(exc.response) or format_http_error(
+                f"Command /{name}", exc
+            )
+            self._emit("error", message=detail)
+            self._start_idle_watch()
+            return
+        except httpx.HTTPError as exc:
+            self._active_request_id = None
+            self._emit("error", message=format_http_error(f"Command /{name}", exc))
+            self._start_idle_watch()
+            return
+
+        self._emit("turn_started", request_id=request_id)
+        try:
+            await self._run_turn(request_id)
+        finally:
+            if self._active_request_id is None and not self._closed:
+                self._start_idle_watch()
+
     async def _teardown_stream(self) -> None:
         if self._hitl_future is not None and not self._hitl_future.done():
             self._hitl_future.set_result(HitlAnswer(cancelled=True))
@@ -1006,6 +1233,8 @@ class ChatSessionController:
         self._start_idle_watch()
         self._emit("session_ready", session_id=self.session_id)
         self._emit("connection_state", state="connected")
+        await self._sync_mode()
+        await self._sync_commands()
 
     async def resume_session(self, session_id: str) -> None:
         """Switch to an existing (or recreated) session id and backfill transcript."""
@@ -1020,6 +1249,8 @@ class ChatSessionController:
         self._start_idle_watch()
         self._emit("session_ready", session_id=self.session_id)
         self._emit("connection_state", state="connected")
+        await self._sync_mode()
+        await self._sync_commands()
         await self._emit_transcript_backfill()
 
     @property

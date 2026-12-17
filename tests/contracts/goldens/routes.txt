@@ -7,6 +7,7 @@ GET /api/chat-history
 GET /api/chat-history/{session_id}
 GET /api/workspace/file
 GET /api/workspace/tree
+GET /commands
 GET /docs
 GET /docs/oauth2-redirect
 GET /goals
@@ -22,6 +23,8 @@ GET /sessions/{session_id}/branches
 GET /sessions/{session_id}/changes
 GET /sessions/{session_id}/changes/{change_id}/content
 GET /sessions/{session_id}/events
+GET /sessions/{session_id}/mode
+GET /sessions/{session_id}/plans
 GET /sessions/{session_id}/usage
 GET /usage
 HEAD /docs
@@ -45,6 +48,7 @@ POST /sessions/{session_id}/attachments
 POST /sessions/{session_id}/branches
 POST /sessions/{session_id}/cancel
 POST /sessions/{session_id}/changes/revert
+POST /sessions/{session_id}/commands/{name}
 POST /sessions/{session_id}/elicitations/{elicitation_id}
 POST /sessions/{session_id}/fork
 POST /sessions/{session_id}/frontend-tool-results/{tool_call_id}
@@ -55,4 +59,6 @@ POST /sessions/{session_id}/steer
 POST /sessions/{session_id}/tool-confirmations/{tool_call_id}
 POST /sessions/{session_id}/truncate
 PUT /sessions/{session_id}/branches/active
+PUT /sessions/{session_id}/mode
+PUT /sessions/{session_id}/plans/active
 WS /sessions/{session_id}/realtime

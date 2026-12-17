@@ -236,6 +236,45 @@ def run_validate(args: argparse.Namespace) -> int:
             message=str(exc).split("\n")[0],
         )
 
+    modes = merged.get("modes")
+    if isinstance(modes, dict) and isinstance(modes.get("definitions"), list):
+        for entry in modes["definitions"]:
+            if not isinstance(entry, dict):
+                continue
+            mname = str(entry.get("name", "") or "").strip()
+            m_agent_md = entry.get("agent_md")
+            if mname and isinstance(m_agent_md, str) and m_agent_md.strip():
+                mp = _resolve_path(base, m_agent_md.strip())
+                check(
+                    report,
+                    id=f"modes.{mname}.agent_md.exists",
+                    category="paths",
+                    severity="error",
+                    passed=mp.is_file(),
+                    message=f"Missing mode agent_md for '{mname}' at {mp}",
+                    field=f"modes.definitions.{mname}.agent_md",
+                )
+
+    subagents = merged.get("subagents")
+    personas = subagents.get("personas") if isinstance(subagents, dict) else None
+    if isinstance(personas, list):
+        for entry in personas:
+            if not isinstance(entry, dict):
+                continue
+            pname = str(entry.get("name", "") or "").strip()
+            p_agent_md = entry.get("agent_md")
+            if pname and isinstance(p_agent_md, str) and p_agent_md.strip():
+                pp = _resolve_path(base, p_agent_md.strip())
+                check(
+                    report,
+                    id=f"subagents.{pname}.agent_md.exists",
+                    category="paths",
+                    severity="error",
+                    passed=pp.is_file(),
+                    message=f"Missing persona agent_md for '{pname}' at {pp}",
+                    field=f"subagents.personas.{pname}.agent_md",
+                )
+
     if isinstance(paths, dict):
         agent_md = str(paths.get("agent_md", ""))
         if agent_md:

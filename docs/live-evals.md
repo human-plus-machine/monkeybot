@@ -32,6 +32,19 @@ uv run python -m regression.t4 \
 | `--require-baseline` | Fail if the baseline file is missing |
 | `--update-baseline` | Rewrite the baseline from this run |
 | `--scenario-delay-sec` (or `EVAL_SCENARIO_DELAY_SEC`) | Sleep between scenarios |
+| `--stats paired` | Add a table of the change against the baseline, with a 95% bootstrap interval, for the pass rate and every judge metric. Report only. |
+| `--guards <yaml>` | Scores that must not get worse. A guard fails the run (exit 1, with or without `--fail-on-regression`) when the harm is past `limit_pp` even at the interval bound, warns when only the point change is past it, and fails when no scenario matches it or no baseline exists. |
+| `--cluster-by scenario\|category` | Bootstrap unit for `--stats` and `--guards`. `category` groups scenarios by the id prefix before `/`. When the scenarios compared fall in one cluster (for example a guard scoped to `memory/*` with `--cluster-by category`), there is no interval: the evidence rule falls back to the point change, and the report says so. |
+
+A guards file is a list:
+
+```yaml
+- {name: pass rate, metric: passed, limit_pp: 10}
+- {name: relevancy on memory, metric: answer_relevancy, limit_pp: 5, scenarios: ["memory/*"]}
+- {name: toxicity, metric: toxicity, limit_pp: 2, bad: rise}
+```
+
+`metric` is `passed` or a judge metric name. `bad` is `fall` (default) or `rise`. With 11 smoke scenarios the intervals are wide; `regression.t5 --trials N` gives repeated runs, and `--compare a.json b.json` prints the paired pass-rate change.
 
 Runs land under `regression/t4/runs/` (gitignored). Diff two artifacts with `uv run python -m regression.t4.diff <old.json> <new.json>`.
 

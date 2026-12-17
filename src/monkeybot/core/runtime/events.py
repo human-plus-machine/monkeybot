@@ -531,6 +531,18 @@ class HistoryRewritten:
     op: str = ""
 
 
+@dataclass(frozen=True)
+class SessionModeChanged:
+    """Primary session operating mode changed (e.g. default <-> plan <-> execute)."""
+
+    kind: Literal["SessionModeChanged"] = "SessionModeChanged"
+    request_id: str = ""
+    session_id: str = ""
+    previous_mode: str | None = None
+    mode: str = ""
+    reason: str = ""
+
+
 AgentEvent: TypeAlias = (
     Thinking
     | AssistantDelta
@@ -571,6 +583,7 @@ AgentEvent: TypeAlias = (
     | CredentialEgressBlockedEvent
     | VerifierVerdict
     | HistoryRewritten
+    | SessionModeChanged
 )
 
 # Durable vs live-only (OpenCode V2-style). Conversation history persists
@@ -601,6 +614,7 @@ DURABLE_EVENT_KINDS: frozenset[str] = frozenset(
         # SubagentEvent is live-only; durable nested transcript is the child thread.
         "CredentialEgressBlocked",
         "HistoryRewritten",
+        "SessionModeChanged",
         "FileChange",
     }
 )
@@ -935,6 +949,14 @@ def _story5_event_dict(event: AgentEvent) -> dict[str, object]:
             "branch_id": event.branch_id,
             "op": event.op,
         }
+    if isinstance(event, SessionModeChanged):
+        return {
+            **base,
+            "session_id": event.session_id,
+            "previous_mode": event.previous_mode,
+            "mode": event.mode,
+            "reason": event.reason,
+        }
     raise AssertionError(f"_story5_event_dict: unsupported type {type(event)!r}")
 
 
@@ -1058,6 +1080,7 @@ def event_to_json(event: AgentEvent) -> str:
             ToolInputDeltaEvent,
             CredentialEgressBlockedEvent,
             HistoryRewritten,
+            SessionModeChanged,
         ),
     ):
         payload = _story5_event_dict(event)
@@ -1568,5 +1591,20 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             session_id=_str_field("session_id"),
             branch_id=_str_field("branch_id"),
             op=_str_field("op"),
+        )
+    if t == "SessionModeChanged":
+        prev_raw = payload.get("previous_mode")
+        if prev_raw is None:
+            previous_mode: str | None = None
+        elif isinstance(prev_raw, str):
+            previous_mode = prev_raw
+        else:
+            raise EventDecodeError("SessionModeChanged previous_mode must be a string or null")
+        return SessionModeChanged(
+            request_id=rid,
+            session_id=_str_payload(payload, "session_id"),
+            previous_mode=previous_mode,
+            mode=_str_payload(payload, "mode"),
+            reason=_str_payload(payload, "reason"),
         )
     raise EventDecodeError(f"unknown AgentEvent type: {t!r}")

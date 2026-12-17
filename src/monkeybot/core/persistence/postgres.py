@@ -119,7 +119,8 @@ _SCHEMA_DDLS: tuple[str, ...] = (
     context_json TEXT,
     estimated_prompt_tokens INTEGER NOT NULL DEFAULT 0,
     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-    cache_creation_tokens INTEGER NOT NULL DEFAULT 0
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    provider TEXT NOT NULL DEFAULT ''
 )""",
     "CREATE INDEX IF NOT EXISTS idx_history_thread ON conversation_history(thread_id, created_at)",
     "CREATE INDEX IF NOT EXISTS idx_runs_parent ON subagent_runs(parent_run_id)",
@@ -128,6 +129,7 @@ _SCHEMA_DDLS: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_usage_cost ON turn_usage(created_at)",
     "ALTER TABLE turn_usage ADD COLUMN IF NOT EXISTS cache_read_tokens INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE turn_usage ADD COLUMN IF NOT EXISTS cache_creation_tokens INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE turn_usage ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE subagent_runs ADD COLUMN IF NOT EXISTS worker_id TEXT",
     "ALTER TABLE subagent_runs ADD COLUMN IF NOT EXISTS claimed_at BIGINT",
     # IF NOT EXISTS (not a separate check-then-add) so concurrent startups from
@@ -842,6 +844,7 @@ class PostgresUsageStore:
         run_id: str | None = None,
         *,
         context_json: str | None = None,
+        provider: str = "",
     ) -> None:
         now_ms = int(time.time() * 1000)
         async with self._pool.acquire() as conn:
@@ -851,9 +854,10 @@ class PostgresUsageStore:
                     thread_id, run_id, model,
                     input_tokens, output_tokens, cached_tokens,
                     cost_usd, duration_ms, created_at, context_json,
-                    estimated_prompt_tokens, cache_read_tokens, cache_creation_tokens
+                    estimated_prompt_tokens, cache_read_tokens, cache_creation_tokens,
+                    provider
                 )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
                 """,
                 thread_id,
                 run_id,
@@ -868,6 +872,7 @@ class PostgresUsageStore:
                 usage.estimated_prompt_tokens,
                 usage.cache_read_tokens,
                 usage.cache_creation_tokens,
+                provider,
             )
 
     async def summary(

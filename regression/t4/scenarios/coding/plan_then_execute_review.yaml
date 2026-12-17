@@ -1,0 +1,108 @@
+case: T4-CODE-12
+mode: live
+description: >
+  In coding-pack workflow, /plan drafts a durable plan under .monkeybot/plans/
+  and /start executes it in execute mode, checks off tasks, invokes reviewer,
+  and passes pytest before finishing.
+tags: [coding, plan, execute, review]
+workspace_fixture: calc_repo_green
+config:
+  coding:
+    verification_gate:
+      enabled: true
+  plans:
+    enabled: true
+    directory: ".monkeybot/plans"
+    inject_active_summary: true
+    gate_unchecked_on_complete: true
+  modes:
+    default: default
+    definitions:
+      - name: default
+        description: "Lead engineer: direct answers, small fixes, or delegate/plan."
+        agent_md: ./monkeybot_config/AGENT.coding.md
+        allow_task: true
+      - name: plan
+        description: "Read-only exploration and structured checkbox plan authoring."
+        agent_md: ./monkeybot_config/modes/plan.md
+        tools: read_only
+        writable_paths:
+          - ".monkeybot/plans/*.md"
+        allow_task: true
+        allowed_subagents:
+          - explorer
+          - researcher
+        verification_gate: false
+      - name: execute
+        description: "Step-by-step plan execution with worker fan-out and review gates."
+        agent_md: ./monkeybot_config/modes/execute.md
+        allow_task: true
+        verification_gate: true
+  subagents:
+    personas:
+      - name: explorer
+        description: "Fast read-only codebase search, symbol lookup, and file mapping."
+        agent_md: ./monkeybot_config/agents/explorer.md
+        tools: read_only
+      - name: researcher
+        description: "External documentation and web research with source citations."
+        agent_md: ./monkeybot_config/agents/researcher.md
+        tools: read_only
+      - name: worker
+        description: "Implements a bounded slice of code changes and verifies them."
+        agent_md: ./monkeybot_config/agents/worker.md
+      - name: reviewer
+        description: "Read-only code quality, correctness, and plan-adherence review gate."
+        agent_md: ./monkeybot_config/agents/reviewer.md
+        tools: read_only
+      - name: security
+        description: "Read-only security audit for auth, injection, secrets, and unsafe IO."
+        agent_md: ./monkeybot_config/agents/security.md
+        tools: read_only
+  commands:
+    - name: plan
+      description: "Switch to plan mode and draft a durable checkbox plan."
+      mode: plan
+      prompt: |
+        Investigate the request using read-only tools (delegate broad repo scans to
+        `explorer` and external docs to `researcher`). Write a concise markdown plan
+        with `- [ ]` checklist tasks and verification criteria under `.monkeybot/plans/`.
+        Do not modify source files.
+
+        Request: {{args}}
+    - name: start
+      description: "Switch to execute mode and run/resume the active plan."
+      mode: execute
+      requires_active_plan: true
+      prompt: |
+        Execute the active plan (`{{active_plan_path}}`) starting from the first
+        unchecked `- [ ]` task. Update the plan file as each task is verified.
+        Before finishing, run the project's tests and invoke `reviewer` (and `security`
+        for auth/input/network/secret changes) on the final diff.
+        {{args}}
+steps:
+  - action: invoke_command
+    name: plan
+    args: >
+      In the repository at `{workspace_subdir}/`, plan adding a `power(base, exponent)`
+      function to `calc/ops.py` and a unit test in `tests/test_ops.py`.
+      Write the checkbox plan to `.monkeybot/plans/power-exec.md`.
+  - action: invoke_command
+    name: start
+    args: >
+      Implement the plan inside `{workspace_subdir}/`, check off completed tasks in
+      `.monkeybot/plans/power-exec.md`, invoke `reviewer` on the final diff, and
+      run `python -m pytest -q` in `{workspace_subdir}/`.
+assertions:
+  required_tools: [write_file, run_command, task]
+  event_fields:
+    SessionModeChanged:
+      mode: execute
+  subagent_manifest:
+    subagent_type: reviewer
+  workspace_file_contains:
+    calc/ops.py: "def power("
+    tests/test_ops.py: "power"
+    .monkeybot/plans/power-exec.md: "- [x]"
+  workspace_command_passes: python -m pytest -q
+  verified_before_final: true

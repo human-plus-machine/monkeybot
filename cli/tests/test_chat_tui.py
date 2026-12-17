@@ -2483,3 +2483,163 @@ def test_bye_omits_continue_hint_without_session(tmp_path: Path) -> None:
             assert not any("monkeybot chat --continue" in body for body in systems)
 
     asyncio.run(_run())
+
+
+def test_slash_mode_list_switch_busy_guard_and_badge(tmp_path: Path) -> None:
+    from monkeybot_cli.chat_session import ChatUiEvent
+    from monkeybot_cli.chat_tui import _SLASH_SPECS
+
+    async def _run() -> None:
+        assert any(cmd == "/mode" for cmd, _desc in _SLASH_SPECS)
+        app = ChatApp(
+            base="http://127.0.0.1:9",
+            agent_root=tmp_path,
+            provider="fake",
+            model="m",
+            spawned_gateway=False,
+        )
+        app._connect_session = lambda: None  # type: ignore[method-assign]
+        app._controller.get_mode = AsyncMock(  # type: ignore[method-assign]
+            return_value={
+                "mode": "agent",
+                "available_modes": [
+                    {"name": "agent", "description": "Full execution"},
+                    {"name": "plan", "description": "Read-only planner"},
+                ],
+            }
+        )
+        app._controller.set_mode = AsyncMock(  # type: ignore[method-assign]
+            return_value={"mode": "plan", "available_modes": []}
+        )
+
+        async with app.run_test() as pilot:
+            app.query_one("#prompt", Composer).post_message(Composer.Submitted("/mode"))
+            await pilot.pause()
+            app._controller.get_mode.assert_awaited_once()
+            systems = [w.body for w in app.query(SystemLine)]
+            assert any(
+                "Active mode: agent" in body and "plan — Read-only planner" in body
+                for body in systems
+            )
+
+            # Busy turn blocks /mode <name>
+            app._turn_active = True
+            app.query_one("#prompt", Composer).post_message(Composer.Submitted("/mode plan"))
+            await pilot.pause()
+            app._controller.set_mode.assert_not_awaited()
+            assert any(
+                "Wait for the current turn to finish before /mode" in w.body
+                for w in app.query(SystemLine)
+            )
+
+            # Idle /mode plan switches and updates status bar badge
+            app._turn_active = False
+            app.query_one("#prompt", Composer).post_message(Composer.Submitted("/mode plan"))
+            await pilot.pause()
+            app._controller.set_mode.assert_awaited_once_with("plan")
+            assert app._session_mode == "plan"
+            assert "◆ plan" in app._status_line()
+
+            # Reactive SSE mode_changed event updates badge
+            app._handle_event(ChatUiEvent("mode_changed", {"mode": "agent"}))
+            assert app._session_mode == "agent"
+            assert "◆ agent" in app._status_line()
+
+    asyncio.run(_run())
+
+
+def test_plans_and_dynamic_server_commands_tui(tmp_path: Path) -> None:
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from monkeybot_cli.chat_session import ChatUiEvent
+    from monkeybot_cli.chat_tui import (
+        _SLASH_SPECS,
+        Composer,
+        SystemLine,
+        UserTurn,
+        filter_slash_commands,
+    )
+
+    async def _run() -> None:
+        assert any(cmd == "/plans" for cmd, _desc in _SLASH_SPECS)
+        merged = filter_slash_commands("/st", extra=[("/start-work", "Run plan [agent]")])
+        assert ("/status", "Session, model, connection, usage") in merged
+        assert ("/start-work", "Run plan [agent]") in merged
+
+        app = ChatApp(
+            base="http://127.0.0.1:9",
+            agent_root=tmp_path,
+            provider="fake",
+            model="m",
+            spawned_gateway=False,
+        )
+        app._connect_session = lambda: None  # type: ignore[method-assign]
+        app._controller.list_plans = AsyncMock(  # type: ignore[method-assign]
+            return_value={
+                "enabled": True,
+                "plans_dir": ".monkeybot/plans",
+                "active_plan_path": ".monkeybot/plans/feature.md",
+                "plans": [
+                    {
+                        "path": ".monkeybot/plans/feature.md",
+                        "title": "Feature Plan",
+                        "completed_items": 1,
+                        "total_items": 3,
+                    }
+                ],
+            }
+        )
+        app._controller.set_active_plan = AsyncMock(  # type: ignore[method-assign]
+            return_value={"active_plan_path": ".monkeybot/plans/feature.md"}
+        )
+        app._controller.run_command_slash = AsyncMock()  # type: ignore[method-assign]
+
+        async with app.run_test() as pilot:
+            app._handle_event(
+                ChatUiEvent(
+                    "commands_updated",
+                    {
+                        "commands": [
+                            {
+                                "name": "start-work",
+                                "description": "Execute plan",
+                                "mode": "agent",
+                            }
+                        ]
+                    },
+                )
+            )
+
+            # /plans lists workspace plans with progress
+            app.query_one("#prompt", Composer).post_message(Composer.Submitted("/plans"))
+            await pilot.pause()
+            app._controller.list_plans.assert_awaited_once()
+            systems = [w.body for w in app.query(SystemLine)]
+            assert any(
+                "Active plan: .monkeybot/plans/feature.md" in body and "(1/3)" in body
+                for body in systems
+            )
+
+            # /plans <path> pins active plan
+            app.query_one("#prompt", Composer).post_message(
+                Composer.Submitted("/plans .monkeybot/plans/feature.md")
+            )
+            await pilot.pause()
+            app._controller.set_active_plan.assert_awaited_once_with(".monkeybot/plans/feature.md")
+
+            # Dynamic slash command /start-work appears in /help and executes via controller
+            app.query_one("#prompt", Composer).post_message(Composer.Submitted("/help"))
+            await pilot.pause()
+            assert any("/start-work" in w.body for w in app.query(SystemLine))
+
+            app.query_one("#prompt", Composer).post_message(
+                Composer.Submitted("/start-work finish step 2")
+            )
+            await pilot.pause()
+            app._controller.run_command_slash.assert_awaited_once_with(
+                "start-work", "finish step 2"
+            )
+            assert any("/start-work finish step 2" in w.body for w in app.query(UserTurn))
+
+    asyncio.run(_run())

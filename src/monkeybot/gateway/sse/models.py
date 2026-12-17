@@ -60,6 +60,11 @@ class CreateSessionRequest(BaseModel):
         max_length=200,
         description="Model id for the chosen provider. None → server env default.",
     )
+    mode: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Initial session operating mode from monkeybot.yaml modes.definitions.",
+    )
 
     @field_validator("session_id")
     @classmethod
@@ -97,6 +102,11 @@ class ReplyRequest(ReplyBodyFields):
     """POST /sessions/{id}/reply body."""
 
     request_id: str
+    mode: str | None = Field(
+        default=None,
+        max_length=64,
+        description="Optional mode switch applied when idle before starting this turn.",
+    )
 
 
 class SteerRequest(ReplyBodyFields):
@@ -292,6 +302,86 @@ class SetActiveBranchRequest(BaseModel):
     """PUT /sessions/{id}/branches/active body."""
 
     branch_id: str = Field(min_length=1, max_length=64)
+
+
+class ModeDefinitionResponse(BaseModel):
+    """One configured session mode advertised by GET/PUT /sessions/{id}/mode."""
+
+    name: str
+    description: str = ""
+    tools: str | list[str] | None = None
+    writable_paths: list[str] = Field(default_factory=list)
+    allow_task: bool = True
+
+
+class SessionModeResponse(BaseModel):
+    """GET and PUT /sessions/{id}/mode response."""
+
+    mode: str | None = None
+    available_modes: list[ModeDefinitionResponse] = Field(default_factory=list)
+
+
+class SetSessionModeRequest(BaseModel):
+    """PUT /sessions/{id}/mode body."""
+
+    mode: str = Field(min_length=1, max_length=64)
+    reason: str = Field(default="user", max_length=64)
+
+
+class CommandDefinitionResponse(BaseModel):
+    """One declarative slash command advertised by GET /commands."""
+
+    name: str
+    description: str = ""
+    mode: str | None = None
+    requires_active_plan: bool = False
+
+
+class CommandsListResponse(BaseModel):
+    """GET /commands response."""
+
+    commands: list[CommandDefinitionResponse] = Field(default_factory=list)
+
+
+class PlanItemResponse(BaseModel):
+    """One checklist item parsed from a workspace plan file."""
+
+    text: str
+    completed: bool
+    line: int
+
+
+class PlanSummaryResponse(BaseModel):
+    """Summary of one workspace plan file."""
+
+    path: str
+    title: str
+    updated_at: float
+    total_items: int
+    completed_items: int
+    items: list[PlanItemResponse] = Field(default_factory=list)
+
+
+class SessionPlansResponse(BaseModel):
+    """GET and PUT /sessions/{id}/plans response."""
+
+    enabled: bool = True
+    plans_dir: str = ".monkeybot/plans"
+    active_plan_path: str | None = None
+    plans: list[PlanSummaryResponse] = Field(default_factory=list)
+
+
+class SetActivePlanRequest(BaseModel):
+    """PUT /sessions/{id}/plans/active body."""
+
+    path: str | None = Field(default=None, max_length=512)
+
+
+class InvokeCommandRequest(BaseModel):
+    """POST /sessions/{id}/commands/{name} body."""
+
+    args: str = Field(default="", max_length=8000)
+    request_id: str | None = Field(default=None, max_length=64)
 
 
 class ChatTitleRequest(BaseModel):

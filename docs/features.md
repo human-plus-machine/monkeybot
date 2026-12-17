@@ -122,12 +122,14 @@ Do **not** conflate with HITL `ToolConfirmationRequest`. Cancel clears pending s
 
 ### Gateway SSE flow
 
-1. `POST /sessions` → create session
+1. `POST /sessions` → create session (optional `mode` selects an initial entry from `modes.definitions`)
 2. `GET /sessions/{id}/events` → SSE stream
-3. `POST /sessions/{id}/reply` → `start_turn()` (background)
-4. Events: `Thinking`, `AssistantDelta`, `AssistantTextStarted`, `AssistantTextEnded`, `ToolCallStarted`, `ToolCallResult`, `ToolInputDelta`, `ThinkingBlockStarted`, `UserSteered`, `QueuedInputAccepted`, `ContextEpochStarted`, `SystemContextUpdated`, `ContextSummarizing`, `SystemPromptSnapshot`, `TurnComplete`, `Error`
-5. `POST /sessions/{id}/steer` / `queue` → mid-turn inject / idle FIFO (see above)
-6. `POST /sessions/{id}/cancel` → cooperative cancellation (+ clear steer)
+3. `POST /sessions/{id}/reply` → `start_turn()` (background; optional idle-gated `mode` switch before starting)
+4. `GET /sessions/{id}/mode` & `PUT /sessions/{id}/mode` → inspect or switch primary operating mode while idle (emits durable `SessionModeChanged`, swaps `agent_md`, tool scope, optional `writable_paths` carve-out, skills, subagent allowlist, and optional `verification_gate` while preserving thread history, `todo_list`, and `FileReadLedger`)
+5. `GET /sessions/{id}/plans`, `PUT /sessions/{id}/plans/active`, `GET /commands`, `POST /sessions/{id}/commands/{name}` → list/pin durable workspace markdown plans and run YAML-defined workflow slash commands (`PRE_TURN` active-plan summary injection sits in volatile `## Runtime notes` via `PlanContextHook`)
+6. Events: `Thinking`, `AssistantDelta`, `AssistantTextStarted`, `AssistantTextEnded`, `ToolCallStarted`, `ToolCallResult`, `ToolInputDelta`, `ThinkingBlockStarted`, `UserSteered`, `QueuedInputAccepted`, `ContextEpochStarted`, `SystemContextUpdated`, `ContextSummarizing`, `SystemPromptSnapshot`, `SessionModeChanged`, `TurnComplete`, `Error`
+6. `POST /sessions/{id}/steer` / `queue` → mid-turn inject / idle FIFO (see above)
+7. `POST /sessions/{id}/cancel` → cooperative cancellation (+ clear steer)
 
 ---
 
@@ -298,6 +300,7 @@ Each section follows: **Purpose** · **Key files** · **How it works** · **Depe
 - Soft spill: large tool results always write the full payload to `.monkeybot/spill/{session_id}/` (and `.monkeybot/spill/subagent:{session_id}:*/` for task subagents) and keep a window-derived inline body in history when headroom allows; cleaned concurrently on session end. Budgets derive from `model.context_window` (no spill YAML/env knobs). Reported `read_file` line metadata is always truthful (`next_offset` when truncated).
 - `run_command` output over the spill threshold is never inlined as a raw-JSON prefix: the result stays valid JSON with `ok`, `exit_code`, `stdout_head`, `stdout_tail`, `stderr_tail`, `stdout_chars`/`stderr_chars` and `output_path` (full streams under `.monkeybot/spill/`). It is in `_SPILL_SKIP_TOOLS` because it self-spills.
 - `run_command` accepts `./…` and workspace-absolute path arguments (the agent's own tree); `../memory` and symlink escapes stay outside. `bash|sh|zsh -c "…"` scripts are split on shell operators and each command is checked against `deny_patterns` (anchored patterns like `^rm\s+-rf` used to miss them).
+- With `wsp.python_screen` on, heredocs in those scripts are screened instead of refused, and `PythonScreenInspector` parses the Python a call runs (`python -c`, `python script.py`, Python on stdin) with `ast`, denying calls such as `subprocess.*`, `os.system` or `shutil.rmtree`. With `wsp.memory_guard` on, a local command's process tree is capped by RSS; the largest process is killed over the limit. Both are best-effort; the jail below is the boundary.
 - `task` omitted in subagent workers (`include_task_tool=False`).
 - Nested `task` disabled inside subagents.
 - Custom tools must not collide with core or MCP names.
@@ -482,6 +485,7 @@ pricing:
 
 **How it works:**
 - Parent passes `subagent_type` to select a named persona from `monkeybot.yaml`.
+- Optional per-persona `tools` (`read_only` or an allowlist of tool names / `fnmatch` patterns) scopes `ctx.tools` at context build and refreshes, and `tool_dispatch.py` rejects out-of-scope tool calls with `code="tool_not_in_scope"` (`error_kind="policy"`). Read-only personas are annotated `[read-only]` in the parent's `Subagent personas` listing.
 - Omit `background` to wait for the result in this turn.
 - `background: true` returns immediately with `{status: "running", run_id, child_thread_id}`. The child keeps running after the turn ends. Read it back with `await_task`; stop it with `kill_task`.
 - A session may run `subagents.max_background` background children at once (default 4). Stop on a later turn does not kill them. Deleting the session does.
@@ -531,7 +535,7 @@ pricing:
 directory that contains `monkeybot_config/`. The discovered agent root loads
 its `.env` before YAML values fill still-unset environment variables.
 
-**Major sections:** `runtime`, `paths`, `model`, `gateway`, `memory`, `subagents`, `tools`, `compression`, `web_search`, `sandbox`, `emission`, `fake_provider`, `includes`.
+**Major sections:** `runtime`, `paths`, `model`, `gateway`, `memory`, `subagents`, `tools`, `compression`, `web_search`, `sandbox`, `emission`, `fake_provider`, `includes`, `wsp`.
 
 **Invariants:**
 - Secrets never belong in yaml.
@@ -550,7 +554,7 @@ its `.env` before YAML values fill still-unset environment variables.
 
 | Command | Purpose |
 |---------|---------|
-| `monkeybot new` | Scaffold `monkeybot_config/`, workspace, `.env.example`. `--template {default,coding}` (prompted when interactive); `coding` swaps in a coding `AGENT.md`, a toolchain `command_allowlist.yaml` (pytest, npm/pnpm/yarn/node/npx, cargo, go, make, ruff, mypy, tsc, sed, awk, find, head, tail, wc, diff; install denies kept, plus `find -delete/-exec` and any `rm`), a `permissions.yaml` that asks before `git push`, `git reset --hard`, `git clean`, and `npx` even when those commands are chained or wrapped in `bash -c`, and deep-merges `monkeybot.overrides.yaml` (verification gate, verifier ledger+tracker, transcripts, 200k context window, 100 turns) over the example config |
+| `monkeybot new` | Scaffold `monkeybot_config/`, workspace, `.env.example`. `--template {default,coding}` (prompted when interactive); `coding` swaps in a coding `AGENT.md` (with routing & delegation thresholds), a toolchain `command_allowlist.yaml` (pytest, npm/pnpm/yarn/node/npx, cargo, go, make, ruff, mypy, tsc, sed, awk, find, head, tail, wc, diff; install denies kept, plus `find -delete/-exec` and any `rm`), a `permissions.yaml` that asks before `git push`, `git reset --hard`, `git clean`, and `npx` even when those commands are chained or wrapped in `bash -c`, and deep-merges `monkeybot.overrides.yaml` (verification gate, verifier ledger+tracker, transcripts, 200k context window, 100 turns, `plans:`, `modes:` `default`/`plan`/`execute`, read-only `explorer`/`researcher`/`reviewer`/`security` personas plus an unrestricted `worker`, and `/plan` `/start` `/review` `/audit`) over the example config. It also copies `monkeybot_config/modes/*.md` and `monkeybot_config/agents/*.md` and creates `workspace/.monkeybot/plans/`. `--template default` does not install modes, personas, or the plan directory |
 | `monkeybot validate` | YAML, paths, MCP, provider env |
 | `monkeybot doctor` | Python, harness, extras, credentials, port |
 | `monkeybot run` | Foreground gateway (fail-closed harness probe) |
@@ -563,7 +567,7 @@ search — `Esc` interrupts the active turn (double-tap while idle to recall you
 it auto-answers tool *confirmation* prompts, elicitations still ask), `@` fuzzy-inserts a workspace
 file path, `!<command>` runs a local shell command shown in the transcript but never sent to the
 agent, and `?` opens a shortcuts overlay. Slash commands added: `/clear`, `/model` (starts a new
-session — no mid-session model swap exists), `/status`, `/config`. See
+session — no mid-session model swap exists), `/mode`, `/plans` (lists workspace markdown plans and pins active plan), `/status`, `/config`, plus dynamic server-defined slash commands fetched from `GET /commands`. See
 [getting-started.md](getting-started.md#chat-tui-shortcuts) for the full key table.
 
 **Agent-first dependencies:** The CLI is thin — provider/storage extras (`bedrock`, `postgres`, …) are declared on the **agent** `pyproject.toml`, not the global CLI. `monkeybot run` / `chat` / `talk` / `doctor` resolve the interpreter as:
@@ -689,7 +693,7 @@ Before spawning the gateway, the CLI probes that interpreter for MonkeyBot `>=3.
 
 ### 22. Coding mode
 
-**Purpose:** Make a monkeybot agent reliable on a real repository — navigate it, edit it precisely, prove the edit, and survive long tasks. Always on for every agent; `monkeybot new --template coding` additionally scaffolds a coding `AGENT.md`, toolchain allowlist and the verification gate. Config is the YAML-only `coding:` section (`core/config/settings.py::CodingConfig`): `verification_gate.{enabled, verify_commands, max_rejections}`, `project_instructions_files`. The former `coding.enabled` flag is retired and ignored (with a warning).
+**Purpose:** Make a monkeybot agent reliable on a real repository — navigate it, edit it precisely, prove the edit, and survive long tasks. Always on for every agent; `monkeybot new --template coding` additionally scaffolds a coding `AGENT.md`, toolchain allowlist, verification gate, and a mode/persona pack (`default`, read-only `plan` with writes limited to `.monkeybot/plans/*.md`, and `execute`) plus `explorer`, `researcher`, `worker`, `reviewer`, and `security` personas and the `/plan`, `/start`, `/review`, and `/audit` commands. Config is the YAML-only `coding:` section (`core/config/settings.py::CodingConfig`): `verification_gate.{enabled, verify_commands, max_rejections}`, `project_instructions_files`, plus the template's `plans:`, `modes:`, `subagents.personas`, and `commands:`. The former `coding.enabled` flag is retired and ignored (with a warning). `explorer` and `researcher` use `tools: read_only` rather than an allowlist, because a `read_only` parent mode refuses any persona whose scope mode is not `read_only`.
 
 **Key files:** `core/prompts/harness_prompt.py` (protocol block), `core/context/project_context.py`, `core/tools/read_ledger.py`, `core/tools/gitignore.py`, `core/coding/{git_context_hook,verification_gate,read_ledger_hook}.py`, `core/runtime/history_compaction.py`, `cli/.../scaffold_defaults/templates/coding/`.
 
@@ -806,6 +810,7 @@ Use this when reviewing PRs or designing new features.
 | Parallel `task` concurrency | 10 | code constant (`_MAX_CONCURRENT_SUBAGENTS`) |
 | Coding mode | always on | — (`coding.enabled` retired) |
 | Verification gate | off; 1 refusal per message (loop cap 3) | `coding.verification_gate.{enabled,max_rejections,verify_commands}` |
+| Python screen / memory guard | off; guard 4096 MiB, 2 s poll | `wsp.{enabled,python_screen.*,memory_guard.*}` (YAML only) |
 | Project instructions | 12000 chars, first of `AGENTS.md`, `CLAUDE.md`, `.monkeybot/AGENTS.md` | `coding.project_instructions_files` |
 | Repo overview | ≤ 80 entries | code constant |
 | `list_dir` entries | 300 | code constant |

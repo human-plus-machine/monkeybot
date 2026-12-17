@@ -62,6 +62,7 @@ from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
 from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector, ToolInspector
 from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import try_load_permission_inspector
+from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.web_search import WebSearchTool
 from monkeybot.web_search import build_backend as _build_web_search_backend
@@ -384,7 +385,9 @@ async def _async_main() -> None:
         except OSError as exc:
             logger.info("MCP config skipped (%s): %s", mcp_config, exc)
 
-        inspectors: list[ToolInspector] = []
+        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
+        # First, so a call it denies never asks the user to approve its binary.
+        inspectors: list[ToolInspector] = [PythonScreenInspector()]
         run_allow_cmds: list[str] | None = None
         run_allow_paths: list[str] | None = None
         grants_path_str = current_env("MONKEYBOT_GRANTS_CONFIG", "").strip()
@@ -492,6 +495,7 @@ async def _async_main() -> None:
             config=cfg,
             read_ledger=read_ledger,
             mcp_visibility=MCPSessionVisibility(),
+            tool_scope=envelope.tools,
         )
         ctx.turn_path_grants.update(envelope.path_grants)
         ctx.turn_write_path_grants.update(envelope.write_path_grants)

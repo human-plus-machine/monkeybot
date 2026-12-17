@@ -127,3 +127,21 @@ def test_live_secrets_come_from_the_repo_root_env_not_the_agent_project() -> Non
     }
     assert ".env" in lines
     assert not (AGENT / ".env.example").exists()
+
+
+def test_coding_pack_prompts_match_shipped_coding_template() -> None:
+    template_root = REPO / "cli/src/monkeybot_cli/scaffold_defaults/templates/coding"
+    pairs = [
+        ("AGENT.md", "AGENT.coding.md"),
+        ("modes/plan.md", "modes/plan.md"),
+        ("modes/execute.md", "modes/execute.md"),
+        ("agents/explorer.md", "agents/explorer.md"),
+        ("agents/researcher.md", "agents/researcher.md"),
+        ("agents/worker.md", "agents/worker.md"),
+        ("agents/reviewer.md", "agents/reviewer.md"),
+        ("agents/security.md", "agents/security.md"),
+    ]
+    for src_rel, dst_rel in pairs:
+        expected = (template_root / src_rel).read_text(encoding="utf-8")
+        actual = (CONFIGS / dst_rel).read_text(encoding="utf-8")
+        assert actual == expected, dst_rel

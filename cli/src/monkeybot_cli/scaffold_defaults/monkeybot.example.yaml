@@ -161,10 +161,51 @@ subagents:
   vertex_google_search: false
   # Named personas — parent selects via task(subagent_type=...).
   # Without a subagent_type, the task inherits the parent AGENT.md (paths.agent_md).
+  # Optional `tools`: omit for all default subagent tools, `read_only` for read-only tools,
+  # or an explicit list (fnmatch patterns like `docs__*` supported; `task` is forbidden).
   # personas:
   #   - name: researcher
   #     description: "Deep-dives a topic and returns a structured summary."
   #     agent_md: ./monkeybot_config/agents/researcher.md
+  #     tools: [read_file, glob, grep, list_skills, web_search]
+  #   - name: reviewer
+  #     description: "Read-only code review."
+  #     agent_md: ./monkeybot_config/agents/reviewer.md
+  #     tools: read_only
+
+# Primary operating modes (YAML-only; mid-session switchable via GET/PUT /sessions/{id}/mode and /mode).
+# Omit this section if your agent only uses the single default AGENT.md.
+# modes:
+#   default: agent
+#   definitions:
+#     - name: agent
+#       description: "Full-capability coding & task execution mode."
+#       agent_md: ./monkeybot_config/AGENT.md
+#       allow_task: true
+#     - name: plan
+#       description: "Read-only research and planning mode (can write markdown plans only)."
+#       agent_md: ./monkeybot_config/modes/plan.md
+#       tools: read_only
+#       writable_paths:
+#         - ".monkeybot/plans/**/*.md"
+#       allow_task: true
+#       allowed_subagents: [researcher]
+#       verification_gate: false
+
+# Durable workspace markdown plans under workspace/<directory> (YAML-only; rebuild reload).
+# plans:
+#   enabled: true
+#   directory: .monkeybot/plans
+#   inject_active_summary: true
+#   gate_unchecked_on_complete: false
+
+# Declarative workflow slash commands advertised by GET /commands (YAML-only; hot reload).
+# commands:
+#   - name: start-work
+#     description: "Switch to agent mode and execute the active plan."
+#     mode: agent
+#     requires_active_plan: true
+#     prompt: "Execute the active plan at {{active_plan_path}}. {{args}}"
 
 tools:
   # Substrings blocked in tool arguments. YAML only (MONKEYBOT_TOOL_DENIED_PATTERNS is ignored).
@@ -253,6 +294,19 @@ scheduler:
 #   enabled: true
 #   escalation:
 #     max_severity: nudge
+
+# Pieces ported from wsp_harness (YAML-only, off by default). python_screen parses the
+# Python a run_command runs and denies subprocess/os.system/shutil.rmtree and similar
+# (and screens heredocs instead of refusing them); memory_guard kills the largest process
+# when a local command's tree passes limit_mb. Best-effort; the run_command jail is the
+# boundary. Omitted nested `enabled` follows wsp.enabled.
+# wsp:
+#   enabled: true
+#   python_screen:
+#     on_unreadable: deny      # deny | allow
+#     deny_imports: []
+#   memory_guard:
+#     limit_mb: 4096
 
 # Coding mode is always on: the agent gets an editing & verification protocol in its prompt,
 # edits are refused unless the file was read first (and unchanged since), AGENTS.md / CLAUDE.md

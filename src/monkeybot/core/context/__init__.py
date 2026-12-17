@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
@@ -14,14 +14,16 @@ import yaml
 
 from monkeybot.core.attachments.config import attachments_enabled_from_env
 from monkeybot.core.attachments.tools import load_file_tool_def
-from monkeybot.core.config.settings import SubagentConfig
+from monkeybot.core.config.settings import SessionModeConfig, SubagentConfig
 from monkeybot.core.context.project_context import load_project_instructions, repo_overview
+from monkeybot.core.layout import resolve_agent_path
 from monkeybot.core.mcp.ports_mcp import MCPClientPort, normalize_catalog_mcp_names
 from monkeybot.core.mcp.session_visibility import MCPSessionVisibility
 from monkeybot.core.memory.subsystem import MemorySubsystem
 from monkeybot.core.runtime.events import AgentEvent
 from monkeybot.core.tools.background_jobs import DEFAULT_MAX_JOB_SECONDS
 from monkeybot.core.tools.read_ledger import FileReadLedger
+from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, filter_tools
 from monkeybot.core.tools.types import ToolExecutionResult
 from monkeybot.core.tools.workspace_service import AGENT_READ_DEFAULT_LINES
 from monkeybot.core.types.types_tools import ToolDef
@@ -190,6 +192,18 @@ class TurnContext:
     session: str | None = None
     """Chat session when it differs from ``thread_id`` (a conversation branch's
     history thread); read it through :attr:`session_id`."""
+    tool_scope: ToolScope = ALL_TOOLS
+    """Active tool scope for this turn (``ALL_TOOLS`` = unrestricted)."""
+    active_mode: str | None = None
+    """Active primary session mode name (None when modes are not active)."""
+    verification_gate_override: bool | None = None
+    """Mode-level override for ``VerificationGate`` (False opts out cleanly)."""
+    restrict_subagents: bool = False
+    """True when the turn restricts ``task`` to a filtered subagent registry."""
+    preserved_scope_tools: frozenset[str] = frozenset()
+    """Tools kept across ``read_only`` scoping (e.g. read-only-only ``task``)."""
+    active_plan_path: str | None = None
+    """Session-selected workspace-relative plan path (used by ``PlanContextHook``)."""
 
     @property
     def session_id(self) -> str:
@@ -529,7 +543,7 @@ def refresh_tools_after_mcp_change(
     rebuilt = kept + _visible_mcp_tools(mcp_client, ctx.mcp_visibility)
     if _any_mcp_connected(mcp_client, ctx.mcp_visibility):
         rebuilt.extend(MCP_PROGRESSIVE_META_TOOL_DEFS)
-    ctx.tools[:] = rebuilt
+    ctx.tools[:] = filter_tools(rebuilt, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
     return ctx
 
 
@@ -566,7 +580,7 @@ def refresh_tools_after_loops_change(
     kept = [t for t in ctx.tools if t.name not in SCHEDULED_LOOP_TOOL_NAMES]
     if loops_advertised:
         kept.extend(SCHEDULED_LOOP_TOOL_DEFS)
-    ctx.tools[:] = kept
+    ctx.tools[:] = filter_tools(kept, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
     return ctx
 
 
@@ -1076,6 +1090,35 @@ def _core_tool_defs(
             parallel_safe=True,
             read_only=True,
         ),
+        ToolDef(
+            "memory_search",
+            (
+                "Search past-session memory and return matching drawers. "
+                "Pass query as the words to recall. "
+                "Optional results is how many drawers to return. "
+                "Read-only. Do not read palace files. "
+                "When memory is disabled this call fails; do not retry it."
+            ),
+            {
+                "type": "object",
+                "properties": {
+                    "query": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "What to recall from past sessions.",
+                    },
+                    "results": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20,
+                        "description": "How many drawers to return. Omit for the default.",
+                    },
+                },
+                "required": ["query"],
+            },
+            parallel_safe=True,
+            read_only=True,
+        ),
     ]
     if include_task_tool:
         tools.append(
@@ -1285,6 +1328,70 @@ def _coding_project_context(workspace_root: Path, names: Sequence[str]) -> tuple
     return load_project_instructions(workspace_root, names), repo_overview(workspace_root)
 
 
+@dataclass(frozen=True)
+class ResolvedModeContext:
+    """Resolved per-turn context overrides for a configured :class:`SessionModeConfig`."""
+
+    agent_md_path: Path
+    tool_scope: ToolScope
+    include_task_tool: bool
+    subagent_registry: dict[str, SubagentConfig] | None
+    skill_names: tuple[str, ...] | None
+    verification_gate_override: bool | None
+    restrict_subagents: bool
+    preserved_scope_tools: frozenset[str]
+
+
+def resolve_mode_overrides(
+    mode: SessionModeConfig,
+    *,
+    default_agent_md_path: Path,
+    agent_root: Path,
+    subagent_registry: Mapping[str, SubagentConfig] | None,
+) -> ResolvedModeContext:
+    """Resolve effective prompt path, tool scope, subagent registry, and gate flags for ``mode``."""
+    agent_md_path = (
+        resolve_agent_path(mode.agent_md, agent_root) if mode.agent_md else default_agent_md_path
+    )
+    filtered_registry: dict[str, SubagentConfig] | None
+    if mode.allowed_subagents is None and mode.tool_scope.mode != "read_only":
+        filtered_registry = dict(subagent_registry) if subagent_registry is not None else None
+    else:
+        reg = dict(subagent_registry or {})
+        if mode.allowed_subagents is not None:
+            allowed = set(mode.allowed_subagents)
+            reg = {name: cfg for name, cfg in reg.items() if name in allowed}
+        if mode.tool_scope.mode == "read_only":
+            reg = {name: cfg for name, cfg in reg.items() if cfg.tool_scope.mode == "read_only"}
+        filtered_registry = reg
+
+    restrict_subagents = (mode.allowed_subagents is not None) or (
+        mode.tool_scope.mode == "read_only"
+    )
+    if not mode.allow_task:
+        include_task_tool = False
+    elif mode.tool_scope.mode == "read_only" and not filtered_registry:
+        include_task_tool = False
+    else:
+        include_task_tool = True
+
+    preserved = (
+        frozenset({"task", "await_task", "kill_task"})
+        if (include_task_tool and mode.tool_scope.mode == "read_only")
+        else frozenset()
+    )
+    return ResolvedModeContext(
+        agent_md_path=agent_md_path,
+        tool_scope=mode.tool_scope,
+        include_task_tool=include_task_tool,
+        subagent_registry=filtered_registry,
+        skill_names=mode.skills,
+        verification_gate_override=mode.verification_gate,
+        restrict_subagents=restrict_subagents,
+        preserved_scope_tools=preserved,
+    )
+
+
 async def build_context(
     thread_id: str,
     request_id: str,
@@ -1322,6 +1429,12 @@ async def build_context(
     background_runs_view: Callable[[], str] | None = None,
     background_jobs_view: Callable[[], str] | None = None,
     mcp_visibility: MCPSessionVisibility | None = None,
+    tool_scope: ToolScope = ALL_TOOLS,
+    active_mode: str | None = None,
+    verification_gate_override: bool | None = None,
+    restrict_subagents: bool = False,
+    preserved_scope_tools: Collection[str] = (),
+    active_plan_path: str | None = None,
 ) -> TurnContext:
     """Assemble a TurnContext from filesystem paths and the MCP client snapshot.
 
@@ -1383,7 +1496,18 @@ async def build_context(
         skills = [skill for skill in skills if skill.name in allowed]
     registry = subagent_registry or {}
     type_names = sorted(registry)
-    personas = tuple((name, registry[name].description) for name in type_names)
+    personas = tuple(
+        (
+            name,
+            (
+                f"[read-only] {registry[name].description}"
+                if registry[name].tool_scope.mode == "read_only"
+                and "[read-only]" not in registry[name].description.lower()
+                else registry[name].description
+            ),
+        )
+        for name in type_names
+    )
     await mcp_client.wait_until_ready()
     catalog_names = normalize_catalog_mcp_names(mcp_client.catalog_names())
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
@@ -1410,6 +1534,8 @@ async def build_context(
         tools.extend(SCHEDULED_LOOP_TOOL_DEFS)
     for ct in extra_tools or []:
         tools.append(ct.tool_def)
+    preserved_set = frozenset(preserved_scope_tools)
+    tools = filter_tools(tools, tool_scope, preserve_names=preserved_set)
     project_instructions = ""
     overview = ""
     if config is not None and workspace_root is not None:
@@ -1448,6 +1574,12 @@ async def build_context(
         session=session_id,
         background_runs_view=background_runs_view,
         background_jobs_view=background_jobs_view,
+        tool_scope=tool_scope,
+        active_mode=active_mode,
+        verification_gate_override=verification_gate_override,
+        restrict_subagents=restrict_subagents,
+        preserved_scope_tools=preserved_set,
+        active_plan_path=active_plan_path,
     )
 
 

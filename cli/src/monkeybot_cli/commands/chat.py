@@ -531,6 +531,12 @@ class _PlainRenderer:
     def _on_stream_ended(self, _p: dict, _controller: Any) -> None:
         return
 
+    def _on_mode_changed(self, _p: dict, _controller: Any) -> None:
+        return
+
+    def _on_commands_updated(self, _p: dict, _controller: Any) -> None:
+        return
+
     def _on_voice_state(self, _p: dict, _controller: Any) -> None:
         return
 

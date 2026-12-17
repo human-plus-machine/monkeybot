@@ -419,6 +419,43 @@ def test_subagent_settings_included_in_snapshot_and_diff(
     assert get_subagent_settings(config=reloaded).max_turns == 9
 
 
+def test_subagent_persona_tools_included_in_snapshot_and_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monkeybot.core.tools.scope import READ_ONLY_TOOLS, ToolScope
+
+    monkeypatch.chdir(tmp_path)
+    yaml_path = _write_yaml(
+        tmp_path,
+        "model:\n  provider: fake\n"
+        "subagents:\n"
+        "  personas:\n"
+        "    - name: explorer\n"
+        "      description: Explore\n"
+        "      tools: [read_file, grep]\n",
+    )
+    apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+    pinned = get_config_store().current()
+    assert pinned.subagents["explorer"].tool_scope == ToolScope(
+        mode="allowlist", allowlist=("read_file", "grep")
+    )
+
+    yaml_path.write_text(
+        "model:\n  provider: fake\n"
+        "subagents:\n"
+        "  personas:\n"
+        "    - name: explorer\n"
+        "      description: Explore\n"
+        "      tools: read_only\n",
+        encoding="utf-8",
+    )
+    reloaded, diff = get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    assert not diff.noop
+    assert "subagents.*" in diff.changed_env_keys
+    assert ConfigTier.REBUILD in diff.tiers
+    assert reloaded.subagents["explorer"].tool_scope == READ_ONLY_TOOLS
+
+
 def test_verifier_included_in_snapshot_and_diff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -950,3 +987,66 @@ def test_restore_reload_pins_preserves_operator_environ(
     apply_reload_env_patch({"MONKEYBOT_COMPUTER_TOOLS": "true"})
     restore_reload_pins(prev)
     assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") == "from-operator"
+
+
+def test_wsp_defaults_and_included_in_snapshot_and_diff(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from monkeybot.core.config.settings import get_wsp_config
+
+    monkeypatch.chdir(tmp_path)
+    yaml_path = _write_yaml(tmp_path, "model:\n  provider: fake\n")
+    apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+    off = get_config_store().current()
+    assert off.wsp.enabled is False
+    assert off.wsp.python_screen.enabled is False
+    assert off.wsp.memory_guard.enabled is False
+
+    yaml_path.write_text(
+        "model:\n  provider: fake\nwsp:\n  enabled: true\n  memory_guard:\n    limit_mb: 256\n",
+        encoding="utf-8",
+    )
+    reloaded, diff = get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    assert not diff.noop
+    assert "wsp.*" in diff.changed_env_keys
+    assert ConfigTier.HOT in diff.tiers
+    assert ConfigTier.REBUILD not in diff.tiers
+    assert reloaded.wsp.python_screen.enabled is True
+    assert reloaded.wsp.memory_guard.limit_mb == 256
+    assert get_wsp_config(config=off).enabled is False
+    assert get_wsp_config(config=reloaded).enabled is True
+
+
+@pytest.mark.parametrize(
+    "section",
+    [
+        "wsp: yes\n",
+        "wsp:\n  enabled: 1\n",
+        "wsp:\n  memory_guard:\n    limit_mb: 1\n",
+        "wsp:\n  python_screen:\n    on_unreadable: sometimes\n",
+    ],
+)
+def test_invalid_wsp_section_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str
+) -> None:
+    """A typo must not silently turn a safety control off: load fails, reload keeps the old."""
+    from monkeybot.core.config.settings import get_wsp_config
+
+    monkeypatch.chdir(tmp_path)
+    yaml_path = _write_yaml(tmp_path, "model:\n  provider: fake\n" + section)
+    with pytest.raises(ConfigError, match="wsp"):
+        build_runtime_config(config_path=yaml_path, agent_root=tmp_path)
+    with pytest.raises(ConfigError):
+        get_wsp_config(str(yaml_path))
+
+    yaml_path.write_text(
+        "model:\n  provider: fake\nwsp:\n  enabled: true\n  memory_guard:\n    limit_mb: 256\n",
+        encoding="utf-8",
+    )
+    apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
+    yaml_path.write_text("model:\n  provider: fake\n" + section, encoding="utf-8")
+    with pytest.raises(ConfigError):
+        get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    kept = get_config_store().current().wsp
+    assert kept.python_screen.enabled is True
+    assert kept.memory_guard.limit_mb == 256

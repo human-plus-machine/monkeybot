@@ -21,7 +21,7 @@ Session routes are **not** authenticated; do not expose the gateway to the publi
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # if needed
-# browser-harness pins Pillow 12. Core 3.12 needs Pillow 13, and
+# browser-harness pins Pillow 12. Core 3.18.0 (3.12+) needs Pillow 13, and
 # `uv tool install` ignores the package override unless this file is passed.
 # Without it the resolver stays on core 3.10.0.
 printf 'pillow>=13\n' > /tmp/monkeybot-overrides.txt
@@ -48,6 +48,13 @@ runtime state; and the project includes a `Dockerfile`, `.dockerignore`, and
 non-packaged agent `pyproject.toml`. The browser MCP package and browser skill
 are bundled but disabled by default. See [Agent project layout](agent-layout.md)
 for the complete zone, deployment, and migration contract.
+
+`monkeybot new --template coding` is the repo-workflow scaffold: the same layout,
+plus `monkeybot_config/modes/` (`plan.md`, `execute.md`),
+`monkeybot_config/agents/` (`explorer.md`, `researcher.md`, `worker.md`,
+`reviewer.md`, `security.md`), a durable `workspace/.monkeybot/plans/`
+directory, and commands `/plan`, `/start`, `/review`, and `/audit`.
+`--template default` stays a single general-purpose agent.
 
 ---
 
@@ -117,8 +124,9 @@ monkeybot chat --attach   # terminal 2
 | `Ctrl+C` | Cancel the current turn, clear the composer, or exit |
 
 New slash commands: `/clear` (alias of `/new`), `/model [<provider>/]<name>` (switches model by
-starting a fresh session — context is cleared), `/status` (session, model, connection, usage),
-`/config [edit]` (show or open `monkeybot.yaml`; changes need a gateway restart to take effect).
+starting a fresh session — context is cleared), `/mode [<name>]` (inspects or switches the
+session operating mode mid-conversation while keeping history and ledgers when `modes:` is configured),
+`/status` (session, model, connection, usage), `/config [edit]` (show or open `monkeybot.yaml`; changes need a gateway restart to take effect).
 Run `/help` in chat for the full list.
 
 ---
