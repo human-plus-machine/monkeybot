@@ -3,3 +3,6 @@
 # floor to uv lock and uv sync only. uv tool install and uv pip install need
 # this file via --overrides.
 pillow>=13
+# chromadb 1.5.x and mempalace 3.11 call Tokenizer.enable_truncation(), which
+# HuggingFace tokenizers 1.0.0 removed.
+tokenizers<1.0

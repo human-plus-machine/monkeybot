@@ -20,6 +20,15 @@ READ_TOOLS = frozenset({"read_file"})
 LEDGER_SIGNALS = frozenset({"constraint_touch", "repeat_correction", "done_unmet"})
 
 
+def is_research_tool(tool_name: str) -> bool:
+    """True for web-search and browser-navigation calls tracked for ``research_spin``."""
+    return (
+        tool_name == "web_search"
+        or tool_name == "browser_goto"
+        or tool_name.endswith("__browser_goto")
+    )
+
+
 def verdict_status(signals: tuple[str, ...] | list[str]) -> tuple[str, float]:
     """Stuck/drifting plus confidence shared by the tracker and SignalJudge."""
     ledger_hit = any(signal in LEDGER_SIGNALS for signal in signals)

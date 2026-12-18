@@ -796,3 +796,101 @@ def test_done_when_requires_path_boundary() -> None:
     assert _done_when_satisfied("docs/a.md", {"docs/a.md"})
     assert _done_when_satisfied("docs/a.md", {"src/docs/a.md"})
     assert _done_when_satisfied("notes.md", written)
+
+
+@pytest.mark.asyncio
+async def test_research_spin_fires_on_excessive_searches_and_resets_per_request() -> None:
+    import json
+
+    from monkeybot.core.verifier.intervention import correction_text
+
+    mailbox = _mailbox()
+    mailbox.open_request("t1", "r1")
+    tracker = ProgressTracker(
+        mailbox,
+        ledger_fn=lambda: None,
+        config=VerifierTrackerConfig(
+            enabled=True,
+            min_turn_before_verdict=1,
+            research_call_threshold=4,
+            empty_search_streak_threshold=0,
+        ),
+    )
+    ok_res = json.dumps({"ok": True, "query": "x", "results": [{"title": "A"}]})
+    for i in range(1, 5):
+        await tracker.on_after_provider(
+            _payload(
+                event=HookEvent.AFTER_PROVIDER_RESPONSE,
+                inner_turn=i,
+            )
+        )
+        tool = "web_search" if i % 2 else "browser__browser_goto"
+        await tracker.on_post_tool(
+            _payload(
+                event=HookEvent.POST_TOOL,
+                inner_turn=i,
+                tool_name=tool,
+                tool_result=ok_res,
+            )
+        )
+
+    ready = mailbox.take_ready("t1")
+    assert len(ready) == 1
+    assert "research_spin" in ready[0].triggering_signals
+    assert "synthesize and answer now" in correction_text(["research_spin"]).lower()
+
+    # New user request resets the per-request research counter.
+    mailbox.open_request("t1", "r2")
+    await tracker.on_after_provider(
+        replace(_payload(event=HookEvent.AFTER_PROVIDER_RESPONSE, inner_turn=1), request_id="r2")
+    )
+    await tracker.on_post_tool(
+        replace(
+            _payload(
+                event=HookEvent.POST_TOOL,
+                inner_turn=1,
+                tool_name="web_search",
+                tool_result=ok_res,
+            ),
+            request_id="r2",
+        )
+    )
+    assert mailbox.take_ready("t1") == []
+
+
+@pytest.mark.asyncio
+async def test_research_spin_fires_on_empty_web_search_streak() -> None:
+    import json
+
+    mailbox = _mailbox()
+    mailbox.open_request("t1", "r1")
+    tracker = ProgressTracker(
+        mailbox,
+        ledger_fn=lambda: None,
+        config=VerifierTrackerConfig(
+            enabled=True,
+            min_turn_before_verdict=1,
+            research_call_threshold=20,
+            empty_search_streak_threshold=3,
+        ),
+    )
+    empty_res = json.dumps({"ok": True, "query": "q", "results": [], "hint": "broaden"})
+    for i in range(1, 4):
+        await tracker.on_after_provider(
+            _payload(
+                event=HookEvent.AFTER_PROVIDER_RESPONSE,
+                inner_turn=i,
+            )
+        )
+        await tracker.on_post_tool(
+            _payload(
+                event=HookEvent.POST_TOOL,
+                inner_turn=i,
+                tool_name="web_search",
+                tool_result=empty_res,
+            )
+        )
+
+    ready = mailbox.take_ready("t1")
+    assert len(ready) == 1
+    assert "research_spin" in ready[0].triggering_signals

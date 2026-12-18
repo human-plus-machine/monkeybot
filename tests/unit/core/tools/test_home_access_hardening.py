@@ -202,6 +202,39 @@ class TestRunCommandCredentialsInGrantedFolder:
         (workspace / ".env").write_text("MINE\n", encoding="utf-8")
         term._validate_paths([".env"], command="cat", cwd=workspace, extra_allowed_paths=[])
 
+    def test_validate_paths_allows_mempalace_search_in_dot_monkeybot_workspace(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Desktop workspaces sit under ~/.monkeybot with subtree-only ALLOWED_PATHS.
+
+        ``cwd`` (``"."``) and non-path args like ``mempalace search <query>`` must not
+        trip ``Path '.' is a protected credential path`` while non-workspace config
+        files under ``~/.monkeybot`` stay denied.
+        """
+        desktop_ws = home / ".monkeybot" / "personal" / "workspace"
+        desktop_ws.mkdir(parents=True)
+        agent_cfg = home / ".monkeybot" / "agents" / "default" / "monkeybot_config"
+        agent_cfg.mkdir(parents=True)
+        (agent_cfg / "permissions.yaml").write_text("default: allow\n", encoding="utf-8")
+        monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(desktop_ws))
+
+        term = TerminalExecutor(workspace_root=desktop_ws)
+        term._validate_paths(
+            ["search", "user location US"],
+            command="mempalace",
+            cwd=desktop_ws,
+            extra_allowed_paths=[],
+        )
+
+        # Sibling agent config under ~/.monkeybot remains denied even with a broad grant.
+        with pytest.raises(SecurityError, match="protected credential path"):
+            term._validate_paths(
+                [str(agent_cfg / "permissions.yaml")],
+                command="cat",
+                cwd=desktop_ws,
+                extra_allowed_paths=[home / ".monkeybot"],
+            )
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "argv",

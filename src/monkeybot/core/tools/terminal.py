@@ -373,6 +373,7 @@ class TerminalExecutor:
         allowed_commands: Sequence[str] | None = None,
         allowed_path_prefixes: Sequence[str] | None = None,
         hidden_paths: Sequence[Path | str] | None = None,
+        workspace_root: Path | str | None = None,
         max_background_jobs: int = DEFAULT_MAX_BACKGROUND_JOBS,
         max_job_seconds: int = DEFAULT_MAX_JOB_SECONDS,
         jobs: SessionJobs | None = None,
@@ -386,6 +387,9 @@ class TerminalExecutor:
             else tuple(ALLOWED_PATHS)
         )
         self._hidden_paths: tuple[Path, ...] = tuple(Path(path) for path in (hidden_paths or ()))
+        self._workspace_root: Path | None = (
+            Path(workspace_root).resolve() if workspace_root is not None else None
+        )
         self._max_job_seconds = max(1, max_job_seconds)
         # A passed-in table belongs to the session. This executor must not kill
         # it. ``None`` builds a private table that dies with ``aclose``.
@@ -415,6 +419,7 @@ class TerminalExecutor:
         allowed_commands: Sequence[str] | None = None,
         allowed_path_prefixes: Sequence[str] | None = None,
         hidden_paths: Sequence[Path | str] | None = None,
+        workspace_root: Path | str | None = None,
     ) -> TerminalExecutor:
         """Return a copy with a narrower policy, leaving this instance untouched.
 
@@ -438,6 +443,7 @@ class TerminalExecutor:
                 else allowed_path_prefixes
             ),
             hidden_paths=self._hidden_paths if hidden_paths is None else hidden_paths,
+            workspace_root=(self._workspace_root if workspace_root is None else workspace_root),
             max_background_jobs=self._jobs.max_jobs,
             max_job_seconds=self._max_job_seconds,
             jobs=None if self._owns_jobs else self._jobs,
@@ -963,22 +969,32 @@ class TerminalExecutor:
             args, command=command, base=base, prefix_roots=prefix_roots
         )
 
-    @staticmethod
     def _reject_granted_credentials(
-        args: list[str], *, command: str, base: Path, prefix_roots: list[Path]
+        self,
+        args: list[str],
+        *,
+        command: str,
+        base: Path,
+        prefix_roots: list[Path],
     ) -> None:
         """A folder grant is a directory grant: ``.env``/``*.pem``/nested ``.ssh`` in it
         stay off limits. Applies to every argv value (bare names included),
         resolved against ``cwd``; the workspace's own files are exempt.
         """
-        from monkeybot.computer.safety import is_credential_path
+        from monkeybot.computer.safety import is_credential_path, is_workspace_path
 
-        def in_prefix(path: Path) -> bool:
-            return any(path == root or root in path.parents for root in prefix_roots)
+        ws_root = self._workspace_root
+
+        def is_exempt(path: Path) -> bool:
+            if any(path == root or root in path.parents for root in prefix_roots):
+                return True
+            if ws_root is not None and (path == ws_root or ws_root in path.parents):
+                return True
+            return is_workspace_path(path)
 
         for arg in (".", *argv_values(command, args)):
             candidate = _resolved_path(arg, cwd=base)
-            if in_prefix(candidate) or not is_credential_path(candidate):
+            if is_exempt(candidate) or not is_credential_path(candidate):
                 continue
             error_msg = f"Path '{arg}' is a protected credential path"
             logger.error(

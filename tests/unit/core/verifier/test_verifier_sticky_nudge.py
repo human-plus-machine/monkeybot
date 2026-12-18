@@ -562,3 +562,47 @@ async def test_deposit_arms_nudge_for_next_provider_call() -> None:
     )
     assert SIGNAL_INSTRUCTIONS["error_streak"] not in first
     assert SIGNAL_INSTRUCTIONS["error_streak"] in second
+
+
+def test_research_spin_escalates_to_replan_on_second_distinct_verdict() -> None:
+    mailbox = _mailbox()
+    mailbox.set_current_signals("t1", "r1", ["research_spin"])
+
+    v1 = VerifierVerdict(
+        request_id="r1",
+        verdict_id="vid-1",
+        checkpoint_id="r1:12",
+        status="stuck",
+        severity="nudge",
+        triggering_signals=("research_spin",),
+    )
+    assert mailbox.put("t1", v1) is True
+    # First verdict stays a soft nudge — even when armed twice (deposit + drain).
+    assert mailbox.arm_escalation("t1", v1, max_severity="nudge") is True
+    assert mailbox.arm_escalation("t1", v1, max_severity="nudge") is False
+    assert mailbox.take_replan("t1", "r1") is None
+    assert mailbox.peek_nudge("t1", "r1") is not None
+
+    # Second distinct verdict in the same request promotes to tool-free synthesis replan.
+    v2 = VerifierVerdict(
+        request_id="r1",
+        verdict_id="vid-2",
+        checkpoint_id="r1:14",
+        status="stuck",
+        severity="nudge",
+        triggering_signals=("research_spin",),
+    )
+    assert mailbox.put("t1", v2) is True
+    assert mailbox.arm_escalation("t1", v2, max_severity="nudge") is True
+    # Same verdict id does not double-arm on drain.
+    assert mailbox.arm_escalation("t1", v2, max_severity="nudge") is False
+    replan = mailbox.take_replan("t1", "r1")
+    assert replan is not None
+    assert "Do not call tools this turn. Synthesize and answer the user now" in replan
+
+    # Observe-only max_severity="none" never escalates.
+    mailbox2 = _mailbox()
+    mailbox2.set_current_signals("t1", "r1", ["research_spin"])
+    assert mailbox2.arm_escalation("t1", v1, max_severity="none") is False
+    assert mailbox2.arm_escalation("t1", v2, max_severity="none") is False
+    assert mailbox2.take_replan("t1", "r1") is None
