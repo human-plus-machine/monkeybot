@@ -48,8 +48,12 @@ Install the required extra::
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
 import logging
 import os
+import time
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -62,7 +66,9 @@ from monkeybot.core.llm.provider import (
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._openai_compat import (
+    cached_async_openai,
     count_input_tokens_tiktoken,
+    openai_tools,
     stream_chat_completions_with_tool_fallback,
     warm_openai_compat_connection,
 )
@@ -78,6 +84,8 @@ _DEFAULT_LOCAL_KEEP_ALIVE = "24h"
 _DISABLE_KEEP_ALIVE = frozenset({"", "0"})
 _OLLAMA_CLOUD_MAX_REQUEST_BYTES = 8 * 1024 * 1024
 _OLLAMA_LOCAL_MAX_REQUEST_BYTES = 32 * 1024 * 1024
+_PREFIX_WARM_TTL_S = 600.0
+_PREFIX_WARM_TIMEOUT_S = 120.0
 _log = logging.getLogger(__name__)
 
 
@@ -253,6 +261,7 @@ class OllamaProvider:
     ) -> None:
         self._mode = mode
         self._base_url, self._api_key = _resolve_host_and_key(mode)
+        self._warmed_prefixes: dict[str, float] = {}
         sampling = resolve_model_sampling(
             temperature=temperature,
             max_tokens=max_tokens,
@@ -333,6 +342,100 @@ class OllamaProvider:
             provider=self.name,
         )
 
+    def is_local(self) -> bool:
+        """True when requests target a local or self-hosted Ollama server (not Ollama Cloud)."""
+        return _is_local_runtime(self._mode, self._base_url)
+
+    def _extra_body(self) -> dict[str, Any] | None:
+        if self._keep_alive is None and self._num_ctx is None:
+            return None
+        extra_body: dict[str, Any] = {}
+        if self._keep_alive is not None:
+            extra_body["keep_alive"] = self._keep_alive
+        if self._num_ctx is not None:
+            extra_body["options"] = {"num_ctx": self._num_ctx}
+        return extra_body
+
+    async def warm_prefix(
+        self,
+        *,
+        system: str,
+        tools: Sequence[ToolDef],
+        model: str,
+    ) -> bool:
+        """Pre-warm Ollama's in-memory KV cache for the static system+tools prefix.
+
+        No-op for Ollama Cloud or empty inputs. Deduplicated per
+        ``(base_url, model, num_ctx, system, tools)`` for ``_PREFIX_WARM_TTL_S``
+        seconds. Propagates ``asyncio.CancelledError``; logs and swallows all
+        other errors.
+        """
+        if not self.is_local():
+            return False
+        model_id = model.strip()
+        if not model_id or not system.strip():
+            return False
+
+        tool_dicts = openai_tools(tools) if tools else []
+        payload_key = json.dumps(
+            {
+                "base_url": self._resolve_base_url(model_id),
+                "model": model_id,
+                "num_ctx": self._num_ctx,
+                "system": system,
+                "tools": tool_dicts,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        fingerprint = hashlib.sha256(payload_key.encode("utf-8")).hexdigest()
+        now = time.monotonic()
+        last_warmed = self._warmed_prefixes.get(fingerprint)
+        if last_warmed is not None and (now - last_warmed) < _PREFIX_WARM_TTL_S:
+            return False
+
+        from monkeybot.providers._sdk_client import sdk_env  # noqa: PLC0415
+
+        base_url = self._resolve_base_url(model_id)
+        client = cached_async_openai(
+            ("openai-compat", base_url),
+            base_url=base_url,
+            api_key=self._api_key,
+            fingerprint=(self._api_key, sdk_env("OPENAI_")),
+        )
+        kwargs: dict[str, Any] = {
+            "model": model_id,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": "."},
+            ],
+            "max_tokens": 1,
+            "stream": False,
+        }
+        if tool_dicts:
+            kwargs["tools"] = tool_dicts
+        extra_body = self._extra_body()
+        if extra_body:
+            kwargs["extra_body"] = extra_body
+
+        try:
+            await asyncio.wait_for(
+                client.chat.completions.create(**kwargs),
+                timeout=_PREFIX_WARM_TIMEOUT_S,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.debug(
+                "ollama prefix warm skipped %s",
+                kv(provider=self.name, model=model_id, error=str(exc)),
+            )
+            return False
+
+        self._warmed_prefixes[fingerprint] = time.monotonic()
+        _log.debug("ollama prefix warmed %s", kv(provider=self.name, model=model_id))
+        return True
+
     async def stream(
         self,
         messages: Sequence[Message],
@@ -343,13 +446,7 @@ class OllamaProvider:
         hints: ProviderCallHints | None = None,
     ) -> AsyncIterator[ProviderEvent]:
         budget = _resolve_thinking_budget(self._thinking_budget, override=thinking_budget)
-        extra_body: dict[str, Any] | None = None
-        if self._keep_alive is not None or self._num_ctx is not None:
-            extra_body = {}
-            if self._keep_alive is not None:
-                extra_body["keep_alive"] = self._keep_alive
-            if self._num_ctx is not None:
-                extra_body["options"] = {"num_ctx": self._num_ctx}
+        extra_body = self._extra_body()
         async for event in stream_chat_completions_with_tool_fallback(
             base_url=self._resolve_base_url(model),
             api_key=self._api_key,

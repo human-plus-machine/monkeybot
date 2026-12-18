@@ -89,6 +89,8 @@ from .models import (
     SetSessionModeRequest,
     SteerRequest,
     ToolConfirmationPOST,
+    WarmPrefixRequest,
+    WarmPrefixResponse,
     error_payload_dict,
 )
 from .reload import build_admin_router
@@ -966,7 +968,32 @@ def create_app(
                 f"Session {sid} already exists",
                 uuid.uuid4().hex,
             ) from None
+        from monkeybot.gateway.sse.app import gateway_runtime
+
+        gateway_runtime.schedule_prefix_warm(
+            provider=session_provider or gateway_runtime.provider,
+            model_name=session_model,
+            agent_md_path=Path(body.agent_md) if body.agent_md else None,
+            active_mode=initial_mode,
+        )
         return CreateSessionResponse(session_id=sid, created_at=created_at_ms)
+
+    @api.post("/api/warm-prefix", status_code=202, response_model=WarmPrefixResponse)
+    async def warm_prefix(
+        body: WarmPrefixRequest | None = None,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> WarmPrefixResponse:
+        """Schedule a background local-Ollama KV prefix pre-warm."""
+        from monkeybot.gateway.sse.app import gateway_runtime
+
+        bus = reg_dep.get(body.session_id) if body and body.session_id else None
+        scheduled = gateway_runtime.schedule_prefix_warm(
+            provider=bus.provider if bus is not None and bus.provider is not None else None,
+            model_name=bus.model_name if bus is not None else None,
+            agent_md_path=Path(bus.agent_md) if bus is not None and bus.agent_md else None,
+            active_mode=bus.active_mode if bus is not None else None,
+        )
+        return WarmPrefixResponse(scheduled=scheduled)
 
     @api.delete("/sessions/{session_id}", response_model=DeleteSessionResponse)
     async def delete_session(
