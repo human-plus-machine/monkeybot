@@ -33,6 +33,7 @@ HEAD /openapi.json
 HEAD /redoc
 POST /admin/config/reload
 POST /api/chat-title
+POST /api/warm-prefix
 POST /goals/{goal_id}/pause
 POST /goals/{goal_id}/resume
 POST /goals/{goal_id}/stop
