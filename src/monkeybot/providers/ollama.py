@@ -176,15 +176,31 @@ def _ollama_max_request_bytes(mode: OllamaMode, host: str) -> int:
 def reasoning_effort_for_thinking_budget(budget: int) -> str | None:
     """Map monkeybot ``thinking_budget`` to Ollama OpenAI-compat ``reasoning_effort``.
 
-    Returns ``None`` when the field should be omitted (server default).
+    Returns ``None`` when the field should be omitted (negative = server default).
     """
+    if budget < 0:
+        return None
     if budget == 0:
         return "none"
-    return None
+    if budget <= 2048:
+        return "low"
+    if budget <= 8192:
+        return "medium"
+    return "high"
 
 
-def ollama_reasoning_effort(configured: str | None, budget: int) -> str | None:
-    """Prefer an explicit effort. ``off`` / ``none`` / ``disabled`` become ``none``."""
+def ollama_reasoning_effort(
+    configured: str | None,
+    budget: int,
+    *,
+    budget_override: int | None = None,
+) -> str | None:
+    """Prefer a per-call budget override, then explicit effort, then configured budget.
+
+    ``off`` / ``none`` / ``disabled`` become ``none``.
+    """
+    if budget_override is not None:
+        return reasoning_effort_for_thinking_budget(budget_override)
     if configured:
         return normalize_reasoning_effort(configured)
     return reasoning_effort_for_thinking_budget(budget)
@@ -343,7 +359,9 @@ class OllamaProvider:
             model=model,
             temperature=self._temperature,
             max_tokens=self._max_tokens,
-            reasoning_effort=ollama_reasoning_effort(self._reasoning_effort, budget),
+            reasoning_effort=ollama_reasoning_effort(
+                self._reasoning_effort, budget, budget_override=thinking_budget
+            ),
             extra_body=extra_body,
             max_request_bytes=_ollama_max_request_bytes(self._mode, self._base_url),
             hints=hints,

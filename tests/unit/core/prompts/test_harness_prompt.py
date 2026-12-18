@@ -62,6 +62,12 @@ def test_harness_omits_memory_uri_when_disabled() -> None:
     assert "do not call `mempalace search`" in out
 
 
+def test_harness_notes_memory_is_auto_captured_and_read_only() -> None:
+    out = harness_fixed_context(include_task_tool=False, memory_on=True)
+    assert "Auto-captured" in out
+    assert "no memory-write tool" in out
+
+
 def test_harness_includes_runtime_error_and_no_repeat_guidance() -> None:
     out = harness_fixed_context(include_task_tool=False)
     assert "runtime" in out

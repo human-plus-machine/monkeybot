@@ -125,6 +125,9 @@ class VerdictMailbox:
         # Verdicts already given a one-shot replan. The judge arms on deposit
         # and the turn loop arms again when it drains the same verdict.
         self._replan_armed: OrderedDict[str, None] = OrderedDict()
+        # Distinct ``research_spin`` verdict ids seen per (thread_id, request_id)
+        # so an ignored nudge escalates to a tool-free synthesis turn on repeat.
+        self._research_spin_verdicts: OrderedDict[ScopeKey, set[str]] = OrderedDict()
 
     def snapshot(self) -> MailboxSnapshot:
         """Copy request-local continuity state for a replacement mailbox."""
@@ -393,6 +396,12 @@ class VerdictMailbox:
         capped = cap_severity(verdict.severity, max_severity)
         if capped in ("none", "") or verdict.status == "on_track":
             return False
+        if (
+            capped == "nudge"
+            and "research_spin" in verdict.triggering_signals
+            and self._should_escalate_research_spin(thread_id, verdict)
+        ):
+            capped = "replan"
         if capped in ("replan", "steer", "block"):
             latest = self.last(thread_id)
             if (
@@ -448,6 +457,26 @@ class VerdictMailbox:
                 exc_info=True,
             )
         return False
+
+    def _should_escalate_research_spin(self, thread_id: str, verdict: VerifierVerdict) -> bool:
+        """Promote repeated ignored ``research_spin`` verdicts in one request to ``replan``.
+
+        First distinct verdict stays a soft ``nudge``; a second distinct verdict for the
+        same request escalates to a tool-free synthesis turn. Deduplicated by
+        ``verdict_id`` so judge deposit and turn-loop drain do not double-count.
+        """
+        if not self._accept(thread_id, verdict.request_id):
+            return False
+        key = (thread_id, verdict.request_id)
+        seen = self._research_spin_verdicts.get(key)
+        if seen is None:
+            seen = set()
+            self._research_spin_verdicts[key] = seen
+        self._research_spin_verdicts.move_to_end(key)
+        _cap(self._research_spin_verdicts)
+        vid = verdict.verdict_id or verdict.checkpoint_id or f"anon:{len(seen)}"
+        seen.add(vid)
+        return len(seen) >= 2
 
     def activate_nudge(
         self,

@@ -24,7 +24,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-memory = ["mempalace>=3.11,<3.12"]
+memory = ["mempalace>=3.11,<3.12", "tokenizers<1.0"]
 gemini = ["google-genai>=1.0.0"]
 vertex = [
     "google-genai>=1.0.0",

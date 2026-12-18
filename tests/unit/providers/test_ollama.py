@@ -18,14 +18,20 @@ from monkeybot.providers.ollama import (
 
 def test_reasoning_effort_for_thinking_budget() -> None:
     assert reasoning_effort_for_thinking_budget(-1) is None
-    assert reasoning_effort_for_thinking_budget(1024) is None
     assert reasoning_effort_for_thinking_budget(0) == "none"
+    assert reasoning_effort_for_thinking_budget(1024) == "low"
+    assert reasoning_effort_for_thinking_budget(2048) == "low"
+    assert reasoning_effort_for_thinking_budget(4096) == "medium"
+    assert reasoning_effort_for_thinking_budget(16384) == "high"
 
 
 def test_ollama_reasoning_effort_prefers_explicit_and_maps_off_words() -> None:
     assert ollama_reasoning_effort(None, -1) is None
     assert ollama_reasoning_effort(None, 0) == "none"
+    assert ollama_reasoning_effort(None, 1024) == "low"
     assert ollama_reasoning_effort("high", 0) == "high"
+    assert ollama_reasoning_effort("high", -1, budget_override=1024) == "low"
+    assert ollama_reasoning_effort("high", -1, budget_override=0) == "none"
     assert ollama_reasoning_effort("off", -1) == "none"
     assert ollama_reasoning_effort("disabled", 0) == "none"
     assert ollama_reasoning_effort("none", 8) == "none"

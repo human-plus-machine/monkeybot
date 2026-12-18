@@ -25,6 +25,7 @@ from monkeybot.core.verifier.match import (
     WRITE_TOOLS,
     constraint_matches,
     glob_match,
+    is_research_tool,
     path_args,
     verdict_status,
 )
@@ -41,6 +42,9 @@ class _ThreadTrack:
     files_read: set[str] = field(default_factory=set)
     write_counts: dict[str, int] = field(default_factory=dict)
     error_streak: int = 0
+    request_id: str = ""
+    research_calls: int = 0
+    empty_search_streak: int = 0
     no_text_turns: int = 0
     inner_turn: int = 0
     emitted_this_turn: bool = False
@@ -153,6 +157,11 @@ class ProgressTracker:
 
     def _observe_tool(self, payload: HookPayload) -> None:
         state = self._state(payload.thread_id)
+        if payload.request_id and payload.request_id != state.request_id:
+            state.request_id = payload.request_id
+            state.research_calls = 0
+            state.empty_search_streak = 0
+            state.latched.discard("research_spin")
         state.inner_turn = payload.inner_turn or state.inner_turn
         warm = state.seen_tool
         name = payload.tool_name or ""
@@ -170,12 +179,32 @@ class ProgressTracker:
             state.error_streak += 1
         else:
             state.error_streak = 0
+        if is_research_tool(name):
+            state.research_calls += 1
+        if name == "web_search":
+            if _is_empty_web_search(payload):
+                state.empty_search_streak += 1
+            elif not payload.tool_error:
+                state.empty_search_streak = 0
         fired: list[str] = []
         if warm and state.error_streak >= self._config.suspicion_threshold:
             fired.append("error_streak")
             state.latched.add("error_streak")
         elif state.error_streak == 0:
             state.latched.discard("error_streak")
+        research_over = (
+            self._config.research_call_threshold > 0
+            and state.research_calls >= self._config.research_call_threshold
+        )
+        empty_search_over = (
+            self._config.empty_search_streak_threshold > 0
+            and state.empty_search_streak >= self._config.empty_search_streak_threshold
+        )
+        if warm and (research_over or empty_search_over):
+            fired.append("research_spin")
+            state.latched.add("research_spin")
+        elif not research_over and state.empty_search_streak == 0:
+            state.latched.discard("research_spin")
         if warm and name in WRITE_TOOLS:
             unread = [p for p in paths if p not in state.files_read]
             if unread:
@@ -396,6 +425,21 @@ def _is_created_write(payload: HookPayload) -> bool:
     except json.JSONDecodeError:
         return False
     return isinstance(parsed, dict) and parsed.get("created") is True
+
+
+def _is_empty_web_search(payload: HookPayload) -> bool:
+    """True when ``web_search`` succeeded with zero results."""
+    if payload.tool_name != "web_search" or payload.tool_error:
+        return False
+    raw = payload.tool_result
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return False
+    results = parsed.get("results") if isinstance(parsed, dict) else None
+    return isinstance(results, list) and len(results) == 0
 
 
 def _looks_like_path(item: str) -> bool:
