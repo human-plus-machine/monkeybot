@@ -15,13 +15,83 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from monkeybot.computer import safety
 from monkeybot.core.tools.core_tool_executor import _built_in_tool_error
+from monkeybot.core.tools.fs_worker import FsCancel, FsCancelledError, current_cancel, run_fs
 from monkeybot.core.types.types_tools import ToolDef
+
+# Directories skipped when recursing in ``computer_find``: caches, VCS internals,
+# dependency trees, and build outputs that bloat home-directory scans.
+_FIND_SKIP_DIRS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".hg",
+        ".svn",
+        "node_modules",
+        "__pycache__",
+        ".venv",
+        "venv",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        "dist",
+        "build",
+        ".next",
+        ".nuxt",
+        ".turbo",
+        ".cache",
+        ".npm",
+        ".pnpm-store",
+        ".yarn",
+        ".cargo",
+        ".rustup",
+        ".gradle",
+        ".m2",
+        "target",
+        "vendor",
+        "Pods",
+        "DerivedData",
+        ".terraform",
+        ".Trash",
+        ".Spotlight-V100",
+        ".fseventsd",
+    }
+)
+
+# macOS opaque package bundles: matchable by their own name (e.g. ``Notes.app``),
+# but never descended into during ``computer_find``.
+_FIND_OPAQUE_BUNDLE_SUFFIXES: frozenset[str] = frozenset(
+    {
+        ".app",
+        ".framework",
+        ".xcarchive",
+        ".xcodeproj",
+        ".xcworkspace",
+        ".photoslibrary",
+        ".musiclibrary",
+        ".tvlibrary",
+        ".fcpbundle",
+        ".logicx",
+        ".playground",
+        ".bundle",
+        ".kext",
+        ".plugin",
+        ".pkg",
+        ".prefpane",
+        ".appex",
+        ".qlgenerator",
+        ".mdimporter",
+    }
+)
+
+_FIND_SKIPPED_DIRS_CAP = 20
 
 # Every tool name here must also appear in ``COMPUTER_TOOL_NAMES`` and
 # ``ALWAYS_SCOPE`` in ``computer/__init__.py`` — the tests pin that invariant.
@@ -39,23 +109,57 @@ def _ok(**fields: Any) -> str:
 
 def _parse_limit(args: dict[str, object], *, default: int, cap: int) -> int:
     raw = args.get("limit")
+    if isinstance(raw, bool):
+        return default
     if isinstance(raw, (int, float, str)):
         try:
-            return min(int(raw), cap)
+            return max(1, min(int(raw), cap))
         except (TypeError, ValueError):
             return default
     return default
 
 
-def _run(fn: Callable[[], str]) -> str:
-    """Run a tool body, translating ``ComputerToolError`` into the error envelope."""
-    try:
-        safety.require_macos()
-        return fn()
-    except safety.ComputerToolError as e:
-        return _err(e.kind, e.message, e.hint)
-    except OSError as e:
-        return _err("runtime", str(e), "Check the path and permissions.")
+def _parse_max_depth(args: dict[str, object]) -> int | None:
+    raw = args.get("max_depth")
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise safety.ComputerToolError(
+            "validation",
+            "max_depth must be a positive integer",
+            "Pass max_depth as an integer >= 1 (e.g. 2) or omit it.",
+        )
+    if raw < 1:
+        raise safety.ComputerToolError(
+            "validation",
+            "max_depth must be at least 1",
+            "Pass max_depth >= 1 (1 searches direct children only) or omit it.",
+        )
+    return raw
+
+
+def _raise_if_cancelled() -> None:
+    cancel = current_cancel()
+    if cancel is not None and cancel.cancelled():
+        raise FsCancelledError()
+
+
+async def _run(fn: Callable[[], str]) -> str:
+    """Run a tool body off the event loop, translating errors into the error envelope."""
+    cancel = FsCancel()
+
+    def _exec() -> str:
+        try:
+            safety.require_macos()
+            return fn()
+        except FsCancelledError:
+            raise
+        except safety.ComputerToolError as e:
+            return _err(e.kind, e.message, e.hint)
+        except OSError as e:
+            return _err("runtime", str(e), "Check the path and permissions.")
+
+    return await run_fs(_exec, cancel=cancel)
 
 
 class ComputerOpenTool:
@@ -95,7 +199,7 @@ class ComputerOpenTool:
             safety.open_path(resolved, reveal=reveal)
             return _ok(path=str(resolved), revealed=reveal)
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerOpenURLTool:
@@ -118,7 +222,7 @@ class ComputerOpenURLTool:
             safety.open_url(url)
             return _ok(url=url)
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerOpenAppTool:
@@ -141,7 +245,7 @@ class ComputerOpenAppTool:
             safety.open_app(bundle)
             return _ok(app=raw_app.strip())
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerClipboardReadTool:
@@ -158,7 +262,7 @@ class ComputerClipboardReadTool:
             text = safety.read_clipboard()
             return _ok(text=text, truncated=len(text) >= safety.MAX_CLIPBOARD_CHARS)
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerClipboardWriteTool:
@@ -182,7 +286,7 @@ class ComputerClipboardWriteTool:
             safety.write_clipboard(raw_text)
             return _ok(chars_written=len(raw_text))
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerListDirTool:
@@ -218,6 +322,7 @@ class ComputerListDirTool:
                 return _err("validation", f"Not a directory: {resolved}", "Pass a directory path.")
             include_hidden = bool(args.get("include_hidden", False))
             limit = _parse_limit(args, default=200, cap=safety.MAX_LIST_ENTRIES)
+            policy = safety.build_path_policy_snapshot()
 
             entries: list[dict[str, Any]] = []
             truncated = False
@@ -226,7 +331,7 @@ class ComputerListDirTool:
                     if not include_hidden and entry.name.startswith("."):
                         continue
                     entry_path = Path(entry.path)
-                    if safety.is_path_denied(entry_path):
+                    if policy.is_path_denied(entry_path):
                         continue
                     if len(entries) >= limit:
                         truncated = True
@@ -246,13 +351,16 @@ class ComputerListDirTool:
             entries.sort(key=lambda e: (not e["is_dir"], e["name"].lower()))
             return _ok(path=str(resolved), entries=entries, truncated=truncated)
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerFindTool:
     tool_def = ToolDef(
         "computer_find",
-        "Search for files or folders by name under a directory on the user's Mac.",
+        "Search for files or folders by name under a directory on the user's Mac "
+        "(breadth-first, bounded scan; skips caches, build artifacts, hidden folders, "
+        "and ~/Library when searching ~). Prefer a specific folder like ~/Desktop, "
+        "~/Documents, ~/Downloads, or ~/code over ~.",
         {
             "type": "object",
             "properties": {
@@ -269,6 +377,15 @@ class ComputerFindTool:
                 "limit": {
                     "type": "integer",
                     "description": f"Max results (default 100, max {safety.MAX_FIND_RESULTS}).",
+                },
+                "max_depth": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Optional max directory depth (1 = direct children only).",
+                },
+                "include_hidden": {
+                    "type": "boolean",
+                    "description": "Descend into hidden dot-directories (default false).",
                 },
             },
             "required": ["path", "query"],
@@ -291,35 +408,133 @@ class ComputerFindTool:
                     "validation", f"Not a directory: {resolved_root}", "Pass a directory path."
                 )
             kind = args.get("kind") or "any"
+            if kind not in ("file", "dir", "any"):
+                return _err(
+                    "validation",
+                    f"Invalid kind: {kind!r}",
+                    "Pass kind as 'file', 'dir', or 'any'.",
+                )
             limit = _parse_limit(args, default=100, cap=safety.MAX_FIND_RESULTS)
+            max_depth = _parse_max_depth(args)
+            include_hidden = bool(args.get("include_hidden", False))
             query_lower = raw_query.strip().lower()
+            allow_hidden_dirs = include_hidden or query_lower.startswith(".")
+
+            policy = safety.build_path_policy_snapshot()
+            searching_home_root = resolved_root == policy.home
+            deadline = time.monotonic() + safety.FIND_TIMEOUT_SEC
+            max_dirs = safety.FIND_MAX_DIRS
+            max_entries = safety.FIND_MAX_ENTRIES
 
             results: list[dict[str, Any]] = []
+            skipped_dirs: set[str] = set()
             truncated = False
-            for root, dirnames, filenames in os.walk(resolved_root):
-                root_path = Path(root)
-                dirnames[:] = [d for d in dirnames if not safety.is_path_denied(root_path / d)]
-                if truncated:
+            stop_reason: str | None = None
+            dirs_scanned = 0
+            entries_scanned = 0
+
+            queue: deque[tuple[Path, int]] = deque([(resolved_root, 0)])
+            while queue:
+                _raise_if_cancelled()
+                if time.monotonic() > deadline:
+                    stop_reason = "timeout"
                     break
-                candidates: list[tuple[str, bool]] = []
-                if kind in ("dir", "any"):
-                    candidates += [(d, True) for d in dirnames]
-                if kind in ("file", "any"):
-                    candidates += [(f, False) for f in filenames]
-                for name, is_dir in candidates:
-                    if query_lower not in name.lower():
-                        continue
-                    candidate_path = root_path / name
-                    if safety.is_path_denied(candidate_path):
-                        continue
-                    if len(results) >= limit:
-                        truncated = True
+                if dirs_scanned >= max_dirs:
+                    stop_reason = "max_dirs"
+                    break
+                current_dir, depth = queue.popleft()
+                dirs_scanned += 1
+                try:
+                    with os.scandir(current_dir) as it:
+                        dir_entries = sorted(it, key=lambda e: e.name.lower())
+                except OSError:
+                    continue
+
+                for entry in dir_entries:
+                    entries_scanned += 1
+                    if (entries_scanned & 0xFF) == 0:
+                        _raise_if_cancelled()
+                        if time.monotonic() > deadline:
+                            stop_reason = "timeout"
+                            break
+                    if entries_scanned > max_entries:
+                        stop_reason = "max_entries"
                         break
-                    results.append({"path": str(candidate_path), "is_dir": is_dir})
 
-            return _ok(query=raw_query, results=results, truncated=truncated)
+                    name = entry.name
+                    entry_path = current_dir / name
+                    if policy.is_path_denied(entry_path):
+                        continue
 
-        return _run(body)
+                    try:
+                        is_symlink = entry.is_symlink()
+                        is_dir = False if is_symlink else entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        continue
+
+                    if query_lower in name.lower():
+                        if is_symlink:
+                            try:
+                                resolved_target = entry_path.resolve(strict=False)
+                            except (OSError, RuntimeError):
+                                continue
+                            if policy.is_path_denied(resolved_target):
+                                continue
+                            try:
+                                match_is_dir = entry.is_dir(follow_symlinks=True)
+                            except OSError:
+                                match_is_dir = False
+                        else:
+                            match_is_dir = is_dir
+
+                        if (
+                            (kind == "any")
+                            or (kind == "dir" and match_is_dir)
+                            or (kind == "file" and not match_is_dir)
+                        ):
+                            if len(results) >= limit:
+                                truncated = True
+                                break
+                            results.append({"path": str(entry_path), "is_dir": match_is_dir})
+
+                    if not is_dir:
+                        continue
+                    if max_depth is not None and depth + 1 >= max_depth:
+                        continue
+                    if searching_home_root and depth == 0 and name == "Library":
+                        skipped_dirs.add("Library")
+                        continue
+                    if name in _FIND_SKIP_DIRS:
+                        skipped_dirs.add(name)
+                        continue
+                    if not allow_hidden_dirs and name.startswith("."):
+                        skipped_dirs.add(name)
+                        continue
+                    if Path(name).suffix.lower() in _FIND_OPAQUE_BUNDLE_SUFFIXES:
+                        continue
+                    queue.append((entry_path, depth + 1))
+
+                if truncated or stop_reason is not None:
+                    break
+
+            payload: dict[str, Any] = {
+                "query": raw_query,
+                "results": results,
+                "truncated": truncated or stop_reason is not None,
+            }
+            if stop_reason is not None:
+                payload["incomplete"] = True
+                payload["stop_reason"] = stop_reason
+                payload["hint"] = (
+                    "Search stopped before scanning every subdirectory; narrow `path` "
+                    "(e.g. ~/Desktop, ~/Documents, ~/Downloads, ~/code) or pass `max_depth` "
+                    "for a complete scan."
+                )
+            if skipped_dirs:
+                payload["skipped_dirs"] = sorted(skipped_dirs)[:_FIND_SKIPPED_DIRS_CAP]
+            return _ok(**payload)
+
+        return await _run(body)
 
 
 class ComputerMoveTool:
@@ -397,7 +612,7 @@ class ComputerMoveTool:
             shutil.move(str(src), str(dest))
             return _ok(path=str(src), destination=str(dest))
 
-        return _run(body)
+        return await _run(body)
 
 
 class ComputerTrashTool:
@@ -420,4 +635,4 @@ class ComputerTrashTool:
             dest = safety.trash_path(resolved)
             return _ok(path=str(resolved), trashed_to=str(dest))
 
-        return _run(body)
+        return await _run(body)

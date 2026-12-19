@@ -521,3 +521,42 @@ class TestOpenHelpersUseSafeArgv:
         )
         text = safety.read_clipboard()
         assert len(text) == safety.MAX_CLIPBOARD_CHARS
+
+
+class TestPathPolicySnapshot:
+    def test_snapshot_matches_module_helpers(self, home: Path, tmp_path: Path) -> None:
+        (home / "Desktop").mkdir()
+        (home / ".ssh").mkdir()
+        (home / "Library" / "Mail").mkdir(parents=True)
+        (home / "Projects" / ".aws").mkdir(parents=True)
+        outside = tmp_path / "outside.txt"
+        outside.write_text("x")
+
+        candidates = [
+            (home / "Desktop" / "notes.txt").resolve(),
+            (home / "Desktop" / ".env").resolve(),
+            (home / "Desktop" / "server.pem").resolve(),
+            (home / ".ssh" / "id_rsa").resolve(),
+            (home / "Library" / "Mail" / "inbox").resolve(),
+            (home / "Projects" / ".aws" / "credentials").resolve(),
+            (home / ".monkeybot" / "agents" / "default").resolve(),
+            outside.resolve(),
+        ]
+        snap = safety.build_path_policy_snapshot()
+        for path in candidates:
+            assert snap.is_credential_path(path) == safety.is_credential_path(path)
+            assert snap.is_path_denied(path) == safety.is_path_denied(path)
+
+    def test_snapshot_reflects_updated_workspace_env(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ws = home / "custom_ws"
+        ws.mkdir()
+        target = (ws / "file.txt").resolve()
+
+        before = safety.build_path_policy_snapshot()
+        assert before.is_path_denied(target) is False
+
+        monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(ws))
+        after = safety.build_path_policy_snapshot()
+        assert after.is_path_denied(target) is True

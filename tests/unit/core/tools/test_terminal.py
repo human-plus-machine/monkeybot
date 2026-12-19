@@ -205,6 +205,51 @@ class TestTerminalExecutorSecurity:
         assert "granted folder" in result.stdout
 
     @pytest.mark.asyncio
+    async def test_relative_prefixes_anchor_to_workspace_root_not_external_cwd(self, tmp_path):
+        """SECURITY: When workspace_root is set, relative prefixes (./src/, ../memory/)
+        resolve against workspace_root, not against an external granted cwd."""
+        workspace = tmp_path / "agent" / "workspace"
+        (workspace / "src").mkdir(parents=True)
+        (workspace / "sub").mkdir(parents=True)
+        ws_src_file = workspace / "src" / "main.py"
+        ws_src_file.write_text("print('ws')\n", encoding="utf-8")
+
+        granted = tmp_path / "Projects"
+        (granted / "src").mkdir(parents=True)
+        (granted / "src" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (tmp_path / "memory").mkdir()
+        external_memory = tmp_path / "memory" / "unrelated.txt"
+        external_memory.write_text("nope\n", encoding="utf-8")
+
+        executor = TerminalExecutor(
+            allowed_path_prefixes=["./src/", "../memory/"],
+            workspace_root=workspace,
+        )
+
+        # From a workspace subdir, ../src/main.py still resolves inside workspace/src.
+        res = await executor.execute("cat", ["../src/main.py"], cwd=workspace / "sub")
+        assert res.exit_code == 0
+        assert "ws" in res.stdout
+
+        # From an external granted cwd, ../memory/ must NOT unlock <granted>/../memory.
+        with pytest.raises(SecurityError, match="not allowed"):
+            await executor.execute(
+                "cat",
+                ["../memory/unrelated.txt"],
+                cwd=granted,
+                extra_allowed_paths=[granted],
+            )
+
+        # And ./src/ must NOT exempt <granted>/src/.env from credential screening.
+        with pytest.raises(SecurityError, match="protected credential path"):
+            await executor.execute(
+                "cat",
+                ["./src/.env"],
+                cwd=granted,
+                extra_allowed_paths=[granted],
+            )
+
+    @pytest.mark.asyncio
     async def test_subdirectory_of_allowed_path_succeeds(self, executor, test_data_dir):
         """SECURITY: Test that subdirectories of allowed paths are accessible."""
         # Create nested directory structure

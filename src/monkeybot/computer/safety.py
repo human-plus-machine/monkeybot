@@ -37,6 +37,9 @@ MAX_CLIPBOARD_CHARS = 20_000
 MAX_LIST_ENTRIES = 500
 MAX_FIND_RESULTS = 200
 DEFAULT_TIMEOUT_SEC = 10.0
+FIND_TIMEOUT_SEC = 10.0
+FIND_MAX_DIRS = 15_000
+FIND_MAX_ENTRIES = 150_000
 
 _ENV_APP_HOME = "MONKEYBOT_APP_HOME"
 
@@ -453,6 +456,57 @@ def credential_exclude_globs() -> tuple[str, ...]:
         globs.append(f"**/{rel}/**")
     globs.extend(f"**/{pattern}" for pattern in _DENIED_FILENAME_PATTERNS)
     return tuple(dict.fromkeys(globs))
+
+
+@dataclass(frozen=True)
+class PathPolicySnapshot:
+    """Precomputed path-policy roots for one directory listing/walk.
+
+    Built once per tool call so monkeypatched ``Path.home()`` and env vars
+    stay live across calls without repeating ~24 ``Path.resolve()`` syscalls
+    on every visited directory entry.
+    """
+
+    home: Path
+    allowed_roots: tuple[Path, ...]
+    denied_dirs: tuple[Path, ...]
+    denied_basenames: frozenset[str]
+    denied_filename_patterns: tuple[str, ...]
+
+    def is_credential_path(self, path: Path) -> bool:
+        try:
+            for denied_root in self.denied_dirs:
+                if path == denied_root or is_within(path, denied_root):
+                    return True
+            for part in path.parts:
+                if part in self.denied_basenames:
+                    return True
+            name_lower = path.name.lower()
+            for pattern in self.denied_filename_patterns:
+                if fnmatch.fnmatch(name_lower, pattern):
+                    return True
+        except (OSError, ValueError):
+            return True
+        return False
+
+    def is_path_denied(self, path: Path) -> bool:
+        try:
+            if not any(is_within(path, root) or path == root for root in self.allowed_roots):
+                return True
+        except (OSError, ValueError):
+            return True
+        return self.is_credential_path(path)
+
+
+def build_path_policy_snapshot() -> PathPolicySnapshot:
+    """Snapshot the current home/allowed/denied path roots for one scan."""
+    return PathPolicySnapshot(
+        home=Path.home().resolve(),
+        allowed_roots=_allowed_roots(),
+        denied_dirs=_denied_dirs(),
+        denied_basenames=_DENIED_BASENAMES_ANYWHERE,
+        denied_filename_patterns=tuple(pattern.lower() for pattern in _DENIED_FILENAME_PATTERNS),
+    )
 
 
 def is_credential_path(path: Path) -> bool:

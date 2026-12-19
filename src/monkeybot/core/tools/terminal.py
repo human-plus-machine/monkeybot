@@ -943,7 +943,14 @@ class TerminalExecutor:
         """
 
         base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
-        allowed_roots = [_resolved_path(prefix, cwd=base) for prefix in self._allowed_path_prefixes]
+        # Relative ``allowed_path_prefixes`` (``./src/``, ``./code/``, ``../memory/``)
+        # are workspace-relative: resolving them against an external granted ``cwd``
+        # would accidentally put ``<granted>/src`` into ``prefix_roots`` and exempt
+        # nested credentials like ``<granted>/src/.env`` from credential screening.
+        prefix_base = self._workspace_root if self._workspace_root is not None else base
+        allowed_roots = [
+            _resolved_path(prefix, cwd=prefix_base) for prefix in self._allowed_path_prefixes
+        ]
         prefix_roots = list(allowed_roots)
         for extra in extra_allowed_paths or ():
             with contextlib.suppress(OSError, ValueError, RuntimeError):

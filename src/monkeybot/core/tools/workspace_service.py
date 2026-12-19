@@ -14,7 +14,10 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
+
+if TYPE_CHECKING:
+    from monkeybot.computer.safety import PathPolicySnapshot
 
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.tools.fs_worker import FsCancelledError, current_cancel
@@ -1103,7 +1106,9 @@ class WorkspaceFileService:
                 return candidate
         return None
 
-    def _is_denied_extra_root_result(self, fp: Path) -> bool:
+    def _is_denied_extra_root_result(
+        self, fp: Path, *, policy: PathPolicySnapshot | None = None
+    ) -> bool:
         """Per-result credential-path filter for entries reached through a
         granted external folder (``extra_read_roots``).
 
@@ -1125,14 +1130,16 @@ class WorkspaceFileService:
         """
         if not (self._allow_home_reads or self._extra_read_roots or self._extra_write_roots):
             return False
+        resolved = fp.resolve()
+        if self._mounted_read_root(resolved) is not None:
+            return False
+        if policy is not None:
+            return policy.is_credential_path(resolved)
         # Deferred import: `monkeybot.computer` (a package, not just this
         # submodule) imports back into `core.tools` at package-init time, so
         # a module-level import here would be circular.
         from monkeybot.computer.safety import is_credential_path
 
-        resolved = fp.resolve()
-        if self._mounted_read_root(resolved) is not None:
-            return False
         return is_credential_path(resolved)
 
     def _resolve_read_path(self, rel: str, *, label: str = "path") -> Path:
@@ -1506,7 +1513,12 @@ class WorkspaceFileService:
         return result
 
     def _iter_glob(
-        self, base: Path, pattern: str, deadline: float, skipped: set[str] | None = None
+        self,
+        base: Path,
+        pattern: str,
+        deadline: float,
+        skipped: set[str] | None = None,
+        policy: PathPolicySnapshot | None = None,
     ) -> Iterator[Path]:
         """``Path.glob`` semantics, but never descends noise directories.
 
@@ -1535,7 +1547,7 @@ class WorkspaceFileService:
             # Never walk into a credential store reached through a granted /
             # home folder: results are filtered later, but walking would still
             # trigger TCC prompts (``~/Library/Mail``) and burn the scan budget.
-            return self._is_denied_extra_root_result(path)
+            return self._is_denied_extra_root_result(path, policy=policy)
 
         def descendable(entry: os.DirEntry[str]) -> bool:
             if not entry.is_dir(follow_symlinks=False):
@@ -1619,18 +1631,26 @@ class WorkspaceFileService:
         skipped_dirs: set[str] = set()
         # A trailing ``/`` asks for directories explicitly, whatever ``files_only`` says.
         include_dirs = not files_only or effective_pattern.endswith("/")
+        policy: PathPolicySnapshot | None = None
+        if self._allow_home_reads or self._extra_read_roots or self._extra_write_roots:
+            from monkeybot.computer.safety import build_path_policy_snapshot
+
+            policy = build_path_policy_snapshot()
+        base_resolved = base.resolve()
         t0 = time.monotonic()
         try:
-            for p in self._iter_glob(base, effective_pattern, deadline, skipped_dirs):
+            for p in self._iter_glob(
+                base, effective_pattern, deadline, skipped_dirs, policy=policy
+            ):
                 if time.monotonic() > deadline:
                     stop_reason = "timeout"
                     break
                 if not (p.is_file() or (p.is_dir() and include_dirs)):
                     continue
                 # ``Path.glob`` can yield the search root for patterns like ``.`` / ``*``.
-                if p.resolve() == base.resolve():
+                if p.resolve() == base_resolved:
                     continue
-                if self._is_denied_extra_root_result(p):
+                if self._is_denied_extra_root_result(p, policy=policy):
                     continue
                 try:
                     self._as_repo_rel(p)
