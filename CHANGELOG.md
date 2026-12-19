@@ -6,6 +6,14 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.18.1] - 2026-12-19
+
+### Fixed
+
+- `run_command` now anchors workspace-relative `allowed_path_prefixes` (`./src/`, `./code/`, `./tests/`, `../memory/`) to `workspace_root` when set, so external granted folders cannot inherit workspace exemptions for nested credentials while workspaces under `~/.monkeybot` continue to run commands normally (paired with `90ffa98c` on `develop`).
+- `computer_find` no longer hangs on `~` or blocks the gateway event loop: all `computer_*` tool bodies now run off-loop via `run_fs` with cooperative `FsCancel` cancellation, and `computer_find` uses a bounded breadth-first `os.scandir` walk (`10s` timeout, `15,000` dirs, `150,000` entries) that skips caches/build dirs, opaque macOS bundles, hidden dot-dirs by default, and `~/Library` on home-root scans while preserving shallow BFS matches with `incomplete: true` / `stop_reason` / `hint`.
+- Added per-call `PathPolicySnapshot` / `build_path_policy_snapshot()` in `computer/safety.py` and wired it into `computer_find`, `computer_list_dir`, and `WorkspaceFileService.glob_paths` to avoid repeating `Path.resolve()` across credential-root checks on every directory entry.
+
 ## [cli v0.16.0] - 2026-12-17
 
 ### Added

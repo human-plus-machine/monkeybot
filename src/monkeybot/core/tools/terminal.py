@@ -943,7 +943,14 @@ class TerminalExecutor:
         """
 
         base = Path(cwd).resolve() if cwd is not None else Path.cwd().resolve()
-        allowed_roots = [_resolved_path(prefix, cwd=base) for prefix in self._allowed_path_prefixes]
+        # Relative ``allowed_path_prefixes`` (``./src/``, ``./code/``, ``../memory/``)
+        # are workspace-relative: resolving them against an external granted ``cwd``
+        # would accidentally put ``<granted>/src`` into ``prefix_roots`` and exempt
+        # nested credentials like ``<granted>/src/.env`` from credential screening.
+        prefix_base = self._workspace_root if self._workspace_root is not None else base
+        allowed_roots = [
+            _resolved_path(prefix, cwd=prefix_base) for prefix in self._allowed_path_prefixes
+        ]
         prefix_roots = list(allowed_roots)
         for extra in extra_allowed_paths or ():
             with contextlib.suppress(OSError, ValueError, RuntimeError):
@@ -981,16 +988,32 @@ class TerminalExecutor:
         stay off limits. Applies to every argv value (bare names included),
         resolved against ``cwd``; the workspace's own files are exempt.
         """
-        from monkeybot.computer.safety import is_credential_path, is_workspace_path
+        from monkeybot.computer.safety import (
+            _configured_workspace_root,
+            credential_name_rules,
+            is_credential_path,
+        )
 
         ws_root = self._workspace_root
+        env_ws_root = _configured_workspace_root()
+        denied_basenames, _ = credential_name_rules()
+        # ``<workspace>/.monkeybot/`` holds runtime spill/plans/transcripts, not
+        # the global ``~/.monkeybot/`` config store. Credential-store basenames
+        # like ``.ssh`` or ``.aws`` under the workspace (including unexpanded
+        # ``$HOME/.ssh/x`` resolved relative to ``cwd``) still stay denied.
+        nested_denied_basenames = frozenset(denied_basenames) - {".monkeybot"}
+
+        def _workspace_exempt(path: Path, root: Path) -> bool:
+            if path != root and root not in path.parents:
+                return False
+            return not any(part in nested_denied_basenames for part in path.relative_to(root).parts)
 
         def is_exempt(path: Path) -> bool:
             if any(path == root or root in path.parents for root in prefix_roots):
                 return True
-            if ws_root is not None and (path == ws_root or ws_root in path.parents):
+            if ws_root is not None and _workspace_exempt(path, ws_root):
                 return True
-            return is_workspace_path(path)
+            return env_ws_root is not None and _workspace_exempt(path, env_ws_root)
 
         for arg in (".", *argv_values(command, args)):
             candidate = _resolved_path(arg, cwd=base)
