@@ -77,6 +77,12 @@ async def test_asgi_lifespan_loads_agent_dotenv_before_observability(
         def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
+        async def prepare(self) -> None:
+            return
+
+        def start_warm(self) -> None:
+            return
+
         async def ensure_ready(self) -> None:
             return
 

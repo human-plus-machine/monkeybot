@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, field, fields
@@ -187,7 +188,14 @@ class RuntimeApplyResult:
 # ``apply()`` stages and installs. Derived so adding a field cannot be silently
 # dropped from ``_install_live_slices``.
 _RESTART_ONLY_ATTRS = frozenset(
-    {"mcp", "memory", "loops_registry", "_prefix_warm_task", "_prefix_warm_key"}
+    {
+        "mcp",
+        "memory",
+        "loops_registry",
+        "_prefix_warm_task",
+        "_prefix_warm_key",
+        "_provider_warm_task",
+    }
 )
 _LIVE_SLICE_ATTRS: tuple[str, ...] = ()
 
@@ -272,6 +280,7 @@ class GatewayRuntime:
     todo_reminder: TodoListReminder = field(default_factory=TodoListReminder)
     _prefix_warm_task: asyncio.Task[None] | None = field(default=None, repr=False)
     _prefix_warm_key: tuple[int, str, str, str | None] | None = field(default=None, repr=False)
+    _provider_warm_task: asyncio.Task[None] | None = field(default=None, repr=False)
 
     def build_inspectors(
         self, layout: AgentLayout, cfg: RuntimeConfig | None = None, *, fail_closed: bool = False
@@ -789,6 +798,32 @@ class GatewayRuntime:
         if _PROVIDER_REBUILD_KEYS.intersection(applied) or "MODEL_NAME" in applied:
             self.schedule_prefix_warm()
         return RuntimeApplyResult(applied=applied, mcp=mcp_result)
+
+    def cancel_provider_warm(self) -> None:
+        task = self._provider_warm_task
+        self._provider_warm_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def schedule_provider_warm(self) -> None:
+        self.cancel_provider_warm()
+        provider = self.provider
+
+        async def _run() -> None:
+            from monkeybot.providers._openai_compat import warm_provider_connection
+
+            try:
+                await warm_provider_connection(provider)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("background provider warm failed: %s", exc)
+            finally:
+                if self._provider_warm_task is task:
+                    self._provider_warm_task = None
+
+        task = asyncio.create_task(_run(), name="provider-connection-warm")
+        self._provider_warm_task = task
 
     def cancel_prefix_warm(self) -> None:
         """Cancel any in-flight local Ollama prefix pre-warm so real turns do not contend."""
@@ -1839,6 +1874,7 @@ def _tool_denied_patterns(cfg: RuntimeConfig | None = None) -> list[str]:
 
 async def _startup(fastapi_app: FastAPI) -> None:
     """Wire storage backend, MCP, inspectors, and provider."""
+    started = time.perf_counter()
     # The root .env and YAML defaults must be available before any optional
     # initializer reads its environment (notably OpenTelemetry in ASGI mode).
     layout = ensure_gateway_runtime_env()
@@ -1854,13 +1890,16 @@ async def _startup(fastapi_app: FastAPI) -> None:
 
     db_url = layout.db_url
 
+    storage_started = time.perf_counter()
     backend = create_storage_backend(
         db_url, agent_scope=layout.agent_id, agent_root=layout.agent_root
     )
     await backend.open(run_schema=auto_schema_enabled_from_config())
     fastapi_app.state.storage = backend
     fastapi_app.state.usage = _UsageStoreAdapter(backend.usage())
+    logger.info("gateway startup storage %.0fms", (time.perf_counter() - storage_started) * 1000)
 
+    mcp_started = time.perf_counter()
     mcp = MCPClient()
     gateway_runtime.mcp = mcp
     mcp_config = layout.mcp_config_path
@@ -1872,13 +1911,14 @@ async def _startup(fastapi_app: FastAPI) -> None:
         await mcp.load_from_config(mcp_config, raise_on_error=strict, wait=strict)
     except OSError as exc:
         logger.info("MCP config skipped (%s): %s", mcp_config, exc)
+    logger.info("gateway startup mcp %.0fms", (time.perf_counter() - mcp_started) * 1000)
 
+    provider_started = time.perf_counter()
     gateway_runtime.build_inspectors(layout, cfg)
     gateway_runtime.build_provider(cfg)
-    from monkeybot.providers._openai_compat import warm_provider_connection  # noqa: PLC0415
-
-    await warm_provider_connection(gateway_runtime.provider)
+    gateway_runtime.schedule_provider_warm()
     gateway_runtime.build_web_search(cfg)
+    logger.info("gateway startup provider %.0fms", (time.perf_counter() - provider_started) * 1000)
 
     vertex_gs = vertex_google_search_enabled_from_config()
     if vertex_gs:
@@ -1886,6 +1926,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
     if gateway_runtime.web_search_tool is None and not vertex_gs:
         logger.info("web search disabled (web_search.backend=none)")
 
+    memory_started = time.perf_counter()
     try:
         if not memory_enabled_from_config():
             logger.info("memory disabled (memory.enabled=false)")
@@ -1905,8 +1946,9 @@ async def _startup(fastapi_app: FastAPI) -> None:
                 agent_name=layout.agent_root.name,
                 storage=backend,
             )
-            await memory.ensure_ready()
+            await memory.prepare()
             memory.register_hooks(mgr)
+            memory.start_warm()
             gateway_runtime.hook_manager = mgr
             gateway_runtime.memory = memory
             fastapi_app.state.memory = memory
@@ -1922,6 +1964,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
         fastapi_app.state.memory = None
         fastapi_app.state.memory_status = "unavailable"
         fastapi_app.state.memory_detail = str(exc)
+    logger.info("gateway startup memory %.0fms", (time.perf_counter() - memory_started) * 1000)
 
     if attachments_enabled_from_env():
         try:
@@ -1988,6 +2031,8 @@ async def _startup(fastapi_app: FastAPI) -> None:
         )
         logger.info("scheduled-loop engine enabled (in-process; development-friendly)")
 
+    logger.info("gateway startup total %.0fms", (time.perf_counter() - started) * 1000)
+
 
 async def _release_orphaned_turn_locks(backend: StorageBackend) -> int:
     """Free turn locks a killed gateway left in this agent's SQLite database.
@@ -2025,6 +2070,7 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
         logger.warning("observability shutdown failed: %s", exc)
 
     # Analyze any remaining session transcripts before the process exits.
+    gateway_runtime.cancel_provider_warm()
     gateway_runtime.cancel_prefix_warm()
     try:
         await _registry.remove_all_async()
