@@ -413,6 +413,12 @@ class MemorySubsystem:
             await self._writer.drain(timeout_s=5.0)
             await self._writer.stop()
             self._writer = None
+        closer = getattr(self._palace, "close", None)
+        if callable(closer):
+            try:
+                await asyncio.to_thread(closer)
+            except Exception as extra:
+                logger.warning("memory palace close failed: %r", extra)
         if self._owned_outbox and self._outbox is not None:
             await self._outbox.close()
             self._outbox = None
