@@ -215,7 +215,6 @@ class MemorySubsystem:
         if self._palace_ready:
             self._palace_ready_event.set()
             return
-        await self._ensure_outbox()
         try:
             await asyncio.to_thread(self._palace.ensure_ready)
         except Exception as extra:
@@ -403,10 +402,13 @@ class MemorySubsystem:
     async def close(self) -> None:
         task = self._warm_task
         self._warm_task = None
-        if task is not None and not task.done():
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+        if task is not None:
+            try:
                 await task
+            except asyncio.CancelledError:
+                raise
+            except Exception as extra:
+                logger.warning("memory palace warm failed during close: %r", extra)
         if self._writer is not None:
             await self._writer.drain(timeout_s=5.0)
             await self._writer.stop()
