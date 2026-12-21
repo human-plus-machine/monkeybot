@@ -6,6 +6,16 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### CLI
+
+### Changed
+
+- `monkeybot` imports only the selected subcommand. `monkeybot --help` still loads every command so the help text stays complete.
+
+### Fixed
+
+- Install overrides pin `tokenizers<1.0`. MemPalace and ChromaDB call `Tokenizer.enable_truncation()`, which tokenizers 1.0 removed.
+
 ## [core v3.18.1] - 2026-12-21
 
 ### Added
