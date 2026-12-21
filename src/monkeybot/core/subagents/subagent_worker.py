@@ -371,6 +371,7 @@ async def _async_main() -> None:
     mcp: MCPClient | None = None
     executor: CoreToolExecutor | None = None
     sandbox_session: Any | None = None
+    memory: MemorySubsystem | None = None
 
     try:
         await backend.open(run_schema=auto_schema_enabled_from_config(config_path))
@@ -465,7 +466,6 @@ async def _async_main() -> None:
 
         extra_tools = [_ws_tool] if _ws_tool is not None else []
 
-        memory: MemorySubsystem | None = None
         if mem_uri:
             memory = MemorySubsystem(
                 memory_uri=mem_uri,
@@ -582,6 +582,8 @@ async def _async_main() -> None:
                 await sandbox_session.aclose()
             if mcp is not None:
                 await mcp.disconnect_all()
+            if memory is not None:
+                await memory.close()
             await backend.close()
 
         await run_cleanup(_close_worker())

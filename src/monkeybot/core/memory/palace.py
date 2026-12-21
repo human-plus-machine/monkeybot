@@ -51,6 +51,8 @@ class PalacePort(Protocol):
 
     def ensure_ready(self) -> None: ...
 
+    def close(self) -> None: ...
+
     def upsert_drawer(
         self,
         drawer_id: str,
@@ -247,6 +249,16 @@ class MemPalaceAdapter:
                 memory_error_class=type(exc).__name__,
             )
             logger.warning("mempalace embedder warm failed: %r", exc)
+
+    def close(self) -> None:
+        try:
+            from mempalace.backends.registry import get_backend
+
+            closer = getattr(get_backend(self.backend), "close_palace", None)
+            if closer is not None:
+                closer(str(self.palace_path))
+        except Exception as extra:
+            logger.warning("mempalace palace close failed: %r", extra)
 
     @contextmanager
     def acquire_write_lock(self) -> Iterator[None]:

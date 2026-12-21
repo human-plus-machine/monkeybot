@@ -45,6 +45,9 @@ class InMemoryPalace:
     def ensure_ready(self) -> None:
         return
 
+    def close(self) -> None:
+        return
+
     @contextmanager
     def acquire_write_lock(self) -> Iterator[None]:
         with self._lock:
