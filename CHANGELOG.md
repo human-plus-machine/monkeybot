@@ -6,13 +6,27 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-## [core v3.18.1] - 2026-12-19
+### Core
+
+### Added
+
+- A local Ollama model pre-warms its system-prompt and tool KV cache in the background after the gateway starts. A real turn cancels that warm-up. `model.num_ctx` in `monkeybot.yaml` pins the context length on those local requests.
+
+### Changed
+
+- `web_search` can run in parallel with other tools. An empty result includes a hint to retry with a shorter query.
+- The harness prompt says memory is auto-captured and that there is no memory-write tool.
+- For local Ollama, `thinking_budget` selects `reasoning_effort`: `0` is `none`, up to 2048 is `low`, up to 8192 is `medium`, and above that is `high`. A negative budget leaves the server default.
+- The verifier nudges when research-tool calls in one request reach `verifier.tracker.research_call_threshold` (default 12) or empty searches reach `empty_search_streak_threshold` (default 3).
+- The `memory` extra depends on `tokenizers<1.0`. MemPalace and ChromaDB call `Tokenizer.enable_truncation()`, which tokenizers 1.0 removed.
+- `GET /health` is served without waiting for the provider connection or MemPalace wake-up. Those finish in the background.
 
 ### Fixed
 
-- `run_command` now anchors workspace-relative `allowed_path_prefixes` (`./src/`, `./code/`, `./tests/`, `../memory/`) to `workspace_root` when set, so external granted folders cannot inherit workspace exemptions for nested credentials while workspaces under `~/.monkeybot` continue to run commands normally (paired with `90ffa98c` on `develop`).
+- `run_command` now anchors workspace-relative `allowed_path_prefixes` (`./src/`, `./code/`, `./tests/`, `../memory/`) to `workspace_root` when set, so external granted folders cannot inherit workspace exemptions for nested credentials while workspaces under `~/.monkeybot` continue to run commands normally.
 - `computer_find` no longer hangs on `~` or blocks the gateway event loop: all `computer_*` tool bodies now run off-loop via `run_fs` with cooperative `FsCancel` cancellation, and `computer_find` uses a bounded breadth-first `os.scandir` walk (`10s` timeout, `15,000` dirs, `150,000` entries) that skips caches/build dirs, opaque macOS bundles, hidden dot-dirs by default, and `~/Library` on home-root scans while preserving shallow BFS matches with `incomplete: true` / `stop_reason` / `hint`.
 - Added per-call `PathPolicySnapshot` / `build_path_policy_snapshot()` in `computer/safety.py` and wired it into `computer_find`, `computer_list_dir`, and `WorkspaceFileService.glob_paths` to avoid repeating `Path.resolve()` across credential-root checks on every directory entry.
+- Memory shutdown no longer waits on palace wake-up or a background writer that has not started, and it closes the Chroma palace so the process can exit. Rows a hung embedder did not write stay pending.
 
 ## [cli v0.16.0] - 2026-12-17
 
