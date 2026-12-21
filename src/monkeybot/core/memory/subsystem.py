@@ -108,6 +108,7 @@ class MemorySubsystem:
         self._hook = MemoryHook(self)
         self._ready = False
         self._palace_ready = False
+        self._palace_ready_event = asyncio.Event()
         self._warm_task: asyncio.Task[None] | None = None
 
     @property
@@ -212,6 +213,7 @@ class MemorySubsystem:
 
     async def _warm_palace(self) -> None:
         if self._palace_ready:
+            self._palace_ready_event.set()
             return
         await self._ensure_outbox()
         try:
@@ -225,6 +227,25 @@ class MemorySubsystem:
             )
         self._palace_ready = True
         self._ready = True
+        self._palace_ready_event.set()
+
+    async def _wait_for_palace(self) -> None:
+        if self._palace_ready:
+            return
+        task = self._warm_task
+        if task is None:
+            await self._warm_palace()
+            return
+        ready = asyncio.create_task(self._palace_ready_event.wait())
+        try:
+            await asyncio.wait({ready, task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not ready.done():
+                ready.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await ready
+        if not self._palace_ready:
+            await self._warm_palace()
 
     async def _start_writer(self) -> None:
         store = await self._ensure_outbox()
@@ -372,11 +393,7 @@ class MemorySubsystem:
             self._writer.wake()
 
     async def drain_writer(self, *, timeout_s: float = 5.0) -> int:
-        task = self._warm_task
-        if task is not None:
-            await task
-        elif not self._palace_ready:
-            await self._warm_palace()
+        await self._wait_for_palace()
         store = await self._ensure_outbox()
         self._ensure_writer(store)
         if self._writer is None:
@@ -400,6 +417,7 @@ class MemorySubsystem:
             self._owned_outbox = False
         self._ready = False
         self._palace_ready = False
+        self._palace_ready_event.clear()
 
     async def get_drawer(self, drawer_id: str) -> dict[str, Any] | None:
         await self.wait_until_ready()
