@@ -97,8 +97,8 @@ def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
         return (
             f"- memory storage: `{memory_storage_uri}` — MemPalace root (verbatim conversation "
             "drawers). **Outside** the workspace root. Prefer `memory_search` for "
-            "past-session recall. `mempalace search` via `run_command` is the same search. "
-            "Do not `read_file` palace paths.\n"
+            "past-session recall (`mempalace search` via `run_command` is the same search). "
+            "Auto-captured; there is no memory-write tool. Do not `read_file` palace paths.\n"
         )
     return (
         "- memory storage: disabled — do not call `mempalace search` or `memory_search`, "

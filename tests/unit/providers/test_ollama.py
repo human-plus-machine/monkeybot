@@ -18,14 +18,20 @@ from monkeybot.providers.ollama import (
 
 def test_reasoning_effort_for_thinking_budget() -> None:
     assert reasoning_effort_for_thinking_budget(-1) is None
-    assert reasoning_effort_for_thinking_budget(1024) is None
     assert reasoning_effort_for_thinking_budget(0) == "none"
+    assert reasoning_effort_for_thinking_budget(1024) == "low"
+    assert reasoning_effort_for_thinking_budget(2048) == "low"
+    assert reasoning_effort_for_thinking_budget(4096) == "medium"
+    assert reasoning_effort_for_thinking_budget(16384) == "high"
 
 
 def test_ollama_reasoning_effort_prefers_explicit_and_maps_off_words() -> None:
     assert ollama_reasoning_effort(None, -1) is None
     assert ollama_reasoning_effort(None, 0) == "none"
+    assert ollama_reasoning_effort(None, 1024) == "low"
     assert ollama_reasoning_effort("high", 0) == "high"
+    assert ollama_reasoning_effort("high", -1, budget_override=1024) == "low"
+    assert ollama_reasoning_effort("high", -1, budget_override=0) == "none"
     assert ollama_reasoning_effort("off", -1) == "none"
     assert ollama_reasoning_effort("disabled", 0) == "none"
     assert ollama_reasoning_effort("none", 8) == "none"
@@ -370,3 +376,110 @@ async def test_local_stream_uses_32mb_request_cap(monkeypatch: pytest.MonkeyPatc
     provider = OllamaProvider(mode="local")
     _ = [ev async for ev in provider.stream([], [], model="llama3.1")]
     assert captured[0]["max_request_bytes"] == 32 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_warm_prefix_noop_for_cloud(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OLLAMA_API_KEY", "ollama-cloud-key")
+    called: list[dict[str, Any]] = []
+
+    class _FakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            called.append(kwargs)
+            return object()
+
+    class _FakeClient:
+        chat = type("Chat", (), {"completions": _FakeCompletions()})()
+
+    monkeypatch.setattr(
+        "monkeybot.providers.ollama.cached_async_openai",
+        lambda *_a, **_kw: _FakeClient(),
+    )
+    provider = OllamaProvider(mode="cloud")
+    assert provider.is_local() is False
+    assert await provider.warm_prefix(system="sys", tools=[], model="glm-5.3-flash") is False
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_warm_prefix_sends_and_deduplicates_local(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from monkeybot.core.types.types_tools import ToolDef
+
+    called: list[dict[str, Any]] = []
+
+    class _FakeCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            called.append(kwargs)
+            return object()
+
+    class _FakeClient:
+        chat = type("Chat", (), {"completions": _FakeCompletions()})()
+
+    monkeypatch.setattr(
+        "monkeybot.providers.ollama.cached_async_openai",
+        lambda *_a, **_kw: _FakeClient(),
+    )
+    provider = OllamaProvider(mode="local", num_ctx=16384, keep_alive="24h")
+    assert provider.is_local() is True
+    tools = [
+        ToolDef(
+            name="read_file",
+            description="Read a file",
+            input_schema={"type": "object", "properties": {"path": {"type": "string"}}},
+        )
+    ]
+
+    first = await provider.warm_prefix(system="stable sys", tools=tools, model="inkling-2-mini")
+    second = await provider.warm_prefix(system="stable sys", tools=tools, model="inkling-2-mini")
+    third = await provider.warm_prefix(system="changed sys", tools=tools, model="inkling-2-mini")
+
+    assert first is True
+    assert second is False
+    assert third is True
+    assert len(called) == 2
+    assert called[0]["model"] == "inkling-2-mini"
+    assert called[0]["max_tokens"] == 1
+    assert called[0]["stream"] is False
+    assert called[0]["messages"] == [
+        {"role": "system", "content": "stable sys"},
+        {"role": "user", "content": "."},
+    ]
+    assert called[0]["extra_body"] == {"keep_alive": "24h", "options": {"num_ctx": 16384}}
+    assert len(called[0]["tools"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_warm_prefix_swallows_errors_and_propagates_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    class _FailingCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            raise RuntimeError("connection refused")
+
+    class _FailingClient:
+        chat = type("Chat", (), {"completions": _FailingCompletions()})()
+
+    monkeypatch.setattr(
+        "monkeybot.providers.ollama.cached_async_openai",
+        lambda *_a, **_kw: _FailingClient(),
+    )
+    provider = OllamaProvider(mode="local")
+    assert await provider.warm_prefix(system="sys", tools=[], model="inkling-2-mini") is False
+
+    class _CancelCompletions:
+        async def create(self, **kwargs: Any) -> Any:
+            raise asyncio.CancelledError
+
+    class _CancelClient:
+        chat = type("Chat", (), {"completions": _CancelCompletions()})()
+
+    monkeypatch.setattr(
+        "monkeybot.providers.ollama.cached_async_openai",
+        lambda *_a, **_kw: _CancelClient(),
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await provider.warm_prefix(system="sys", tools=[], model="inkling-2-mini")

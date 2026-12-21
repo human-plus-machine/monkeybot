@@ -29,12 +29,20 @@ SIGNAL_INSTRUCTIONS: dict[str, str] = {
     "done_unmet": (
         "The stated completion condition is still unmet. Finish the remaining required work."
     ),
+    "research_spin": (
+        "You have already run many web searches or page loads for this request. Stop gathering "
+        "extra 'just in case' results — synthesize and answer now with what you have verified, "
+        "clearly marking any gaps."
+    ),
 }
 
 _FALLBACK = (
     "The current approach is not making progress. Change strategy before repeating the same action."
 )
 _REPLAN_TAIL = "Do not call tools this turn. Restate the plan."
+_RESEARCH_SPIN_REPLAN_TAIL = (
+    "Do not call tools this turn. Synthesize and answer the user now with what you have verified."
+)
 _DETAIL_PATH_CAP = 5
 
 
@@ -77,4 +85,6 @@ def correction_text(
 
 def replan_text(signals: Iterable[str]) -> str:
     """Trusted replan note plus the one-turn no-tools instruction."""
-    return f"{correction_text(signals)}\n{_REPLAN_TAIL}"
+    normalized = ordered_signals(signals)
+    tail = _RESEARCH_SPIN_REPLAN_TAIL if "research_spin" in normalized else _REPLAN_TAIL
+    return f"{correction_text(normalized)}\n{tail}"

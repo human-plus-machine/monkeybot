@@ -353,3 +353,68 @@ async def test_build_context_no_extra_tools_unchanged(tmp_path: Path) -> None:
     )
     names = [t.name for t in ctx.tools]
     assert "web_search" not in names
+
+
+def test_web_search_tool_is_parallel_safe_and_chunks_concurrently() -> None:
+    from monkeybot.core.runtime.tool_batch import _chunk_tool_calls, _parallel_safe_names
+
+    fake_backend = MagicMock()
+    fake_backend.name = "fake"
+    tool = WebSearchTool(fake_backend)
+
+    assert tool.tool_def.read_only is True
+    assert tool.tool_def.parallel_safe is True
+
+    safe = _parallel_safe_names([tool.tool_def])
+    calls = [
+        ToolCall(call_id="c1", name="web_search", args={"query": "a"}),
+        ToolCall(call_id="c2", name="web_search", args={"query": "b"}),
+    ]
+    chunks = _chunk_tool_calls(calls, parallel_safe=safe)
+    assert len(chunks) == 1
+    assert [c.call_id for c in chunks[0]] == ["c1", "c2"]
+
+
+@pytest.mark.asyncio
+async def test_web_search_tool_empty_results_returns_ok_with_hint() -> None:
+    fake_backend = MagicMock()
+    fake_backend.name = "fake"
+    fake_backend.search = AsyncMock(return_value=[])
+    tool = WebSearchTool(fake_backend)
+
+    raw = await tool.execute({"query": "ultra specific nonexistent query"})
+    data = json.loads(raw)
+    assert data["ok"] is True
+    assert data["results"] == []
+    assert "shorter" in data["hint"].lower()
+
+
+@pytest.mark.asyncio
+async def test_duckduckgo_zero_results_exception_returns_empty_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+    import types
+
+    from monkeybot.web_search.backends.duckduckgo import DuckDuckGoBackend
+
+    class DDGSException(Exception):  # noqa: N818
+        pass
+
+    class _EmptyDDGS:
+        def text(self, query: str, max_results: int = 5) -> list[dict[str, Any]]:
+            raise DDGSException("No results found.")
+
+    fake_mod = types.SimpleNamespace(DDGS=_EmptyDDGS)
+    monkeypatch.setitem(sys.modules, "ddgs", fake_mod)
+
+    backend = DuckDuckGoBackend()
+    assert await backend.search("nothing here", max_results=5) == []
+
+    class _RateLimitDDGS:
+        def text(self, query: str, max_results: int = 5) -> list[dict[str, Any]]:
+            raise DDGSException("HTTP 429 rate limit")
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_RateLimitDDGS))
+    with pytest.raises(DDGSException, match="429"):
+        await backend.search("rate limited", max_results=5)

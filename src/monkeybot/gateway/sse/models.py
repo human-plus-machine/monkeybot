@@ -81,6 +81,18 @@ class CreateSessionResponse(BaseModel):
     created_at: int = Field(..., description="Unix time in milliseconds.")
 
 
+class WarmPrefixRequest(BaseModel):
+    """POST /api/warm-prefix body."""
+
+    session_id: str | None = Field(default=None, max_length=128)
+
+
+class WarmPrefixResponse(BaseModel):
+    """POST /api/warm-prefix response (202)."""
+
+    scheduled: bool
+
+
 class DeleteSessionResponse(BaseModel):
     """DELETE /sessions/{id} response (200)."""
 

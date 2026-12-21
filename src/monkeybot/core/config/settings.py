@@ -275,6 +275,8 @@ class VerifierTrackerConfig:
     enabled: bool = False
     suspicion_threshold: int = 3
     min_turn_before_verdict: int = 3
+    research_call_threshold: int = 12
+    empty_search_streak_threshold: int = 3
 
 
 @dataclass(frozen=True)
@@ -1291,6 +1293,18 @@ def verifier_config_from_section(section: dict[str, Any]) -> VerifierConfig:
                 tracker_raw.get("min_turn_before_verdict"),
                 "verifier.tracker.min_turn_before_verdict",
                 defaults.tracker.min_turn_before_verdict,
+                min_value=0,
+            ),
+            research_call_threshold=_verifier_int(
+                tracker_raw.get("research_call_threshold"),
+                "verifier.tracker.research_call_threshold",
+                defaults.tracker.research_call_threshold,
+                min_value=0,
+            ),
+            empty_search_streak_threshold=_verifier_int(
+                tracker_raw.get("empty_search_streak_threshold"),
+                "verifier.tracker.empty_search_streak_threshold",
+                defaults.tracker.empty_search_streak_threshold,
                 min_value=0,
             ),
         ),

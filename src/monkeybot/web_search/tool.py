@@ -33,8 +33,10 @@ class WebSearchTool:
         self._cfg = cfg
         self.tool_def = ToolDef(
             "web_search",
-            f"Search the web using {backend.name}. Returns titles, URLs, and text snippets.",
+            f"Search the web using {backend.name}. Returns titles, URLs, and text snippets. "
+            "Prefer short, focused queries (3-6 keywords); avoid packing quotes or exact dimensions.",
             _WEB_SEARCH_SCHEMA,
+            parallel_safe=True,
             read_only=True,
         )
 
@@ -60,4 +62,10 @@ class WebSearchTool:
             | ({"score": r.score} if r.score is not None else {})
             for r in results
         ]
-        return json.dumps({"ok": True, "query": query, "results": items}, ensure_ascii=False)
+        payload: dict[str, object] = {"ok": True, "query": query, "results": items}
+        if not items:
+            payload["hint"] = (
+                "No results found. Retry with a shorter, broader query (3-6 keywords) "
+                "without quotes or overly specific constraints."
+            )
+        return json.dumps(payload, ensure_ascii=False)

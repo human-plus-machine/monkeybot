@@ -202,6 +202,128 @@ class TestRunCommandCredentialsInGrantedFolder:
         (workspace / ".env").write_text("MINE\n", encoding="utf-8")
         term._validate_paths([".env"], command="cat", cwd=workspace, extra_allowed_paths=[])
 
+    def test_validate_paths_allows_mempalace_search_in_dot_monkeybot_workspace(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Desktop workspaces sit under ~/.monkeybot with subtree-only ALLOWED_PATHS.
+
+        ``cwd`` (``"."``) and non-path args like ``mempalace search <query>`` must not
+        trip ``Path '.' is a protected credential path`` while non-workspace config
+        files and sibling workspaces under ``~/.monkeybot`` stay denied.
+        """
+        desktop_ws = home / ".monkeybot" / "workspaces" / "aurigaos" / "workspace"
+        nested_sub = desktop_ws / "sub"
+        nested_sub.mkdir(parents=True)
+        other_ws = home / ".monkeybot" / "workspaces" / "other" / "workspace"
+        other_ws.mkdir(parents=True)
+        (other_ws / "secret.txt").write_text("other\n", encoding="utf-8")
+        agent_cfg = home / ".monkeybot" / "agents" / "default" / "monkeybot_config"
+        agent_cfg.mkdir(parents=True)
+        (agent_cfg / "permissions.yaml").write_text("default: allow\n", encoding="utf-8")
+        monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(desktop_ws))
+
+        term = TerminalExecutor(workspace_root=desktop_ws)
+        for cmd, args in (
+            ("ls", ["-la"]),
+            ("pwd", []),
+            ("git", ["status"]),
+            ("mempalace", ["search", "user location US"]),
+        ):
+            term._validate_paths(args, command=cmd, cwd=desktop_ws, extra_allowed_paths=[])
+            term._validate_paths(args, command=cmd, cwd=nested_sub, extra_allowed_paths=[])
+
+        # Sibling agent config and other workspaces under ~/.monkeybot remain denied even
+        # when ~/.monkeybot itself is passed as a broad extra_allowed_paths grant.
+        for forbidden in (agent_cfg / "permissions.yaml", other_ws / "secret.txt"):
+            with pytest.raises(SecurityError, match="protected credential path"):
+                term._validate_paths(
+                    [str(forbidden)],
+                    command="cat",
+                    cwd=desktop_ws,
+                    extra_allowed_paths=[home / ".monkeybot"],
+                )
+
+        # Using a sibling workspace as cwd must also stay denied.
+        with pytest.raises(SecurityError, match="protected credential path"):
+            term._validate_paths(
+                ["-la"],
+                command="ls",
+                cwd=other_ws,
+                extra_allowed_paths=[home / ".monkeybot"],
+            )
+
+    @pytest.mark.parametrize(
+        "rel_path",
+        ["src/.env", "./src/.env", "./code/.ssh/id_rsa", "./tests/server.pem"],
+    )
+    def test_validate_paths_denies_nested_credentials_in_granted_workspace_like_subdirs(
+        self, home: Path, proj: Path, rel_path: str
+    ) -> None:
+        """Workspace-relative ALLOWED_PATHS (./src/, ./code/, ./tests/) must anchor to
+        ``workspace_root``, not to an external granted ``cwd`` — otherwise ``~/Projects/src/.env``
+        would be wrongly exempted by ``prefix_roots``."""
+        desktop_ws = home / ".monkeybot" / "workspaces" / "aurigaos" / "workspace"
+        desktop_ws.mkdir(parents=True)
+        for rel_dir in ("src", "code/.ssh", "tests"):
+            (proj / rel_dir).mkdir(parents=True, exist_ok=True)
+        (proj / "src" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (proj / "src" / "app.py").write_text("print('ok')\n", encoding="utf-8")
+        (proj / "code" / ".ssh" / "id_rsa").write_text("PRIVKEY\n", encoding="utf-8")
+        (proj / "tests" / "server.pem").write_text("PEM\n", encoding="utf-8")
+
+        term = TerminalExecutor(
+            allowed_path_prefixes=("./src/", "./code/", "./tests/", "../memory/"),
+            workspace_root=desktop_ws,
+        )
+        # Ordinary file in granted folder works.
+        term._validate_paths(["./src/app.py"], command="cat", cwd=proj, extra_allowed_paths=[proj])
+        # Nested credentials in src/code/tests inside the granted folder stay denied.
+        with pytest.raises(SecurityError, match="protected credential path"):
+            term._validate_paths([rel_path], command="cat", cwd=proj, extra_allowed_paths=[proj])
+
+    @pytest.mark.asyncio
+    async def test_executor_runs_commands_in_dot_monkeybot_workspace_and_blocks_granted_src_env(
+        self, home: Path, proj: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """End-to-end CoreToolExecutor regression for Bug A + granted-folder credential screening."""
+        desktop_ws = home / ".monkeybot" / "workspaces" / "aurigaos" / "workspace"
+        desktop_ws.mkdir(parents=True)
+        (desktop_ws / "hello.txt").write_text("hi\n", encoding="utf-8")
+        (proj / "src").mkdir(parents=True, exist_ok=True)
+        (proj / "src" / ".env").write_text("TOPSECRET=1\n", encoding="utf-8")
+        monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(desktop_ws))
+
+        ex = CoreToolExecutor(
+            workspace_root=desktop_ws,
+            memory=None,
+            skills_path=desktop_ws / "skills",
+            mcp=NoMCP(),
+        )
+        ctx = tool_ctx()
+        out, err = unwrap_tool_execution_result(
+            await ex.execute(
+                call=ToolCall(call_id="1", name="run_command", args={"argv": ["ls", "-la"]}),
+                ctx=ctx,
+            )
+        )
+        assert err is None and out is not None
+        assert "hello.txt" in out
+
+        # Granted folder's src/.env must stay blocked even with CoreToolExecutor's default ./src/ prefix.
+        ctx.turn_write_path_grants.add(str(proj.resolve()))
+        out2, err2 = unwrap_tool_execution_result(
+            await ex.execute(
+                call=ToolCall(
+                    call_id="2",
+                    name="run_command",
+                    args={"argv": ["cat", "./src/.env"], "cwd": str(proj)},
+                ),
+                ctx=ctx,
+            )
+        )
+        assert out2 is None and err2 is not None
+        assert "protected credential path" in err2
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "argv",

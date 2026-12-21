@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from pathlib import Path
@@ -106,6 +107,9 @@ class MemorySubsystem:
         self._writer: MemoryWriter | None = None
         self._hook = MemoryHook(self)
         self._ready = False
+        self._palace_ready = False
+        self._palace_ready_event = asyncio.Event()
+        self._warm_task: asyncio.Task[None] | None = None
 
     @property
     def uri(self) -> str:
@@ -178,9 +182,7 @@ class MemorySubsystem:
                 "MONKEYBOT_MEMORY_ALLOW_EPHEMERAL=1 to acknowledge replica-local memory."
             )
 
-    async def ensure_ready(self) -> None:
-        if self._ready:
-            return
+    async def prepare(self) -> OutboxStore:
         if not self._palace_id:
             self._palace_id = await asyncio.to_thread(palace_instance_id, self._palace.palace_path)
         self._reject_ephemeral_shared_palace()
@@ -207,6 +209,12 @@ class MemorySubsystem:
                 )
         except Exception as exc:
             logger.warning("memory outbox gc failed: %r", exc)
+        return store
+
+    async def _warm_palace(self) -> None:
+        if self._palace_ready:
+            self._palace_ready_event.set()
+            return
         try:
             await asyncio.to_thread(self._palace.ensure_ready)
         except Exception as extra:
@@ -216,10 +224,59 @@ class MemorySubsystem:
                 memory_status="error",
                 memory_error_class=type(extra).__name__,
             )
+        self._palace_ready = True
+        self._ready = True
+        self._palace_ready_event.set()
+
+    async def _wait_for_palace(self) -> None:
+        if self._palace_ready:
+            return
+        task = self._warm_task
+        if task is None:
+            await self._warm_palace()
+            return
+        ready = asyncio.create_task(self._palace_ready_event.wait())
+        try:
+            await asyncio.wait({ready, task}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not ready.done():
+                ready.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await ready
+        if not self._palace_ready:
+            await self._warm_palace()
+
+    async def _start_writer(self) -> None:
+        store = await self._ensure_outbox()
         self._ensure_writer(store)
         if self._writer is not None:
             self._writer.start()
-        self._ready = True
+
+    async def _warm_palace_and_start_writer(self) -> None:
+        await self._warm_palace()
+        await self._start_writer()
+
+    def start_warm(self) -> None:
+        if self._warm_task is not None and not self._warm_task.done():
+            return
+        self._warm_task = asyncio.create_task(
+            self._warm_palace_and_start_writer(), name="memory-palace-warm"
+        )
+
+    async def wait_until_ready(self) -> None:
+        if self._palace_ready:
+            return
+        task = self._warm_task
+        if task is not None:
+            await task
+            return
+        await self._warm_palace()
+
+    async def ensure_ready(self) -> None:
+        if not self._ready:
+            await self.prepare()
+            await self.wait_until_ready()
+        await self._start_writer()
 
     async def load_index(self, thread_id: str | None = None) -> list[str]:
         """L0+L1 wake-up lines for the system prompt.
@@ -227,6 +284,7 @@ class MemorySubsystem:
         When chats are not shared, ``thread_id`` drops every other chat's drawers
         from the briefing. Sharing on ignores ``thread_id`` and lists the wing.
         """
+        await self.wait_until_ready()
         timer = Timer()
         wing = conversation_wing(workspace_id_from_env())
         scoped = None if _share_across_threads() else thread_id
@@ -271,6 +329,7 @@ class MemorySubsystem:
         room: str = CONVERSATION_ROOM,
         thread_id: str | None = None,
     ) -> list[DrawerRecord]:
+        await self.wait_until_ready()
         scoped = None if _share_across_threads() else thread_id
         return await asyncio.to_thread(
             self._palace.recall,
@@ -333,6 +392,7 @@ class MemorySubsystem:
             self._writer.wake()
 
     async def drain_writer(self, *, timeout_s: float = 5.0) -> int:
+        await self._wait_for_palace()
         store = await self._ensure_outbox()
         self._ensure_writer(store)
         if self._writer is None:
@@ -340,17 +400,35 @@ class MemorySubsystem:
         return await self._writer.drain(timeout_s=timeout_s)
 
     async def close(self) -> None:
+        task = self._warm_task
+        self._warm_task = None
+        if task is not None:
+            try:
+                await task
+            except asyncio.CancelledError:
+                raise
+            except Exception as extra:
+                logger.warning("memory palace warm failed during close: %r", extra)
         if self._writer is not None:
-            await self.drain_writer()
+            await self._writer.drain(timeout_s=5.0)
             await self._writer.stop()
             self._writer = None
+        closer = getattr(self._palace, "close", None)
+        if callable(closer):
+            try:
+                await asyncio.to_thread(closer)
+            except Exception as extra:
+                logger.warning("memory palace close failed: %r", extra)
         if self._owned_outbox and self._outbox is not None:
             await self._outbox.close()
             self._outbox = None
             self._owned_outbox = False
         self._ready = False
+        self._palace_ready = False
+        self._palace_ready_event.clear()
 
     async def get_drawer(self, drawer_id: str) -> dict[str, Any] | None:
+        await self.wait_until_ready()
         with memory_span(
             "monkeybot.memory.drawer.query",
             **{"memory.operation": "drawer.query", "memory.backend": self.backend},

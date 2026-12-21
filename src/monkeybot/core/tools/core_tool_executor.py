@@ -1205,6 +1205,7 @@ class CoreToolExecutor(ToolExecutorPort):
                     allowed_commands=cmds,
                     allowed_path_prefixes=paths,
                     hidden_paths=hidden_paths,
+                    workspace_root=self._workspace.repo_root,
                 )
                 if isinstance(terminal, TerminalExecutor)
                 else terminal
@@ -1229,6 +1230,7 @@ class CoreToolExecutor(ToolExecutorPort):
                     allowed_commands=cmds,
                     allowed_path_prefixes=paths,
                     hidden_paths=hidden_paths,
+                    workspace_root=self._workspace.repo_root,
                     max_background_jobs=_job_cfg.max_background_jobs,
                     max_job_seconds=_job_cfg.max_job_seconds,
                     jobs=session_jobs,
@@ -1248,6 +1250,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 allowed_commands=cmds,
                 allowed_path_prefixes=paths,
                 hidden_paths=hidden_paths,
+                workspace_root=self._workspace.repo_root,
                 max_background_jobs=_job_cfg.max_background_jobs,
                 max_job_seconds=_job_cfg.max_job_seconds,
             )

@@ -12,6 +12,7 @@ import copy
 import json
 import logging
 import os
+import time
 import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import asdict, dataclass, field, fields
@@ -116,7 +117,10 @@ from monkeybot.core.runtime.history_rewrite import resolve_active_thread_id
 from monkeybot.core.runtime.loop import SUMMARY_TRIGGER_RATIO
 from monkeybot.core.runtime.loop import run as run_loop
 from monkeybot.core.runtime.loop_hooks import _fire_hook
-from monkeybot.core.runtime.loop_messages import _user_text_from_content
+from monkeybot.core.runtime.loop_messages import (
+    _stable_text_and_live_parts,
+    _user_text_from_content,
+)
 from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, scripted_provider_from_env
 from monkeybot.core.tools.background_jobs import jobs_killed_at_turn_end_error
 from monkeybot.core.tools.change_recorder import UndoNoteHook
@@ -183,7 +187,16 @@ class RuntimeApplyResult:
 # Restart-only GatewayRuntime fields. Everything else is a live slice that
 # ``apply()`` stages and installs. Derived so adding a field cannot be silently
 # dropped from ``_install_live_slices``.
-_RESTART_ONLY_ATTRS = frozenset({"mcp", "memory", "loops_registry"})
+_RESTART_ONLY_ATTRS = frozenset(
+    {
+        "mcp",
+        "memory",
+        "loops_registry",
+        "_prefix_warm_task",
+        "_prefix_warm_key",
+        "_provider_warm_task",
+    }
+)
 _LIVE_SLICE_ATTRS: tuple[str, ...] = ()
 
 
@@ -265,6 +278,9 @@ class GatewayRuntime:
     completion_verifier: Any | None = None
     evidence_guard: EvidencePathGuard = field(default_factory=EvidencePathGuard)
     todo_reminder: TodoListReminder = field(default_factory=TodoListReminder)
+    _prefix_warm_task: asyncio.Task[None] | None = field(default=None, repr=False)
+    _prefix_warm_key: tuple[int, str, str, str | None] | None = field(default=None, repr=False)
+    _provider_warm_task: asyncio.Task[None] | None = field(default=None, repr=False)
 
     def build_inspectors(
         self, layout: AgentLayout, cfg: RuntimeConfig | None = None, *, fail_closed: bool = False
@@ -779,7 +795,175 @@ class GatewayRuntime:
             )
 
             await warm_provider_connection(self.provider)
+        if _PROVIDER_REBUILD_KEYS.intersection(applied) or "MODEL_NAME" in applied:
+            self.schedule_prefix_warm()
         return RuntimeApplyResult(applied=applied, mcp=mcp_result)
+
+    def cancel_provider_warm(self) -> None:
+        task = self._provider_warm_task
+        self._provider_warm_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def schedule_provider_warm(self) -> None:
+        self.cancel_provider_warm()
+        provider = self.provider
+
+        async def _run() -> None:
+            from monkeybot.providers._openai_compat import warm_provider_connection
+
+            try:
+                await warm_provider_connection(provider)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("background provider warm failed: %s", exc)
+            finally:
+                if self._provider_warm_task is task:
+                    self._provider_warm_task = None
+
+        task = asyncio.create_task(_run(), name="provider-connection-warm")
+        self._provider_warm_task = task
+
+    def cancel_prefix_warm(self) -> None:
+        """Cancel any in-flight local Ollama prefix pre-warm so real turns do not contend."""
+        task = self._prefix_warm_task
+        self._prefix_warm_task = None
+        self._prefix_warm_key = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def schedule_prefix_warm(
+        self,
+        *,
+        provider: Provider | None = None,
+        model_name: str | None = None,
+        agent_md_path: Path | None = None,
+        active_mode: str | None = None,
+    ) -> bool:
+        """Schedule a non-blocking background KV-prefix pre-warm for local Ollama.
+
+        Returns True when a task is scheduled or already in flight for the same
+        key, False when the active provider is not local Ollama or deps are not
+        ready yet.
+        """
+        eff_provider = provider or self.provider
+        if eff_provider is None:
+            return False
+        is_local = getattr(eff_provider, "is_local", None)
+        if not callable(is_local) or not is_local():
+            return False
+        warm_prefix_fn = getattr(eff_provider, "warm_prefix", None)
+        if not callable(warm_prefix_fn):
+            return False
+        mcp = self.mcp
+        if mcp is None:
+            return False
+
+        cfg = get_config_store().current_or_none()
+        model = (model_name or env_value(cfg, "MODEL_NAME", "") or "").strip()
+        if not model:
+            return False
+
+        eff_agent_path = agent_md_path
+        if eff_agent_path is None:
+            raw_agent_md = current_env_or_none("AGENT_MD")
+            if not raw_agent_md:
+                return False
+            eff_agent_path = Path(raw_agent_md)
+        if not eff_agent_path.is_file():
+            return False
+
+        modes_cfg = cfg.modes if cfg is not None else ModesConfig()
+        mode_name = active_mode if active_mode is not None else modes_cfg.default
+        mode_cfg = modes_cfg.get(mode_name)
+        resolved_mode_name = mode_cfg.name if mode_cfg is not None else None
+        key = (id(eff_provider), model, str(eff_agent_path), resolved_mode_name)
+
+        if (
+            self._prefix_warm_task is not None
+            and not self._prefix_warm_task.done()
+            and self._prefix_warm_key == key
+        ):
+            return True
+
+        self.cancel_prefix_warm()
+
+        if mode_cfg is not None:
+            agent_root = resolve_agent_root(
+                config_path=cfg.source_path if cfg is not None else None
+            )
+            resolved_mode = resolve_mode_overrides(
+                mode_cfg,
+                default_agent_md_path=eff_agent_path,
+                agent_root=agent_root,
+                subagent_registry=dict(self.subagent_registry),
+            )
+            ctx_agent_path = resolved_mode.agent_md_path
+            tool_scope = resolved_mode.tool_scope
+            include_task_tool = resolved_mode.include_task_tool
+            subagent_registry = resolved_mode.subagent_registry
+            skill_names = resolved_mode.skill_names
+            preserved_tools = resolved_mode.preserved_scope_tools
+        else:
+            ctx_agent_path = eff_agent_path
+            tool_scope = ALL_TOOLS
+            include_task_tool = True
+            subagent_registry = dict(self.subagent_registry)
+            skill_names = None
+            preserved_tools = frozenset()
+
+        workspace_root, skills_resolved, _ = _resolved_workspace_paths(cfg)
+        extra_tools: list[Any] = [self.web_search_tool] if self.web_search_tool is not None else []
+        extra_tools.extend(self.computer_tools)
+        if resolve_todo_list_enabled(cfg):
+            extra_tools.append(
+                TodoListTool(TodoListStore("__warm__", workspace_root=workspace_root))
+            )
+
+        memory = self.memory
+        loops_advertised = self.loops_registry.advertised
+
+        async def _run() -> None:
+            try:
+                ctx = await build_context(
+                    "__warm__",
+                    "warm-prefix",
+                    agent_md_path=ctx_agent_path,
+                    memory=memory,
+                    skills_path=skills_resolved,
+                    mcp_client=mcp,
+                    model=model,
+                    include_task_tool=include_task_tool,
+                    context_window_tokens=context_window_tokens(cfg),
+                    workspace_root=workspace_root,
+                    extra_tools=extra_tools,
+                    subagent_registry=subagent_registry,
+                    scheduled_loops_available=True,
+                    loops_advertised=loops_advertised,
+                    config=cfg,
+                    skill_names=skill_names,
+                    background_tasks_available=True,
+                    background_jobs_survive_turn=True,
+                    tool_scope=tool_scope,
+                    active_mode=resolved_mode_name,
+                    preserved_scope_tools=preserved_tools,
+                )
+                stable, _, _ = _stable_text_and_live_parts(ctx, [])
+                await warm_prefix_fn(system=stable, tools=ctx.tools, model=model)
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                logger.debug("background prefix warm failed: %s", exc)
+            finally:
+                if self._prefix_warm_task is task:
+                    self._prefix_warm_task = None
+                    self._prefix_warm_key = None
+
+        task = asyncio.create_task(_run(), name="ollama-prefix-warm")
+        self._prefix_warm_task = task
+        self._prefix_warm_key = key
+        return True
 
     def _abort_staged(
         self,
@@ -1312,6 +1496,7 @@ class GatewayLoopPort:
         bus = self._registry.get(session_id)
         if bus is None:
             return
+        gateway_runtime.cancel_prefix_warm()
 
         serving = self._serving_app()
         backend: StorageBackend = serving.state.storage
@@ -1689,6 +1874,7 @@ def _tool_denied_patterns(cfg: RuntimeConfig | None = None) -> list[str]:
 
 async def _startup(fastapi_app: FastAPI) -> None:
     """Wire storage backend, MCP, inspectors, and provider."""
+    started = time.perf_counter()
     # The root .env and YAML defaults must be available before any optional
     # initializer reads its environment (notably OpenTelemetry in ASGI mode).
     layout = ensure_gateway_runtime_env()
@@ -1704,13 +1890,16 @@ async def _startup(fastapi_app: FastAPI) -> None:
 
     db_url = layout.db_url
 
+    storage_started = time.perf_counter()
     backend = create_storage_backend(
         db_url, agent_scope=layout.agent_id, agent_root=layout.agent_root
     )
     await backend.open(run_schema=auto_schema_enabled_from_config())
     fastapi_app.state.storage = backend
     fastapi_app.state.usage = _UsageStoreAdapter(backend.usage())
+    logger.info("gateway startup storage %.0fms", (time.perf_counter() - storage_started) * 1000)
 
+    mcp_started = time.perf_counter()
     mcp = MCPClient()
     gateway_runtime.mcp = mcp
     mcp_config = layout.mcp_config_path
@@ -1722,13 +1911,14 @@ async def _startup(fastapi_app: FastAPI) -> None:
         await mcp.load_from_config(mcp_config, raise_on_error=strict, wait=strict)
     except OSError as exc:
         logger.info("MCP config skipped (%s): %s", mcp_config, exc)
+    logger.info("gateway startup mcp %.0fms", (time.perf_counter() - mcp_started) * 1000)
 
+    provider_started = time.perf_counter()
     gateway_runtime.build_inspectors(layout, cfg)
     gateway_runtime.build_provider(cfg)
-    from monkeybot.providers._openai_compat import warm_provider_connection  # noqa: PLC0415
-
-    await warm_provider_connection(gateway_runtime.provider)
+    gateway_runtime.schedule_provider_warm()
     gateway_runtime.build_web_search(cfg)
+    logger.info("gateway startup provider %.0fms", (time.perf_counter() - provider_started) * 1000)
 
     vertex_gs = vertex_google_search_enabled_from_config()
     if vertex_gs:
@@ -1736,6 +1926,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
     if gateway_runtime.web_search_tool is None and not vertex_gs:
         logger.info("web search disabled (web_search.backend=none)")
 
+    memory_started = time.perf_counter()
     try:
         if not memory_enabled_from_config():
             logger.info("memory disabled (memory.enabled=false)")
@@ -1755,8 +1946,9 @@ async def _startup(fastapi_app: FastAPI) -> None:
                 agent_name=layout.agent_root.name,
                 storage=backend,
             )
-            await memory.ensure_ready()
+            await memory.prepare()
             memory.register_hooks(mgr)
+            memory.start_warm()
             gateway_runtime.hook_manager = mgr
             gateway_runtime.memory = memory
             fastapi_app.state.memory = memory
@@ -1772,6 +1964,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
         fastapi_app.state.memory = None
         fastapi_app.state.memory_status = "unavailable"
         fastapi_app.state.memory_detail = str(exc)
+    logger.info("gateway startup memory %.0fms", (time.perf_counter() - memory_started) * 1000)
 
     if attachments_enabled_from_env():
         try:
@@ -1797,6 +1990,7 @@ async def _startup(fastapi_app: FastAPI) -> None:
     gateway_runtime.rebuild_hooks(cfg, fastapi_app)
 
     fastapi_app.state.gateway_runtime = gateway_runtime
+    gateway_runtime.schedule_prefix_warm()
 
     if otel_enabled:
         from monkeybot.observability.instrumentation import instrument_fastapi_app
@@ -1837,6 +2031,8 @@ async def _startup(fastapi_app: FastAPI) -> None:
         )
         logger.info("scheduled-loop engine enabled (in-process; development-friendly)")
 
+    logger.info("gateway startup total %.0fms", (time.perf_counter() - started) * 1000)
+
 
 async def _release_orphaned_turn_locks(backend: StorageBackend) -> int:
     """Free turn locks a killed gateway left in this agent's SQLite database.
@@ -1874,6 +2070,8 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
         logger.warning("observability shutdown failed: %s", exc)
 
     # Analyze any remaining session transcripts before the process exits.
+    gateway_runtime.cancel_provider_warm()
+    gateway_runtime.cancel_prefix_warm()
     try:
         await _registry.remove_all_async()
     except Exception:
