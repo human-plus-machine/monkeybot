@@ -213,7 +213,7 @@ class MemorySubsystem:
     async def _warm_palace(self) -> None:
         if self._palace_ready:
             return
-        store = await self._ensure_outbox()
+        await self._ensure_outbox()
         try:
             await asyncio.to_thread(self._palace.ensure_ready)
         except Exception as extra:
@@ -223,18 +223,25 @@ class MemorySubsystem:
                 memory_status="error",
                 memory_error_class=type(extra).__name__,
             )
-        self._ensure_writer(store)
-        if self._writer is not None:
-            self._writer.start()
         self._palace_ready = True
         self._ready = True
 
+    async def _start_writer(self) -> None:
+        store = await self._ensure_outbox()
+        self._ensure_writer(store)
+        if self._writer is not None:
+            self._writer.start()
+
+    async def _warm_palace_and_start_writer(self) -> None:
+        await self._warm_palace()
+        await self._start_writer()
+
     def start_warm(self) -> None:
-        if self._palace_ready:
-            return
         if self._warm_task is not None and not self._warm_task.done():
             return
-        self._warm_task = asyncio.create_task(self._warm_palace(), name="memory-palace-warm")
+        self._warm_task = asyncio.create_task(
+            self._warm_palace_and_start_writer(), name="memory-palace-warm"
+        )
 
     async def wait_until_ready(self) -> None:
         if self._palace_ready:
@@ -246,10 +253,10 @@ class MemorySubsystem:
         await self._warm_palace()
 
     async def ensure_ready(self) -> None:
-        if self._ready:
-            return
-        await self.prepare()
-        await self.wait_until_ready()
+        if not self._ready:
+            await self.prepare()
+            await self.wait_until_ready()
+        await self._start_writer()
 
     async def load_index(self, thread_id: str | None = None) -> list[str]:
         """L0+L1 wake-up lines for the system prompt.
@@ -365,7 +372,11 @@ class MemorySubsystem:
             self._writer.wake()
 
     async def drain_writer(self, *, timeout_s: float = 5.0) -> int:
-        await self.wait_until_ready()
+        task = self._warm_task
+        if task is not None:
+            await task
+        elif not self._palace_ready:
+            await self._warm_palace()
         store = await self._ensure_outbox()
         self._ensure_writer(store)
         if self._writer is None:
