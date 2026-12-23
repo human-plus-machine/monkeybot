@@ -603,6 +603,139 @@ async def test_grep_root_file(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_grep_root_file_tilde_and_absolute_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    proj_docs = home / "proj" / "docs"
+    proj_docs.mkdir(parents=True)
+    testing_md = proj_docs / "testing.md"
+    testing_md.write_text("intro\nTARGET_LINE here\n", encoding="utf-8")
+    (proj_docs / "other.md").write_text("TARGET_LINE ignored\n", encoding="utf-8")
+    (home / "proj" / ".env").write_text("SECRET=1\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    (root / "only.py").write_text("WS_LINE = 1\n", encoding="utf-8")
+    ex = CoreToolExecutor(
+        workspace_root=root,
+        memory=_mem_sub(mem),
+        skills_path=skills,
+        mcp=_NoMCP(),
+    )
+    ctx = _ctx()
+
+    for args in (
+        {"pattern": "TARGET_LINE", "root": "~/proj/docs/testing.md"},
+        {"pattern": "TARGET_LINE", "path": "~/proj/docs/testing.md"},
+        {"pattern": "TARGET_LINE", "root": str(testing_md)},
+    ):
+        out, err = unwrap_tool_execution_result(
+            await ex.execute(call=ToolCall(call_id="1", name="grep", args=args), ctx=ctx)
+        )
+        assert err is None and out is not None
+        payload = json.loads(out)
+        assert payload["ok"] is True
+        assert payload["scan_complete"] is True
+        assert payload["files_scanned"] == 1
+        assert payload["match_count"] == 1
+        assert payload["matches"][0]["path"] == str(testing_md.resolve())
+        assert payload["matches"][0]["line"] == 2
+
+    out, err = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(
+                call_id="2",
+                name="grep",
+                args={"pattern": "WS_LINE", "root": str(root / "only.py")},
+            ),
+            ctx=ctx,
+        )
+    )
+    assert err is None and out is not None
+    ws_payload = json.loads(out)
+    assert ws_payload["match_count"] == 1
+    assert ws_payload["matches"][0]["path"] == "only.py"
+
+    out, err = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(
+                call_id="3",
+                name="grep",
+                args={"pattern": "TARGET_LINE", "root": "~/proj/docs/missing.md"},
+            ),
+            ctx=ctx,
+        )
+    )
+    assert out is None and err is not None
+    missing_env = json.loads(err)
+    assert missing_env["error_kind"] == "validation"
+    assert missing_env["details"]["code"] == "not_found"
+    assert "repo-relative" not in missing_env["hint"]
+
+    out, err = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(
+                call_id="4",
+                name="grep",
+                args={"pattern": "SECRET", "root": "~/proj/.env"},
+            ),
+            ctx=ctx,
+        )
+    )
+    assert out is None and err is not None
+    cred_env = json.loads(err)
+    assert cred_env["error_kind"] == "policy"
+    assert cred_env["details"]["code"] == "credential_denied"
+
+
+@pytest.mark.asyncio
+async def test_glob_and_list_dir_file_path_returns_not_a_directory_hint(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    proj_docs = home / "proj" / "docs"
+    proj_docs.mkdir(parents=True)
+    (proj_docs / "testing.md").write_text("hello\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+
+    root = tmp_path / "workspace"
+    root.mkdir()
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    ex = CoreToolExecutor(
+        workspace_root=root,
+        memory=_mem_sub(mem),
+        skills_path=skills,
+        mcp=_NoMCP(),
+    )
+    ctx = _ctx()
+
+    for tool_name, args in (
+        ("glob", {"pattern": "*", "root": "~/proj/docs/testing.md"}),
+        ("list_dir", {"path": "~/proj/docs/testing.md"}),
+    ):
+        out, err = unwrap_tool_execution_result(
+            await ex.execute(call=ToolCall(call_id="1", name=tool_name, args=args), ctx=ctx)
+        )
+        assert out is None and err is not None
+        env = json.loads(err)
+        assert env["ok"] is False
+        assert env["error_kind"] == "validation"
+        assert env["details"]["code"] == "not_a_directory"
+        assert "read_file" in env["hint"]
+        assert "parent directory" in env["hint"]
+        assert "repo-relative" not in env["hint"]
+
+
+@pytest.mark.asyncio
 async def test_grep_brace_glob(tmp_path: Path) -> None:
     root = tmp_path
     mem = tmp_path / "mem"
