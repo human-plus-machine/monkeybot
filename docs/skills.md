@@ -31,7 +31,27 @@ skills/
 
 ## SKILL.md
 
-Optional YAML frontmatter (between `---` lines) is skipped when picking the description line. Put a clear one-line summary immediately after the frontmatter (or at the top if you omit frontmatter) so it reads well in the compact **Skills** section of the system message.
+Optional YAML frontmatter (between `---` lines) supports:
+
+| Field | Type | Default | Role |
+|---|---|---|---|
+| `description` | string | first body line | One-line summary shown in the prompt `## Skills` section and `list_skills`. |
+| `disable-model-invocation` | boolean (`true` / `false`) | `false` | When `true`, hides the skill from automatic model discovery (`## Skills`, `list_skills` on normal turns, and subagents). The user can still invoke it explicitly with `/<skill-name>`, which renders `## Invoked skill` and includes it in `list_skills` for that turn. |
+
+Put a clear `description` in frontmatter (or a one-line summary immediately after the frontmatter / at the top of the file) so it reads well in the compact **Skills** section of the system message.
+
+Example of a manual-only skill:
+
+```markdown
+---
+name: deploy
+description: Deploy the service to production.
+disable-model-invocation: true
+---
+
+# Deploy
+...
+```
 
 Use the body of `SKILL.md` for detailed procedures, constraints, and examples for the model.
 

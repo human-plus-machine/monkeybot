@@ -132,6 +132,8 @@ def _skills_section(ctx: TurnContext) -> str:
     skill_lines: list[str] = []
     used = 0
     for s in ctx.skills:
+        if s.disable_model_invocation:
+            continue
         line = _skill_line(s)
         if used + len(line) > _MAX_SKILL_DESCRIPTIONS_TOTAL_CHARS:
             line = _skill_line(s, with_description=False)

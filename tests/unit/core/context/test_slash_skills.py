@@ -93,3 +93,23 @@ def test_invoked_skill_survives_tool_round_history() -> None:
     ]
     parts = compose_volatile_tail_parts(ctx, chat_messages=msgs)
     assert "explicitly invoked `browser`" in parts["invoked_skill"]
+
+
+def test_manual_slash_invocation_still_works_when_model_invocation_disabled() -> None:
+    deploy = SkillRef(
+        name="deploy",
+        description="Deploy to production",
+        disable_model_invocation=True,
+    )
+    ctx = _ctx(skills=[BROWSER, deploy])
+    next_ctx = apply_invoked_skill(ctx, "/deploy production now")
+    assert next_ctx.invoked_skill is deploy
+
+    parts = compose_volatile_tail_parts(
+        next_ctx,
+        chat_messages=[Message(role="user", content=[Text(text="/deploy production now")])],
+    )
+    assert "deploy" not in parts["skills"]
+    assert "browser" in parts["skills"]
+    assert "explicitly invoked `deploy`" in parts["invoked_skill"]
+    assert "skills/deploy/SKILL.md" in parts["invoked_skill"]

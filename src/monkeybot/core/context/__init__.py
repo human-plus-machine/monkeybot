@@ -98,10 +98,14 @@ class SkillRef:
     Attributes:
         name: Directory name under the skills root.
         description: First instructional line from SKILL.md (after optional frontmatter).
+        disable_model_invocation: When True, hide the skill from automatic model
+            discovery (``## Skills`` and ``list_skills``); only explicit user
+            ``/slug`` invocation activates it.
     """
 
     name: str
     description: str
+    disable_model_invocation: bool = False
 
 
 @dataclass(frozen=True)
@@ -1258,34 +1262,67 @@ def _first_body_line(lines: list[str], start: int, skill_name: str) -> str:
     return line or f"Skill {skill_name}"
 
 
-def _parse_skill_description(body: str, skill_name: str) -> str:
-    """Return short description from SKILL.md YAML frontmatter or first body line."""
-    lines = body.splitlines()
+def _extract_frontmatter(lines: list[str]) -> tuple[dict[str, Any] | None, int]:
+    """Return ``(frontmatter_dict_or_none, body_start_index)``."""
     i = 0
     while i < len(lines) and not lines[i].strip():
         i += 1
-    if i >= len(lines):
-        return f"Skill {skill_name}"
-    if lines[i].strip() != "---":
-        return _first_body_line(lines, i, skill_name)
+    if i >= len(lines) or lines[i].strip() != "---":
+        return None, i
 
     frontmatter_end = i + 1
     while frontmatter_end < len(lines) and lines[frontmatter_end].strip() != "---":
         frontmatter_end += 1
     if frontmatter_end >= len(lines):
-        return _first_body_line(lines, i, skill_name)
+        return None, i
 
     frontmatter_text = "\n".join(lines[i + 1 : frontmatter_end])
     try:
         meta = yaml.safe_load(frontmatter_text)
-        if isinstance(meta, dict):
-            desc = meta.get("description")
-            if isinstance(desc, str) and desc.strip():
-                return desc.strip()
     except yaml.YAMLError:
-        pass
+        return None, frontmatter_end + 1
+    return (meta if isinstance(meta, dict) else None), frontmatter_end + 1
 
-    return _first_body_line(lines, frontmatter_end + 1, skill_name)
+
+def _parse_bool_flag(meta: dict[str, Any] | None, key: str, skill_name: str) -> bool:
+    """Parse a boolean frontmatter flag safely without Python truthiness pitfalls."""
+    if not meta or key not in meta or meta[key] is None:
+        return False
+    raw = meta[key]
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm == "true":
+            return True
+        if norm == "false":
+            return False
+    _log.warning(
+        "Ignoring invalid %s value %r in skill %r SKILL.md (expected true/false)",
+        key,
+        raw,
+        skill_name,
+    )
+    return False
+
+
+def _parse_skill_metadata(body: str, skill_name: str) -> tuple[str, bool]:
+    """Return ``(short_description, disable_model_invocation)`` from ``SKILL.md``."""
+    lines = body.splitlines()
+    meta, body_start = _extract_frontmatter(lines)
+    desc = meta.get("description") if meta else None
+    if isinstance(desc, str) and desc.strip():
+        description = desc.strip()
+    else:
+        description = _first_body_line(lines, body_start, skill_name)
+    disable_model_invocation = _parse_bool_flag(meta, "disable-model-invocation", skill_name)
+    return description, disable_model_invocation
+
+
+def _parse_skill_description(body: str, skill_name: str) -> str:
+    """Return short description from SKILL.md YAML frontmatter or first body line."""
+    description, _ = _parse_skill_metadata(body, skill_name)
+    return description
 
 
 def _discover_skills(skills_path: Path) -> list[SkillRef]:
@@ -1301,8 +1338,14 @@ def _discover_skills(skills_path: Path) -> list[SkillRef]:
         if not skill_md.is_file():
             continue
         text = skill_md.read_text(encoding="utf-8")
-        desc = _parse_skill_description(text, child.name)
-        result.append(SkillRef(name=child.name, description=desc))
+        desc, disable_model_invocation = _parse_skill_metadata(text, child.name)
+        result.append(
+            SkillRef(
+                name=child.name,
+                description=desc,
+                disable_model_invocation=disable_model_invocation,
+            )
+        )
     return result
 
 
