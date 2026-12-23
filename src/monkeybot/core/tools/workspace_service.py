@@ -1182,42 +1182,52 @@ class WorkspaceFileService:
         """Public preflight for a read-only call site — see ``_resolve_read_path``."""
         return self._resolve_read_path(rel, label=label)
 
-    def _resolve_read_root_dir(self, rel: str | None) -> Path:
+    def _resolve_read_root(self, rel: str | None, *, allow_file: bool = False) -> Path:
         """Same as ``_resolve_root_dir``, except an absolute/``~`` root is
-        allowed when it falls under a granted ``extra_read_roots`` entry.
-        Used only by ``glob``/``grep``'s ``root`` argument — never by
-        ``run_command``'s cwd, which stays workspace-only via
-        ``_resolve_root_dir`` unchanged."""
+        allowed when it falls under a mounted root, the user's home (with
+        ``allow_home_reads``), or a granted ``extra_read_roots`` entry.
+        Used only by ``list_directory`` / ``glob_paths`` (``allow_file=False``)
+        and ``grep`` (``allow_file=True``) — never by ``run_command``'s cwd,
+        which stays workspace-only via ``_resolve_root_dir`` unchanged."""
         if rel is None or not str(rel).strip() or str(rel).strip() in (".", "./"):
             return self._root
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
             candidate = expand_user_path(s)
             mounted = self._mounted_read_root(candidate)
-            if mounted is not None:
+            if mounted is None:
                 # The workspace/skills/artifacts roots are mounted by
                 # construction. ``is_credential_path`` also lists the
                 # configured workspace root (for the ``computer_*`` tools), so
-                # running it here would reject the workspace itself — same
-                # exemption ``_resolve_read_path`` and
+                # running it on mounted roots would reject the workspace itself —
+                # same exemption ``_resolve_read_path`` and
                 # ``_is_denied_extra_root_result`` already make.
-                if not candidate.is_dir():
-                    raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
-                return candidate
-            allowed = (
-                self._allow_home_reads and self._under_home(candidate)
-            ) or self._granted_read_path(candidate) is not None
-            if allowed:
+                allowed = (
+                    self._allow_home_reads and self._under_home(candidate)
+                ) or self._granted_read_path(candidate) is not None
+                if not allowed:
+                    raise WorkspaceError(
+                        "Invalid root: outside the workspace and not granted",
+                        code="path_needs_grant",
+                    )
                 self._reject_credential(candidate, label="root")
-                if not candidate.is_dir():
-                    raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
+        else:
+            segs = self._normalize_rel_segments(s.lstrip("/"), label="root")
+            candidate = self._join_under_root(segs, label="root")
+
+        if allow_file:
+            if candidate.is_dir() or candidate.is_file():
                 return candidate
-            raise WorkspaceError(
-                "Invalid root: outside the workspace and not granted",
-                code="path_needs_grant",
-            )
-        segs = self._normalize_rel_segments(s.lstrip("/"), label="root")
-        return self._join_under_root(segs, label="root")
+            raise WorkspaceError(f"Not found: {rel}", code="not_found")
+        if candidate.is_dir():
+            return candidate
+        if candidate.is_file():
+            raise WorkspaceError(f"Not a directory (path is a file): {rel}", code="not_a_directory")
+        raise WorkspaceError(f"Not a directory: {rel}", code="not_found")
+
+    def _resolve_read_root_dir(self, rel: str | None) -> Path:
+        """Directory-only read root for ``list_directory`` and ``glob_paths``."""
+        return self._resolve_read_root(rel, allow_file=False)
 
     def _resolve_root_dir(self, rel: str | None) -> Path:
         if rel is None or not str(rel).strip() or str(rel).strip() in (".", "./"):
@@ -1736,7 +1746,7 @@ class WorkspaceFileService:
         except re.error as e:
             raise WorkspaceError(f"Invalid regex: {e}", code="invalid_regex") from e
         globs = _normalize_file_globs(file_glob)
-        base = self._resolve_read_root_dir(root)
+        base = self._resolve_read_root(root, allow_file=True)
         max_m = (
             max_matches if max_matches is not None else self._settings.WORKSPACE_GREP_MAX_MATCHES
         )
@@ -1749,7 +1759,14 @@ class WorkspaceFileService:
         max_file_bytes = self._settings.WORKSPACE_GREP_MAX_FILE_BYTES
         t0 = time.monotonic()
 
-        use_rg = shutil.which("rg") is not None and not _regex_needs_python_engine(pat)
+        # Route single-file searches directly to the Python engine: ripgrep
+        # ignores --max-filesize and --glob on explicit file targets, and
+        # spawning two rg subprocesses for one file adds overhead for no gain.
+        use_rg = (
+            shutil.which("rg") is not None
+            and not base.is_file()
+            and not _regex_needs_python_engine(pat)
+        )
         if use_rg:
             try:
                 return self._grep_with_rg(

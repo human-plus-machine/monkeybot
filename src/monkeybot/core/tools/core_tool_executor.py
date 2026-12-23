@@ -1016,13 +1016,34 @@ def _workspace_error_envelope(exc: WorkspaceError) -> str:
             "workspace root, or pass a relative path that does not climb out with `..`."
         )
     elif code == "invalid_path":
-        hint = "Remove `..`, `~`, and leading `/`; use a repo-relative path."
+        if "unsupported home-directory form" in msg.lower():
+            hint = (
+                "Use `~` or `~/...` for your own home directory; `~user` forms are not supported."
+            )
+        else:
+            hint = "Remove `..`, `~`, and leading `/`; use a repo-relative path."
+    elif code == "not_a_directory":
+        hint = (
+            "That path is a file, not a directory. Use read_file or grep on the file, "
+            "or pass its parent directory."
+        )
     elif code == "missing_path":
         hint = 'Include a non-empty "path" argument (workspace-relative).'
     elif code == "write_outside_scope":
         hint = "Write only under the configured write scope, or ask the operator to adjust policy."
     elif code == "not_found":
-        hint = "Create the file with write_file first, or fix the path spelling."
+        if msg.lower().startswith("not a directory"):
+            hint = (
+                "That directory does not exist. Check the path spelling, "
+                "or inspect the parent directory with list_dir."
+            )
+        elif msg.startswith("Not found:"):
+            hint = (
+                "That path does not exist. Check the path spelling, "
+                "or inspect the parent directory with list_dir or glob."
+            )
+        else:
+            hint = "Create the file with write_file first, or fix the path spelling."
     elif code == "not_found_replace":
         hint = "Re-read the file and provide an exact unique old_string (or rely on fuzzy match with more context)."
     elif code == "ambiguous_replace":
