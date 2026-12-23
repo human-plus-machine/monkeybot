@@ -202,6 +202,8 @@ class AgentLayout:
     db_url: str
     memory_storage_uri: str
     agent_id: str
+    links_file: Path | None = None
+    runtime_dir: Path | None = None
 
     @classmethod
     def from_environment(
@@ -228,6 +230,18 @@ class AgentLayout:
         # `artifacts/...` paths are validated (and rejected) like any other.
         artifacts_env = os.environ.get("ARTIFACTS_PATH")
         artifacts_path = resolve_agent_path(artifacts_env, root) if artifacts_env else None
+        links_env = os.environ.get("MONKEYBOT_LINKS_FILE", "").strip()
+        links_file = (
+            Path(links_env).expanduser().resolve()
+            if links_env and Path(links_env).expanduser().is_absolute()
+            else None
+        )
+        runtime_env = os.environ.get("MONKEYBOT_RUNTIME_DIR", "").strip()
+        runtime_dir = (
+            Path(runtime_env).expanduser().resolve()
+            if runtime_env and Path(runtime_env).expanduser().is_absolute()
+            else None
+        )
 
         return cls(
             agent_root=root,
@@ -260,6 +274,8 @@ class AgentLayout:
                 root,
             ),
             agent_id=os.environ.get("MONKEYBOT_AGENT_ID", "").strip() or str(root),
+            links_file=links_file,
+            runtime_dir=runtime_dir,
         )
 
     def export_environment(self) -> None:
@@ -281,6 +297,10 @@ class AgentLayout:
         }
         if self.artifacts_path is not None:
             values["ARTIFACTS_PATH"] = str(self.artifacts_path)
+        if self.links_file is not None:
+            values["MONKEYBOT_LINKS_FILE"] = str(self.links_file)
+        if self.runtime_dir is not None:
+            values["MONKEYBOT_RUNTIME_DIR"] = str(self.runtime_dir)
         from monkeybot.core.memory.config import memory_enabled_from_config
 
         if memory_enabled_from_config():

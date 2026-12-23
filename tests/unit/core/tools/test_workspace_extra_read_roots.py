@@ -295,3 +295,176 @@ def test_extra_write_roots_allow_write_replace_and_delete(tmp_path: Path) -> Non
     with pytest.raises(WorkspaceError) as exc:
         svc.write_file(str(tmp_path / "elsewhere.txt"), "nope")
     assert exc.value.code == "path_needs_grant"
+
+
+class TestSingleFileGrepRoots:
+    def test_grep_single_file_in_granted_folder(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        desktop = tmp_path / "Desktop"
+        desktop.mkdir()
+        target = desktop / "notes.txt"
+        target.write_text("alpha\nTODO: ship it\nomega\n", encoding="utf-8")
+        (desktop / "other.txt").write_text("TODO: do not include\n", encoding="utf-8")
+        svc = _svc(workspace, extra_read_roots=[desktop])
+
+        result = svc.grep("TODO", root=str(target))
+
+        assert result["ok"] is True
+        assert result["scan_complete"] is True
+        assert result["files_scanned"] == 1
+        assert result["match_count"] == 1
+        assert result["root"] == str(target.resolve())
+        assert result["matches"][0]["path"] == str(target.resolve())
+        assert result["matches"][0]["line"] == 2
+
+    def test_grep_single_file_tilde_and_abs_with_home_reads(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        docs = home / "code" / "monkeyapp" / "docs"
+        docs.mkdir(parents=True)
+        testing_md = docs / "testing.md"
+        testing_md.write_text("Playwright E75\nPlaywright E76\n", encoding="utf-8")
+        (docs / "other.md").write_text("Playwright E99\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+
+        for root_arg in ("~/code/monkeyapp/docs/testing.md", str(testing_md)):
+            result = svc.grep("Playwright", root=root_arg)
+            assert result["ok"] is True
+            assert result["scan_complete"] is True
+            assert result["files_scanned"] == 1
+            assert result["match_count"] == 2
+            assert {m["path"] for m in result["matches"]} == {str(testing_md.resolve())}
+
+    def test_grep_single_file_abs_inside_mounted_workspace_and_skills(self, tmp_path: Path) -> None:
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        skills = tmp_path / "skills"
+        (skills / "demo").mkdir(parents=True)
+        (workspace / "only.py").write_text("MARKER_WS\n", encoding="utf-8")
+        (workspace / ".env").write_text("WORKSPACE_ENV=1\n", encoding="utf-8")
+        (skills / "demo" / "SKILL.md").write_text("MARKER_SKILL\n", encoding="utf-8")
+        svc = WorkspaceFileService(workspace, skills_root=skills, allow_home_reads=True)
+
+        ws_res = svc.grep("MARKER_WS", root=str(workspace / "only.py"))
+        assert ws_res["match_count"] == 1
+        assert ws_res["matches"][0]["path"] == "only.py"
+
+        env_res = svc.grep("WORKSPACE_ENV", root=str(workspace / ".env"))
+        assert env_res["match_count"] == 1
+        assert env_res["matches"][0]["path"] == ".env"
+
+        skill_res = svc.grep("MARKER_SKILL", root=str(skills / "demo" / "SKILL.md"))
+        assert skill_res["match_count"] == 1
+        assert skill_res["matches"][0]["path"] == "skills/demo/SKILL.md"
+
+    def test_grep_single_file_denies_credentials_and_symlink_escapes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        desktop = home / "Desktop"
+        ssh_dir = home / ".ssh"
+        desktop.mkdir(parents=True)
+        ssh_dir.mkdir(parents=True)
+        (desktop / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (ssh_dir / "id_rsa").write_text("PRIVATE_KEY\n", encoding="utf-8")
+        (desktop / "link_env.txt").symlink_to(desktop / ".env")
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_text("OUTSIDE\n", encoding="utf-8")
+        (desktop / "link_outside.txt").symlink_to(outside / "secret.txt")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+
+        home_svc = WorkspaceFileService(workspace, allow_home_reads=True)
+        for cred_root in ("~/Desktop/.env", "~/.ssh/id_rsa", "~/Desktop/link_env.txt"):
+            with pytest.raises(WorkspaceError) as exc:
+                home_svc.grep(".*", root=cred_root)
+            assert exc.value.code == "credential_denied"
+
+        with pytest.raises(WorkspaceError) as exc:
+            home_svc.grep("OUTSIDE", root=str(outside / "secret.txt"))
+        assert exc.value.code == "path_needs_grant"
+
+        grant_svc = _svc(workspace, extra_read_roots=[desktop])
+        with pytest.raises(WorkspaceError) as exc:
+            grant_svc.grep("OUTSIDE", root=str(desktop / "link_outside.txt"))
+        assert exc.value.code == "path_needs_grant"
+
+    def test_grep_single_file_enforces_max_file_bytes_and_file_glob(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.tools.workspace_service import WorkspaceSettings
+
+        home = tmp_path / "home"
+        docs = home / "docs"
+        docs.mkdir(parents=True)
+        big = docs / "big.md"
+        big.write_text("NEEDLE\n" + ("x" * 200), encoding="utf-8")
+        small = docs / "small.md"
+        small.write_text("NEEDLE\n", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        svc = WorkspaceFileService(
+            workspace,
+            settings=WorkspaceSettings(WORKSPACE_GREP_MAX_FILE_BYTES=100),
+            allow_home_reads=True,
+        )
+
+        oversized_res = svc.grep("NEEDLE", root="~/docs/big.md")
+        assert oversized_res["ok"] is True
+        assert oversized_res["scan_complete"] is False
+        assert oversized_res["matches"] == []
+        assert oversized_res["incomplete"]["stop_reason"] == "skipped_files"
+        assert oversized_res["incomplete"]["files_skipped_oversized"] == 1
+
+        mismatch_res = svc.grep("NEEDLE", root="~/docs/small.md", file_glob="*.ts")
+        assert mismatch_res["match_count"] == 0
+        assert mismatch_res["files_scanned"] == 0
+
+        match_res = svc.grep("NEEDLE", root="~/docs/small.md", file_glob="*.md")
+        assert match_res["match_count"] == 1
+
+    def test_grep_missing_root_raises_not_found(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        home.mkdir()
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+
+        for missing in ("~/missing.md", str(home / "missing.md"), "missing.py"):
+            with pytest.raises(WorkspaceError) as exc:
+                svc.grep("needle", root=missing)
+            assert exc.value.code == "not_found"
+
+    def test_glob_and_list_dir_reject_file_root_with_not_a_directory(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = tmp_path / "home"
+        desktop = home / "Desktop"
+        desktop.mkdir(parents=True)
+        ext_file = desktop / "notes.txt"
+        ext_file.write_text("hi", encoding="utf-8")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        workspace = tmp_path / "workspace"
+        workspace.mkdir()
+        (workspace / "local.txt").write_text("hi", encoding="utf-8")
+        svc = WorkspaceFileService(workspace, allow_home_reads=True)
+
+        for file_path in ("~/Desktop/notes.txt", str(ext_file), "local.txt"):
+            with pytest.raises(WorkspaceError) as exc:
+                svc.glob_paths("*", root=file_path)
+            assert exc.value.code == "not_a_directory"
+
+            with pytest.raises(WorkspaceError) as exc:
+                svc.list_directory(file_path)
+            assert exc.value.code == "not_a_directory"

@@ -24,6 +24,7 @@ from monkeybot.core.tools.grant_store import (
     GrantStoreCache,
 )
 from monkeybot.core.tools.inspector import Decision, InspectorToolCall, parse_run_command
+from monkeybot.core.tools.linked_roots import LinkedRootsStore, default_links_file
 from monkeybot.core.tools.terminal import _path_candidates, argv_values
 
 _CREDENTIAL_DENY = Decision(
@@ -142,6 +143,7 @@ class PathGrantInspector:
         workspace_root: Path,
         grants_path: Path | None = None,
         sandbox_active: Callable[[], bool] | None = None,
+        links_file: Path | None = None,
     ) -> None:
         # ``sandbox_active`` is asked per call: the session's sandbox setting can
         # change on a config reload. While it is on, ``run_command`` cannot see a
@@ -149,6 +151,9 @@ class PathGrantInspector:
         self._sandbox_active = sandbox_active
         self._workspace_root = workspace_root.resolve()
         self._grants_cache = GrantStoreCache(grants_path) if grants_path is not None else None
+        self._links_store = LinkedRootsStore(
+            links_file if links_file is not None else default_links_file()
+        )
 
     def _write_granted(self, folder: Path, ctx: TurnContext) -> bool:
         names = list(ctx.turn_write_path_grants)
@@ -160,11 +165,16 @@ class PathGrantInspector:
     def _in_workspace(self, resolved: Path) -> bool:
         return resolved == self._workspace_root or is_within(resolved, self._workspace_root)
 
+    def _in_linked_root(self, resolved: Path) -> bool:
+        return self._links_store.contains_path(resolved)
+
     def _write_folder_decision(self, resolved: Path, ctx: TurnContext) -> Decision:
         if self._in_workspace(resolved):
             return Decision(kind="allow")
         if is_credential_path(resolved):
             return _CREDENTIAL_DENY
+        if self._in_linked_root(resolved):
+            return Decision(kind="allow")
         home = _home()
         if home is None or not (resolved == home or is_within(resolved, home)):
             return _OUTSIDE_HOME_DENY
@@ -274,6 +284,10 @@ class PathGrantInspector:
                     continue
                 if is_credential_path(resolved):
                     return _CREDENTIAL_DENY
+                if self._in_linked_root(resolved):
+                    if self._sandbox_active is not None and self._sandbox_active():
+                        return _SANDBOX_PATH_DENY
+                    continue
                 home = _home()
                 if home is None or not (resolved == home or is_within(resolved, home)):
                     continue

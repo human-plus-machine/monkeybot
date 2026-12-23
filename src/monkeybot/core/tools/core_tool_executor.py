@@ -1016,13 +1016,34 @@ def _workspace_error_envelope(exc: WorkspaceError) -> str:
             "workspace root, or pass a relative path that does not climb out with `..`."
         )
     elif code == "invalid_path":
-        hint = "Remove `..`, `~`, and leading `/`; use a repo-relative path."
+        if "unsupported home-directory form" in msg.lower():
+            hint = (
+                "Use `~` or `~/...` for your own home directory; `~user` forms are not supported."
+            )
+        else:
+            hint = "Remove `..`, `~`, and leading `/`; use a repo-relative path."
+    elif code == "not_a_directory":
+        hint = (
+            "That path is a file, not a directory. Use read_file or grep on the file, "
+            "or pass its parent directory."
+        )
     elif code == "missing_path":
         hint = 'Include a non-empty "path" argument (workspace-relative).'
     elif code == "write_outside_scope":
         hint = "Write only under the configured write scope, or ask the operator to adjust policy."
     elif code == "not_found":
-        hint = "Create the file with write_file first, or fix the path spelling."
+        if msg.lower().startswith("not a directory"):
+            hint = (
+                "That directory does not exist. Check the path spelling, "
+                "or inspect the parent directory with list_dir."
+            )
+        elif msg.startswith("Not found:"):
+            hint = (
+                "That path does not exist. Check the path spelling, "
+                "or inspect the parent directory with list_dir or glob."
+            )
+        else:
+            hint = "Create the file with write_file first, or fix the path spelling."
     elif code == "not_found_replace":
         hint = "Re-read the file and provide an exact unique old_string (or rely on fuzzy match with more context)."
     elif code == "ambiguous_replace":
@@ -2446,6 +2467,7 @@ class CoreToolExecutor(ToolExecutorPort):
         if not isinstance(self._terminal, SandboxExecutor):
             # The container mounts only the workspace: a granted host folder
             # would be accepted here and then be missing inside it.
+            roots.extend(self._workspace.linked_folder_roots())
             roots.extend(self._granted_command_paths(ctx))
         for extra in (Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")):
             if extra.is_dir():
@@ -2476,7 +2498,12 @@ class CoreToolExecutor(ToolExecutorPort):
         read_write: list[Path] = [
             self._workspace.repo_root,
             toolchain_cache_directory(self._workspace.repo_root),
+            *self._workspace.linked_folder_roots(),
         ]
+        for linked_file in (
+            link.root_path for link in self._workspace.links_store.links() if link.kind == "file"
+        ):
+            read_write.append(linked_file)
         if self._artifacts_path is not None:
             read_write.append(self._artifacts_path)
         if self._memory is not None:
@@ -2668,7 +2695,10 @@ class CoreToolExecutor(ToolExecutorPort):
                 # runs in a container that already isolates the host filesystem.
                 jail_roots = self._jail_roots(ctx, cmd)
                 execute_kwargs["jail_roots"] = jail_roots
-                execute_kwargs["extra_allowed_paths"] = self._granted_command_paths(ctx)
+                execute_kwargs["extra_allowed_paths"] = [
+                    *self._workspace.linked_all_roots(),
+                    *self._granted_command_paths(ctx),
+                ]
                 # Host processes only: a sandbox container has its own memory limit.
                 guard_cfg = ctx.config.wsp.memory_guard if ctx.config is not None else None
                 if guard_cfg is not None and guard_cfg.enabled:

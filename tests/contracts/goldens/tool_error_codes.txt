@@ -23,11 +23,13 @@ invalid_pattern
 invalid_regex
 invalid_write_scope
 is_directory
+link_protected
 list_failed
 missing_markers
 missing_path
 missing_pattern
 no_change
+not_a_directory
 not_found
 not_found_replace
 patch_error

@@ -3,7 +3,7 @@
 > Part of the [regression plan](../README.md). Section numbers (§5.9, §6.U, D12, …) are global across the plan; the README's section map says which file holds each one.
 
 
-Workspace (`WorkspaceError` via `_workspace_error_envelope`): `invalid_file_glob`, `incomplete_scan`, `ambiguous_replace`, `not_found_replace`, `invalid_path`, `path_escape`, `skills_read_only`, `missing_path`, `credential_denied`, `path_needs_grant`, `invalid_write_scope`, `write_outside_scope`, `not_found`, `list_failed`, `invalid_offset`, `invalid_limit`, `payload_too_large`, `write_failed`, `is_directory`, `delete_failed`, `no_change`, `empty_old_string`, `missing_pattern`, `invalid_pattern`, `glob_failed`, `invalid_context`, `invalid_regex`, `invalid_max_matches`, `invalid_cwd`, `workspace_error`.
+Workspace (`WorkspaceError` via `_workspace_error_envelope`): `invalid_file_glob`, `incomplete_scan`, `ambiguous_replace`, `not_found_replace`, `invalid_path`, `path_escape`, `skills_read_only`, `missing_path`, `credential_denied`, `path_needs_grant`, `invalid_write_scope`, `write_outside_scope`, `not_a_directory`, `not_found`, `list_failed`, `invalid_offset`, `invalid_limit`, `payload_too_large`, `write_failed`, `is_directory`, `delete_failed`, `no_change`, `empty_old_string`, `missing_pattern`, `invalid_pattern`, `glob_failed`, `invalid_context`, `invalid_regex`, `invalid_max_matches`, `invalid_cwd`, `link_protected`, `workspace_error`.
 
 Read ledger (`error_kind: policy`): `read_before_write`, `stale_read`.
 

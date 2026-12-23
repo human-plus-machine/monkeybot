@@ -22,6 +22,12 @@ if TYPE_CHECKING:
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.tools.fs_worker import FsCancelledError, current_cancel
 from monkeybot.core.tools.gitignore import GitignoreRules
+from monkeybot.core.tools.linked_roots import (
+    LinkedRootsStore,
+    MountedLink,
+    default_links_file,
+    is_excluded,
+)
 from monkeybot.core.tools.text_normalize import normalize_unicode_punctuation
 
 logger = logging.getLogger(__name__)
@@ -852,6 +858,9 @@ class WorkspaceFileService:
         extra_read_roots: Sequence[Path] | None = None,
         extra_write_roots: Sequence[Path] | None = None,
         allow_home_reads: bool = False,
+        links_file: Path | None = None,
+        links_store: LinkedRootsStore | None = None,
+        use_env_links: bool = True,
     ) -> None:
         self._root = Path(repo_root).resolve()
         self._skills_root = Path(skills_root).resolve() if skills_root is not None else None
@@ -859,6 +868,14 @@ class WorkspaceFileService:
             Path(artifacts_root).resolve() if artifacts_root is not None else None
         )
         self._allow_home_reads = allow_home_reads
+        if links_store is not None:
+            self._links_store = links_store
+        elif links_file is not None:
+            self._links_store = LinkedRootsStore(links_file)
+        elif use_env_links:
+            self._links_store = LinkedRootsStore(default_links_file())
+        else:
+            self._links_store = LinkedRootsStore(None)
         # Folders the user has explicitly granted read access to outside the
         # workspace (Settings > Privacy & access, or an in-chat approval —
         # see core/tools/path_grant_inspector.py). Read-only, by construction:
@@ -918,6 +935,16 @@ class WorkspaceFileService:
     def artifacts_root(self) -> Path | None:
         return self._artifacts_root
 
+    @property
+    def links_store(self) -> LinkedRootsStore:
+        return self._links_store
+
+    def linked_folder_roots(self) -> list[Path]:
+        return self._links_store.folder_roots()
+
+    def linked_all_roots(self) -> list[Path]:
+        return self._links_store.all_roots()
+
     @staticmethod
     def _normalize_rel_segments(rel: str, *, label: str) -> tuple[str, ...]:
         """Split a repo-relative path, normalize ``.`` / ``..``, forbid absolute paths."""
@@ -942,7 +969,29 @@ class WorkspaceFileService:
         if segments[:1] == ("artifacts",) and self._artifacts_root is not None:
             # `artifacts/` is a mounted extra-root, same as `skills/` above.
             return self._artifacts_root, segments[1:]
+        if segments:
+            link = self._links_store.by_name().get(segments[0])
+            if link is not None:
+                if link.kind == "file":
+                    if len(segments) > 1:
+                        raise WorkspaceError(
+                            f"Not a directory (path is a file): {'/'.join(segments)}",
+                            code="not_a_directory",
+                        )
+                    return link.root_path, ()
+                child_segs = segments[1:]
+                if child_segs and is_excluded(link, "/".join(child_segs)):
+                    raise WorkspaceError(
+                        f"Path is excluded from this project: {'/'.join(segments)}",
+                        code="not_found",
+                    )
+                return link.root_path, child_segs
         return self._root, segments
+
+    def _linked_match_for_segments(self, segments: tuple[str, ...]) -> MountedLink | None:
+        if not segments:
+            return None
+        return self._links_store.by_name().get(segments[0])
 
     @staticmethod
     def _assert_realpath_under(path: Path, root: Path, *, label: str) -> Path:
@@ -956,9 +1005,13 @@ class WorkspaceFileService:
         return path
 
     def _join_under_root(self, segments: tuple[str, ...], *, label: str) -> Path:
+        link = self._linked_match_for_segments(segments)
         root, child_segments = self._path_root_and_segments(segments)
         candidate = root.joinpath(*child_segments) if child_segments else root
-        return self._assert_realpath_under(candidate, root, label=label)
+        checked = self._assert_realpath_under(candidate, root, label=label)
+        if link is not None:
+            self._reject_credential(checked.resolve(), label=label)
+        return checked
 
     def _is_skills_path(self, rel: str) -> bool:
         return bool(self._normalize_rel_segments(rel, label="path")[:1] == ("skills",))
@@ -1020,6 +1073,9 @@ class WorkspaceFileService:
             ):
                 raise WorkspaceError("skills are read-only", code="skills_read_only")
             if candidate == self._root or self._is_under(candidate, self._root):
+                return candidate
+            if self._links_store.contains_path(candidate):
+                self._reject_credential(candidate, label=label)
                 return candidate
             granted = self._granted_write_path(candidate)
             if granted is None:
@@ -1109,35 +1165,16 @@ class WorkspaceFileService:
     def _is_denied_extra_root_result(
         self, fp: Path, *, policy: PathPolicySnapshot | None = None
     ) -> bool:
-        """Per-result credential-path filter for entries reached through a
-        granted external folder (``extra_read_roots``).
-
-        A folder grant is a directory grant by construction — granting
-        ``~/Desktop`` must not also expose ``~/Desktop/.env`` — so ``glob``/
-        ``grep`` must filter denied entries out of their *results*, the same
-        way ``computer_list_dir``/``computer_find`` filter denied entries
-        rather than merely refusing a denied root (see
-        ``computer/safety.py::is_credential_path``). Deliberately not
-        ``is_path_denied``: that also enforces the home-directory boundary,
-        which ``PathGrantInspector`` already applies before a folder is ever
-        granted — re-checking it here would wrongly deny a grant that (in
-        tests, or a future deployment shape) legitimately sits outside
-        ``$HOME``. Workspace/skills/artifacts results never reach this check
-        since they aren't under a granted root.
-
-        When nothing outside the workspace is readable, bail before the
-        ``resolve()`` syscall.
-        """
-        if not (self._allow_home_reads or self._extra_read_roots or self._extra_write_roots):
+        has_links = bool(self._links_store.links())
+        if not (
+            self._allow_home_reads or self._extra_read_roots or self._extra_write_roots or has_links
+        ):
             return False
         resolved = fp.resolve()
         if self._mounted_read_root(resolved) is not None:
             return False
         if policy is not None:
             return policy.is_credential_path(resolved)
-        # Deferred import: `monkeybot.computer` (a package, not just this
-        # submodule) imports back into `core.tools` at package-init time, so
-        # a module-level import here would be circular.
         from monkeybot.computer.safety import is_credential_path
 
         return is_credential_path(resolved)
@@ -1164,6 +1201,9 @@ class WorkspaceFileService:
             mounted = self._mounted_read_root(candidate)
             if mounted is not None:
                 return self._assert_realpath_under(candidate, mounted, label=label)
+            if self._links_store.contains_path(candidate):
+                self._reject_credential(candidate, label=label)
+                return candidate
             if self._allow_home_reads and self._under_home(candidate):
                 self._reject_credential(candidate, label=label)
                 return candidate
@@ -1182,42 +1222,54 @@ class WorkspaceFileService:
         """Public preflight for a read-only call site — see ``_resolve_read_path``."""
         return self._resolve_read_path(rel, label=label)
 
-    def _resolve_read_root_dir(self, rel: str | None) -> Path:
+    def _resolve_read_root(self, rel: str | None, *, allow_file: bool = False) -> Path:
         """Same as ``_resolve_root_dir``, except an absolute/``~`` root is
-        allowed when it falls under a granted ``extra_read_roots`` entry.
-        Used only by ``glob``/``grep``'s ``root`` argument — never by
-        ``run_command``'s cwd, which stays workspace-only via
-        ``_resolve_root_dir`` unchanged."""
+        allowed when it falls under a mounted root, the user's home (with
+        ``allow_home_reads``), or a granted ``extra_read_roots`` entry.
+        Used only by ``list_directory`` / ``glob_paths`` (``allow_file=False``)
+        and ``grep`` (``allow_file=True``) — never by ``run_command``'s cwd,
+        which stays workspace-only via ``_resolve_root_dir`` unchanged."""
         if rel is None or not str(rel).strip() or str(rel).strip() in (".", "./"):
             return self._root
         s = str(rel).strip().replace("\\", "/")
         if s.startswith("~") or s.startswith("/"):
             candidate = expand_user_path(s)
             mounted = self._mounted_read_root(candidate)
-            if mounted is not None:
+            if mounted is None:
                 # The workspace/skills/artifacts roots are mounted by
                 # construction. ``is_credential_path`` also lists the
                 # configured workspace root (for the ``computer_*`` tools), so
-                # running it here would reject the workspace itself — same
-                # exemption ``_resolve_read_path`` and
+                # running it on mounted roots would reject the workspace itself —
+                # same exemption ``_resolve_read_path`` and
                 # ``_is_denied_extra_root_result`` already make.
-                if not candidate.is_dir():
-                    raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
-                return candidate
-            allowed = (
-                self._allow_home_reads and self._under_home(candidate)
-            ) or self._granted_read_path(candidate) is not None
-            if allowed:
+                allowed = (
+                    self._links_store.contains_path(candidate)
+                    or (self._allow_home_reads and self._under_home(candidate))
+                    or self._granted_read_path(candidate) is not None
+                )
+                if not allowed:
+                    raise WorkspaceError(
+                        "Invalid root: outside the workspace and not granted",
+                        code="path_needs_grant",
+                    )
                 self._reject_credential(candidate, label="root")
-                if not candidate.is_dir():
-                    raise WorkspaceError("Invalid root: not a directory", code="invalid_path")
+        else:
+            segs = self._normalize_rel_segments(s.lstrip("/"), label="root")
+            candidate = self._join_under_root(segs, label="root")
+
+        if allow_file:
+            if candidate.is_dir() or candidate.is_file():
                 return candidate
-            raise WorkspaceError(
-                "Invalid root: outside the workspace and not granted",
-                code="path_needs_grant",
-            )
-        segs = self._normalize_rel_segments(s.lstrip("/"), label="root")
-        return self._join_under_root(segs, label="root")
+            raise WorkspaceError(f"Not found: {rel}", code="not_found")
+        if candidate.is_dir():
+            return candidate
+        if candidate.is_file():
+            raise WorkspaceError(f"Not a directory (path is a file): {rel}", code="not_a_directory")
+        raise WorkspaceError(f"Not a directory: {rel}", code="not_found")
+
+    def _resolve_read_root_dir(self, rel: str | None) -> Path:
+        """Directory-only read root for ``list_directory`` and ``glob_paths``."""
+        return self._resolve_read_root(rel, allow_file=False)
 
     def _resolve_root_dir(self, rel: str | None) -> Path:
         if rel is None or not str(rel).strip() or str(rel).strip() in (".", "./"):
@@ -1283,11 +1335,24 @@ class WorkspaceFileService:
             return (0 if p.is_dir() else 1, p.name.lower())
 
         out: list[dict[str, str]] = []
+        at_root = base.resolve() == self._root.resolve()
+        links_by_name = self._links_store.by_name() if at_root else {}
+        seen_names: set[str] = set()
         for ch in sorted(children, key=sort_key):
             if ch.name in (".", ".."):
                 continue
+            if at_root and ch.name == ".monkeybot":
+                continue
             full = base / ch.name
             if self._is_denied_extra_root_result(full):
+                continue
+            if at_root and ch.name in links_by_name:
+                link = links_by_name[ch.name]
+                if not link.root_path.exists():
+                    continue
+                kind = "dir" if link.kind == "folder" else "file"
+                out.append({"name": ch.name, "path": ch.name, "kind": kind})
+                seen_names.add(ch.name)
                 continue
             try:
                 rel_p = self._as_repo_rel(full)
@@ -1298,6 +1363,19 @@ class WorkspaceFileService:
             except OSError:
                 continue
             out.append({"name": ch.name, "path": rel_p, "kind": kind})
+            seen_names.add(ch.name)
+        if at_root:
+            for name, link in sorted(links_by_name.items()):
+                if name in seen_names or not link.root_path.exists():
+                    continue
+                out.append(
+                    {
+                        "name": name,
+                        "path": name,
+                        "kind": "dir" if link.kind == "folder" else "file",
+                    }
+                )
+            out.sort(key=lambda item: (0 if item["kind"] == "dir" else 1, item["name"].lower()))
         return out
 
     def read_file(
@@ -1432,6 +1510,14 @@ class WorkspaceFileService:
         }
 
     def delete_file(self, path: str) -> DeleteResult:
+        raw = str(path or "").strip().replace("\\", "/")
+        if raw and not raw.startswith(("/", "~")):
+            segs = self._normalize_rel_segments(raw.lstrip("/"), label="path")
+            if len(segs) == 1 and segs[0] in self._links_store.by_name():
+                raise WorkspaceError(
+                    "Cannot delete a linked folder or file from the project; remove it in the Files panel.",
+                    code="link_protected",
+                )
         fp = self.require_writable_path(path, keep_final_symlink=True)
         if not fp.exists():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
@@ -1549,25 +1635,60 @@ class WorkspaceFileService:
             # trigger TCC prompts (``~/Library/Mail``) and burn the scan budget.
             return self._is_denied_extra_root_result(path, policy=policy)
 
-        def descendable(entry: os.DirEntry[str]) -> bool:
+        def _excluded_under_link(path: Path) -> bool:
+            resolved = path.resolve()
+            for link in self._links_store.links():
+                if link.kind != "folder":
+                    continue
+                if resolved == link.root_path:
+                    return False
+                try:
+                    rel_l = resolved.relative_to(link.root_path).as_posix()
+                except ValueError:
+                    continue
+                return is_excluded(link, rel_l)
+            return False
+
+        def descendable(entry: os.DirEntry[str], parent_dir: Path) -> bool:
+            if (
+                parent_dir == self._root
+                and entry.name in self._links_store.by_name()
+                and self._links_store.by_name()[entry.name].kind == "folder"
+            ):
+                link = self._links_store.by_name()[entry.name]
+                if not link.root_path.is_dir():
+                    return False
+                return not denied(link.root_path)
             if not entry.is_dir(follow_symlinks=False):
                 return False
             if entry.name in _GREP_IGNORE_DIRS and entry.name not in explicit:
                 note_skipped(entry.name)
                 return False
-            return not denied(Path(entry.path))
+            p = Path(entry.path)
+            if _excluded_under_link(p):
+                return False
+            return not denied(p)
 
         def descendants(directory: Path) -> Iterator[Path]:
             for entry in children(directory):
-                yield Path(entry.path)
-                if descendable(entry):
-                    yield from descendants(Path(entry.path))
+                p = Path(entry.path)
+                if _excluded_under_link(p):
+                    continue
+                yield p
+                if descendable(entry, directory):
+                    target = p
+                    if directory == self._root:
+                        link = self._links_store.by_name().get(entry.name)
+                        if link is not None and link.kind == "folder":
+                            target = link.root_path
+                    yield from descendants(target)
 
         def walk(directory: Path, segs: list[str]) -> Iterator[Path]:
             if not segs:
                 yield directory
                 return
             seg, rest = segs[0], segs[1:]
+            links_at_root = self._links_store.by_name() if directory == self._root else {}
             if seg == "**":
                 if not rest:
                     # Trailing ``**`` matches the directory, its files and subdirectories.
@@ -1576,11 +1697,19 @@ class WorkspaceFileService:
                     return
                 yield from walk(directory, rest)
                 for entry in children(directory):
-                    if descendable(entry):
+                    if descendable(entry, directory):
                         yield from walk(Path(entry.path), segs)
                 return
             if not _GLOB_MAGIC_RE.search(seg):
                 child = directory / seg
+                if seg in links_at_root:
+                    link = links_at_root[seg]
+                    if link.kind == "folder" and rest:
+                        if link.root_path.is_dir() and not denied(link.root_path):
+                            yield from walk(link.root_path, rest)
+                    elif not rest and link.root_path.exists():
+                        yield link.root_path
+                    return
                 if rest:
                     if child.is_dir() and not denied(child):
                         yield from walk(child, rest)
@@ -1589,6 +1718,20 @@ class WorkspaceFileService:
                 return
             for entry in children(directory):
                 if not fnmatch.fnmatchcase(entry.name, seg):
+                    continue
+                if entry.name in links_at_root:
+                    link = links_at_root[entry.name]
+                    if not link.root_path.exists():
+                        continue
+                    if rest:
+                        if (
+                            link.kind == "folder"
+                            and link.root_path.is_dir()
+                            and not denied(link.root_path)
+                        ):
+                            yield from walk(link.root_path, rest)
+                    else:
+                        yield link.root_path
                     continue
                 if entry.name in _GREP_IGNORE_DIRS and entry.name not in explicit:
                     note_skipped(entry.name)
@@ -1632,7 +1775,12 @@ class WorkspaceFileService:
         # A trailing ``/`` asks for directories explicitly, whatever ``files_only`` says.
         include_dirs = not files_only or effective_pattern.endswith("/")
         policy: PathPolicySnapshot | None = None
-        if self._allow_home_reads or self._extra_read_roots or self._extra_write_roots:
+        if (
+            self._allow_home_reads
+            or self._extra_read_roots
+            or self._extra_write_roots
+            or self._links_store.links()
+        ):
             from monkeybot.computer.safety import build_path_policy_snapshot
 
             policy = build_path_policy_snapshot()
@@ -1736,7 +1884,7 @@ class WorkspaceFileService:
         except re.error as e:
             raise WorkspaceError(f"Invalid regex: {e}", code="invalid_regex") from e
         globs = _normalize_file_globs(file_glob)
-        base = self._resolve_read_root_dir(root)
+        base = self._resolve_read_root(root, allow_file=True)
         max_m = (
             max_matches if max_matches is not None else self._settings.WORKSPACE_GREP_MAX_MATCHES
         )
@@ -1749,7 +1897,14 @@ class WorkspaceFileService:
         max_file_bytes = self._settings.WORKSPACE_GREP_MAX_FILE_BYTES
         t0 = time.monotonic()
 
-        use_rg = shutil.which("rg") is not None and not _regex_needs_python_engine(pat)
+        # Route single-file searches directly to the Python engine: ripgrep
+        # ignores --max-filesize and --glob on explicit file targets, and
+        # spawning two rg subprocesses for one file adds overhead for no gain.
+        use_rg = (
+            shutil.which("rg") is not None
+            and not base.is_file()
+            and not _regex_needs_python_engine(pat)
+        )
         if use_rg:
             try:
                 return self._grep_with_rg(
@@ -1835,52 +1990,67 @@ class WorkspaceFileService:
         respect_gitignore: bool = True,
     ) -> Iterator[tuple[Path, str]]:
         """Yield ``(path, repo-relative)`` for grep candidates under ``base``."""
-        walk_iter: Iterator[tuple[str, list[str], list[str]]]
-        if base.is_file():
-            walk_iter = iter([(str(base.parent), [], [base.name])])
-        else:
-            walk_iter = os.walk(base)
-        # Mirror rg (--no-ignore-parent): rules come only from .gitignore files at or below the
-        # searched directory, and an explicitly named file is never filtered.
-        respect_gitignore = respect_gitignore and not base.is_file()
-        anchor = base if base.is_dir() else base.parent
-        rules_by_dir: dict[str, GitignoreRules] = {}
-        if respect_gitignore:
-            rules_by_dir[str(anchor)] = GitignoreRules().with_directory(anchor, "")
-        for dirpath, dirnames, filenames in walk_iter:
-            rules = rules_by_dir.get(dirpath) if respect_gitignore else None
-            if respect_gitignore and rules is None:
-                rules = GitignoreRules()
-            if not base.is_file():
-                kept: list[str] = []
-                for d in sorted(dirnames):
-                    if d in _GREP_IGNORE_DIRS:
-                        continue
-                    child = Path(dirpath) / d
-                    if self._is_denied_extra_root_result(child):
-                        continue
-                    if rules is not None:
-                        rel_dir = child.relative_to(anchor).as_posix()
-                        if rules.is_ignored(rel_dir, is_dir=True):
+        at_ws_root = base.resolve() == self._root.resolve()
+        links_at_root = self._links_store.links() if at_ws_root else ()
+        bases: list[tuple[Path, MountedLink | None]] = [(base, None)]
+        for link in links_at_root:
+            if link.root_path.exists():
+                bases.append((link.root_path, link))
+        for search_base, active_link in bases:
+            walk_iter: Iterator[tuple[str, list[str], list[str]]]
+            if search_base.is_file():
+                walk_iter = iter([(str(search_base.parent), [], [search_base.name])])
+            else:
+                walk_iter = os.walk(search_base)
+            # Mirror rg (--no-ignore-parent): rules come only from .gitignore files at or below the
+            # searched directory, and an explicitly named file is never filtered.
+            use_gitignore = respect_gitignore and not search_base.is_file()
+            anchor = search_base if search_base.is_dir() else search_base.parent
+            rules_by_dir: dict[str, GitignoreRules] = {}
+            if use_gitignore:
+                rules_by_dir[str(anchor)] = GitignoreRules().with_directory(anchor, "")
+            for dirpath, dirnames, filenames in walk_iter:
+                rules = rules_by_dir.get(dirpath) if use_gitignore else None
+                if use_gitignore and rules is None:
+                    rules = GitignoreRules()
+                if not search_base.is_file():
+                    kept: list[str] = []
+                    for d in sorted(dirnames):
+                        if d in _GREP_IGNORE_DIRS:
                             continue
-                        rules_by_dir[str(child)] = rules.with_directory(child, rel_dir)
-                    kept.append(d)
-                dirnames[:] = kept
-            for name in sorted(filenames):
-                fp = Path(dirpath) / name
-                if self._is_denied_extra_root_result(fp):
-                    continue
-                if rules is not None and rules.is_ignored(
-                    fp.relative_to(anchor).as_posix(), is_dir=False
-                ):
-                    continue
-                try:
-                    rel = self._as_repo_rel(fp)
-                except WorkspaceError:
-                    continue
-                if not _path_matches_globs(rel, globs):
-                    continue
-                yield fp, rel
+                        child = Path(dirpath) / d
+                        if active_link is not None and is_excluded(
+                            active_link, child.relative_to(anchor).as_posix()
+                        ):
+                            continue
+                        if self._is_denied_extra_root_result(child):
+                            continue
+                        if rules is not None:
+                            rel_dir = child.relative_to(anchor).as_posix()
+                            if rules.is_ignored(rel_dir, is_dir=True):
+                                continue
+                            rules_by_dir[str(child)] = rules.with_directory(child, rel_dir)
+                        kept.append(d)
+                    dirnames[:] = kept
+                for name in sorted(filenames):
+                    fp = Path(dirpath) / name
+                    if active_link is not None and is_excluded(
+                        active_link, fp.relative_to(anchor).as_posix()
+                    ):
+                        continue
+                    if self._is_denied_extra_root_result(fp):
+                        continue
+                    if rules is not None and rules.is_ignored(
+                        fp.relative_to(anchor).as_posix(), is_dir=False
+                    ):
+                        continue
+                    try:
+                        rel = self._as_repo_rel(fp)
+                    except WorkspaceError:
+                        continue
+                    if not _path_matches_globs(rel, globs):
+                        continue
+                    yield fp, rel
 
     def _grep_python(
         self,
@@ -2043,162 +2213,181 @@ class WorkspaceFileService:
         # Outside the mounted roots (workspace/skills/artifacts) rg must never
         # open a credential file or walk a credential store: post-filtering its
         # output still leaks match counts and triggers TCC prompts.
-        external = self._mounted_read_root(base.resolve()) is None
-        if external:
-            from monkeybot.computer.safety import credential_exclude_globs
-
-            for g in credential_exclude_globs():
-                filter_args.extend(["--iglob", f"!{g}"])
-        # Search from the workspace root as cwd so path-style --glob patterns
-        # (e.g. src/**/*.py) match the same relative paths as the Python walker.
+        base_resolved = base.resolve()
+        at_ws_root = base_resolved == self._root.resolve()
+        external = self._mounted_read_root(base_resolved) is None
+        active_links: list[MountedLink] = []
+        if at_ws_root:
+            active_links = [link for link in self._links_store.links() if link.root_path.exists()]
+        # Build search targets: primary target + any linked roots when searching at workspace root.
+        targets: list[tuple[Path, str, bool, MountedLink | None]] = []
         search_root = self._root.resolve()
-        search_path = base.resolve()
         try:
-            rg_target = search_path.relative_to(search_root).as_posix() or "."
+            rg_target = base_resolved.relative_to(search_root).as_posix() or "."
         except ValueError:
-            rg_target = str(search_path)
-        # ``rg --json`` ignores ``--max-columns``, so ``--max-filesize`` is the only bound
-        # on output size.
-        cmd: list[str] = [
-            rg_bin,
-            "--json",
-            "--max-filesize",
-            str(max_file_bytes),
-            *filter_args,
-        ]
-        if files_only:
-            cmd.extend(["--max-count", "1"])
-        elif context:
-            cmd.extend(["-C", str(context)])
-        if ignore_case:
-            cmd.append("-i")
-        cmd.extend(["--", pattern, rg_target])
-        proc = self._run_rg(cmd, cwd=str(search_root), pattern=pattern)
+            rg_target = str(base_resolved)
+        targets.append((search_root, rg_target, external, None))
+        for link in active_links:
+            if link.kind == "folder":
+                targets.append((link.root_path, ".", True, link))
+            else:
+                targets.append((link.root_path.parent, link.root_path.name, True, link))
 
         matches: list[GrepMatch] = []
         total_match_count = 0
         files_begun = 0
         files_scanned = 0
-        file_lines: dict[int, str] = {}
-        file_matches: list[GrepMatch] = []
-        for line in proc.stdout.splitlines():
-            if not line.strip():
-                continue
-            event = json.loads(line)
-            etype = event.get("type")
-            data = event.get("data") or {}
-            if etype == "begin":
-                # begin is emitted for files with ≥1 match (not every file searched).
-                files_begun += 1
-                file_lines = {}
-                file_matches = []
-            elif etype == "context":
-                ctx_no = data.get("line_number")
-                ctx_lines = data.get("lines") or {}
-                ctx_text = ctx_lines.get("text") if isinstance(ctx_lines, dict) else None
-                if isinstance(ctx_no, int) and isinstance(ctx_text, str):
-                    file_lines[ctx_no] = ctx_text.rstrip("\n\r")
-            elif etype == "end":
-                for pending in file_matches:
-                    _attach_grep_context(pending, file_lines.get, context)
-                file_matches = []
-                file_lines = {}
-            elif etype == "match":
-                path_info = data.get("path") or {}
-                path_text = path_info.get("text") if isinstance(path_info, dict) else None
-                if not isinstance(path_text, str):
-                    continue
-                fp = Path(path_text)
-                if not fp.is_absolute():
-                    fp = self._root / fp
-                if self._is_denied_extra_root_result(fp):
-                    continue
-                lines_info = data.get("lines") or {}
-                text = lines_info.get("text") if isinstance(lines_info, dict) else ""
-                if not isinstance(text, str):
-                    text = ""
-                text = text.rstrip("\n\r")
-                raw_line_no = data.get("line_number")
-                if isinstance(raw_line_no, int):
-                    # Neighbouring matches are context for each other, even when skipped by paging.
-                    file_lines[raw_line_no] = text
-                total_match_count += 1
-                if total_match_count <= offset or len(matches) >= max_matches:
-                    continue
-                try:
-                    rel = self._as_repo_rel(fp.resolve())
-                except WorkspaceError:
-                    continue
-                match_start: int | None = None
-                match_end: int | None = None
-                submatches = data.get("submatches")
-                if isinstance(submatches, list) and submatches:
-                    first = submatches[0]
-                    if isinstance(first, dict):
-                        raw_start = first.get("start")
-                        raw_end = first.get("end")
-                        if isinstance(raw_start, int):
-                            # rg submatches are UTF-8 byte offsets into the line.
-                            end_arg = raw_end if isinstance(raw_end, int) else None
-                            match_start, match_end = _utf8_byte_offsets_to_char_offsets(
-                                text, raw_start, end_arg
-                            )
-                text = _clip_grep_match_line(text, match_start, match_end)
-                line_no = data.get("line_number")
-                if not isinstance(line_no, int):
-                    line_no = 0
-                entry: GrepMatch = {"path": rel, "line": line_no, "text": text}
-                matches.append(entry)
-                if context and not files_only:
-                    file_matches.append(entry)
-            elif etype == "summary":
-                # rg's summary counts every file it saw. Outside the mounted roots
-                # that includes entries our per-result filter dropped, so trust
-                # only our own post-filtered tally there.
-                if not external:
-                    stats = data.get("stats") or {}
-                    searches = stats.get("searches")
-                    if isinstance(searches, int):
-                        files_scanned = searches
-                    matched_lines = stats.get("matched_lines")
-                    if isinstance(matched_lines, int):
-                        total_match_count = matched_lines
-
-        # rg's summary can under-count on some builds. ``--files`` sees the same
-        # candidates as the search (no ``--max-filesize``), so stat is enough to
-        # name oversized and unreadable files without re-reading them.
-        listed = self._run_rg(
-            [rg_bin, "--files", *filter_args, "--", rg_target],
-            cwd=str(search_root),
-            pattern=pattern,
-        )
         oversized: list[str] = []
         unreadable: list[str] = []
         candidates = 0
-        for raw in listed.stdout.splitlines():
-            if not raw:
-                continue
-            listed_path = Path(raw)
-            if not listed_path.is_absolute():
-                listed_path = search_root / listed_path
-            try:
-                resolved = listed_path.resolve()
-            except OSError:
-                resolved = listed_path
-            if self._is_denied_extra_root_result(resolved):
-                continue
-            try:
-                rel = self._as_repo_rel(resolved)
-            except WorkspaceError:
-                continue
-            candidates += 1
-            try:
-                size = resolved.stat().st_size
-            except OSError:
-                unreadable.append(rel)
-                continue
-            if size > max_file_bytes:
-                oversized.append(rel)
+
+        from monkeybot.computer.safety import credential_exclude_globs
+
+        cred_globs = credential_exclude_globs()
+        for t_cwd, t_target, t_external, t_link in targets:
+            t_filter_args = list(filter_args)
+            if t_external:
+                for g in cred_globs:
+                    t_filter_args.extend(["--iglob", f"!{g}"])
+            if t_link is not None and t_link.kind == "folder":
+                for exc in t_link.excludes:
+                    t_filter_args.extend(["--glob", f"!{exc}", "--glob", f"!{exc}/**"])
+            cmd: list[str] = [
+                rg_bin,
+                "--json",
+                "--max-filesize",
+                str(max_file_bytes),
+                *t_filter_args,
+            ]
+            if files_only:
+                cmd.extend(["--max-count", "1"])
+            elif context:
+                cmd.extend(["-C", str(context)])
+            if ignore_case:
+                cmd.append("-i")
+            cmd.extend(["--", pattern, t_target])
+            proc = self._run_rg(cmd, cwd=str(t_cwd), pattern=pattern)
+
+            file_lines: dict[int, str] = {}
+            file_matches: list[GrepMatch] = []
+            for line in proc.stdout.splitlines():
+                if not line.strip():
+                    continue
+                event = json.loads(line)
+                etype = event.get("type")
+                data = event.get("data") or {}
+                if etype == "begin":
+                    files_begun += 1
+                    file_lines = {}
+                    file_matches = []
+                elif etype == "context":
+                    ctx_no = data.get("line_number")
+                    ctx_lines = data.get("lines") or {}
+                    ctx_text = ctx_lines.get("text") if isinstance(ctx_lines, dict) else None
+                    if isinstance(ctx_no, int) and isinstance(ctx_text, str):
+                        file_lines[ctx_no] = ctx_text.rstrip("\n\r")
+                elif etype == "end":
+                    for pending in file_matches:
+                        _attach_grep_context(pending, file_lines.get, context)
+                    file_matches = []
+                    file_lines = {}
+                elif etype == "match":
+                    path_info = data.get("path") or {}
+                    path_text = path_info.get("text") if isinstance(path_info, dict) else None
+                    if not isinstance(path_text, str):
+                        continue
+                    fp = Path(path_text)
+                    if not fp.is_absolute():
+                        fp = t_cwd / fp
+                    resolved_fp = fp.resolve()
+                    if self._is_denied_extra_root_result(resolved_fp):
+                        continue
+                    if t_link is not None and t_link.kind == "folder":
+                        try:
+                            rel_in = resolved_fp.relative_to(t_link.root_path).as_posix()
+                        except ValueError:
+                            continue
+                        if is_excluded(t_link, rel_in):
+                            continue
+                    lines_info = data.get("lines") or {}
+                    text = lines_info.get("text") if isinstance(lines_info, dict) else ""
+                    if not isinstance(text, str):
+                        text = ""
+                    text = text.rstrip("\n\r")
+                    raw_line_no = data.get("line_number")
+                    if isinstance(raw_line_no, int):
+                        file_lines[raw_line_no] = text
+                    total_match_count += 1
+                    if total_match_count <= offset or len(matches) >= max_matches:
+                        continue
+                    try:
+                        rel = self._as_repo_rel(resolved_fp)
+                    except WorkspaceError:
+                        continue
+                    match_start: int | None = None
+                    match_end: int | None = None
+                    submatches = data.get("submatches")
+                    if isinstance(submatches, list) and submatches:
+                        first = submatches[0]
+                        if isinstance(first, dict):
+                            raw_start = first.get("start")
+                            raw_end = first.get("end")
+                            if isinstance(raw_start, int):
+                                end_arg = raw_end if isinstance(raw_end, int) else None
+                                match_start, match_end = _utf8_byte_offsets_to_char_offsets(
+                                    text, raw_start, end_arg
+                                )
+                    text = _clip_grep_match_line(text, match_start, match_end)
+                    line_no = data.get("line_number")
+                    if not isinstance(line_no, int):
+                        line_no = 0
+                    entry: GrepMatch = {"path": rel, "line": line_no, "text": text}
+                    matches.append(entry)
+                    if context and not files_only:
+                        file_matches.append(entry)
+                elif etype == "summary":
+                    if not t_external:
+                        stats = data.get("stats") or {}
+                        searches = stats.get("searches")
+                        if isinstance(searches, int):
+                            files_scanned += searches
+
+            listed = self._run_rg(
+                [rg_bin, "--files", *t_filter_args, "--", t_target],
+                cwd=str(t_cwd),
+                pattern=pattern,
+            )
+            for raw in listed.stdout.splitlines():
+                if not raw:
+                    continue
+                listed_path = Path(raw)
+                if not listed_path.is_absolute():
+                    listed_path = t_cwd / listed_path
+                try:
+                    resolved = listed_path.resolve()
+                except OSError:
+                    resolved = listed_path
+                if self._is_denied_extra_root_result(resolved):
+                    continue
+                if t_link is not None and t_link.kind == "folder":
+                    try:
+                        rel_in = resolved.relative_to(t_link.root_path).as_posix()
+                    except ValueError:
+                        continue
+                    if is_excluded(t_link, rel_in):
+                        continue
+                try:
+                    rel = self._as_repo_rel(resolved)
+                except WorkspaceError:
+                    continue
+                candidates += 1
+                try:
+                    size = resolved.stat().st_size
+                except OSError:
+                    unreadable.append(rel)
+                    continue
+                if size > max_file_bytes:
+                    oversized.append(rel)
         files_scanned = max(
             files_scanned,
             files_begun,
@@ -2240,6 +2429,9 @@ class WorkspaceFileService:
                 return "artifacts" if rel == "." else f"artifacts/{rel}"
             except ValueError:
                 pass
+        linked_rel = self._links_store.as_rel(p.resolve())
+        if linked_rel is not None:
+            return linked_rel
         try:
             rel = p.relative_to(self._root).as_posix()
             return rel or "."

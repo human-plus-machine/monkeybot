@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from monkeybot.core.tools.linked_roots import LinkedRootsStore, default_links_file, is_excluded
 from monkeybot.core.tools.workspace_service import WorkspaceError, WorkspaceFileService
 
 logger = logging.getLogger(__name__)
@@ -317,8 +318,20 @@ def _capture_preimages(
 class ChangeStore:
     """Blob store + append-only log for one workspace."""
 
-    def __init__(self, workspace_root: Path) -> None:
+    def __init__(
+        self,
+        workspace_root: Path,
+        *,
+        links_file: Path | None = None,
+        links_store: LinkedRootsStore | None = None,
+    ) -> None:
         self.root = Path(workspace_root).resolve()
+        if links_store is not None:
+            self._links_store = links_store
+        elif links_file is not None:
+            self._links_store = LinkedRootsStore(links_file)
+        else:
+            self._links_store = LinkedRootsStore(default_links_file())
 
     def _base(self) -> Path:
         return self.root / ".monkeybot" / "changes"
@@ -359,14 +372,19 @@ class ChangeStore:
         preimages = [
             pre
             for pre in preimages
-            if _within(self.root, pre.path) is not None
-            and (pre.from_path is None or _within(self.root, pre.from_path) is not None)
+            if _within(self.root, pre.path, self._links_store) is not None
+            and (
+                pre.from_path is None
+                or _within(self.root, pre.from_path, self._links_store) is not None
+            )
         ]
         if not preimages:
             return ()
         with _lock_for(self.root):
             for pre in preimages:
-                located = _resolve_existing(self.root, pre.path)
+                located = _within(self.root, pre.path, self._links_store)
+                if located is None:
+                    continue
                 after_sha, after, after_text, after_large = _fingerprint(located)
                 too_large = pre.too_large or after_large
                 is_text = pre.is_text and after_text and not too_large
@@ -477,7 +495,7 @@ class ChangeStore:
             conflicts: list[str] = []
             if not force:
                 for path, group in grouped.items():
-                    if not _matches_expected(self.root, path, group[-1]):
+                    if not _matches_expected(self.root, path, group[-1], self._links_store):
                         conflicts.append(path)
             if conflicts:
                 raise ChangeRevertError("conflict", conflicts)
@@ -623,7 +641,7 @@ class ChangeStore:
             handle.write(json.dumps(note, ensure_ascii=False) + "\n")
 
     def _restore(self, session_id: str, path: str, earliest: dict[str, object]) -> None:
-        current = _within(self.root, path)
+        current = _within(self.root, path, self._links_store)
         if current is None:
             # Fail closed: never mark a change reverted that we did not restore
             # (a pre-fix log can hold absolute out-of-workspace paths).
@@ -633,7 +651,7 @@ class ChangeStore:
         from_path = earliest.get("from_path")
         target = current
         if action == "move" and isinstance(from_path, str):
-            source = _within(self.root, from_path)
+            source = _within(self.root, from_path, self._links_store)
             if source is None:
                 raise ChangeRevertError("conflict", [path])
             target = source
@@ -650,9 +668,14 @@ class ChangeStore:
             raise ChangeRevertError("too_large", [path])
         data = blob.read_bytes()
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(target.suffix + ".change_tmp")
-        tmp.write_bytes(data)
-        tmp.replace(target)
+        if target.exists():
+            # Write in place so permissions/inodes stay intact and cross-device
+            # linked folders never hit EXDEV.
+            target.write_bytes(data)
+        else:
+            tmp = target.with_suffix(target.suffix + ".change_tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
         if action == "move" and current.is_file() and current != target:
             trash = self._trash_dir(session_id, earliest.get("change_id"))
             trash.mkdir(parents=True, exist_ok=True)
@@ -675,10 +698,32 @@ def _resolve_existing(root: Path, rel: str) -> Path:
     return root / rel
 
 
-def _within(root: Path, rel: str) -> Path | None:
-    """``rel`` resolved under ``root``, or None when it leaves the workspace."""
+def _within(root: Path, rel: str, links_store: LinkedRootsStore | None = None) -> Path | None:
+    """``rel`` resolved under ``root`` (or a registered linked root), or None if it escapes."""
     if not rel or "\x00" in rel or rel.startswith(("/", "\\")):
         return None
+    parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
+    if not parts or ".." in parts:
+        return None
+    if links_store is not None:
+        link = links_store.by_name().get(parts[0])
+        if link is not None:
+            if link.kind == "file":
+                if len(parts) > 1:
+                    return None
+                return link.root_path
+            rel_in_link = "/".join(parts[1:])
+            if rel_in_link and is_excluded(link, rel_in_link):
+                return None
+            link_resolved = link.root_path.resolve()
+            candidate = (
+                link_resolved.joinpath(*parts[1:]) if parts[1:] else link_resolved
+            ).resolve()
+            try:
+                candidate.relative_to(link_resolved)
+            except ValueError:
+                return None
+            return candidate
     root_resolved = root.resolve()
     candidate = (root_resolved / rel).resolve()
     try:
@@ -688,9 +733,14 @@ def _within(root: Path, rel: str) -> Path | None:
     return candidate
 
 
-def _matches_expected(root: Path, path: str, latest: dict[str, object]) -> bool:
+def _matches_expected(
+    root: Path,
+    path: str,
+    latest: dict[str, object],
+    links_store: LinkedRootsStore | None = None,
+) -> bool:
     expected = latest.get("after_sha")
-    fp = _within(root, path)
+    fp = _within(root, path, links_store)
     if fp is None:
         return False
     if not isinstance(expected, str) or not expected:
@@ -830,7 +880,7 @@ def commit_file_changes(
     if not preimages:
         return ()
     try:
-        return ChangeStore(workspace.repo_root).commit(
+        return ChangeStore(workspace.repo_root, links_store=workspace.links_store).commit(
             session_id,
             preimages,
             request_id=request_id,
