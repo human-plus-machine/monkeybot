@@ -2467,6 +2467,7 @@ class CoreToolExecutor(ToolExecutorPort):
         if not isinstance(self._terminal, SandboxExecutor):
             # The container mounts only the workspace: a granted host folder
             # would be accepted here and then be missing inside it.
+            roots.extend(self._workspace.linked_folder_roots())
             roots.extend(self._granted_command_paths(ctx))
         for extra in (Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")):
             if extra.is_dir():
@@ -2497,7 +2498,12 @@ class CoreToolExecutor(ToolExecutorPort):
         read_write: list[Path] = [
             self._workspace.repo_root,
             toolchain_cache_directory(self._workspace.repo_root),
+            *self._workspace.linked_folder_roots(),
         ]
+        for linked_file in (
+            link.root_path for link in self._workspace.links_store.links() if link.kind == "file"
+        ):
+            read_write.append(linked_file)
         if self._artifacts_path is not None:
             read_write.append(self._artifacts_path)
         if self._memory is not None:
@@ -2689,7 +2695,10 @@ class CoreToolExecutor(ToolExecutorPort):
                 # runs in a container that already isolates the host filesystem.
                 jail_roots = self._jail_roots(ctx, cmd)
                 execute_kwargs["jail_roots"] = jail_roots
-                execute_kwargs["extra_allowed_paths"] = self._granted_command_paths(ctx)
+                execute_kwargs["extra_allowed_paths"] = [
+                    *self._workspace.linked_all_roots(),
+                    *self._granted_command_paths(ctx),
+                ]
                 # Host processes only: a sandbox container has its own memory limit.
                 guard_cfg = ctx.config.wsp.memory_guard if ctx.config is not None else None
                 if guard_cfg is not None and guard_cfg.enabled:
