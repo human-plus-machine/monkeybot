@@ -2131,7 +2131,12 @@ class CoreToolExecutor(ToolExecutorPort):
                 self._note_forgotten(str(entry["from"]))
 
     def _tool_list_skills(self, ctx: TurnContext) -> tuple[str | None, str | None]:
-        rows = [{"name": s.name, "description": s.description} for s in ctx.skills]
+        invoked_name = ctx.invoked_skill.name if ctx.invoked_skill is not None else None
+        rows = [
+            {"name": s.name, "description": s.description}
+            for s in ctx.skills
+            if not s.disable_model_invocation or s.name == invoked_name
+        ]
         return (
             _j(
                 {

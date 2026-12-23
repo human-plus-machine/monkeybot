@@ -398,6 +398,46 @@ def test_skills_section_lists_description_and_handles_edge_cases() -> None:
     assert len(skills_block[2]) < 230
 
 
+def test_skills_section_hides_disable_model_invocation_skills() -> None:
+    ctx = _minimal_ctx(
+        skills=[
+            SkillRef(name="visible", description="Auto skill"),
+            SkillRef(name="deploy", description="Manual deploy", disable_model_invocation=True),
+        ],
+    )
+    parts = compose_volatile_tail_parts(ctx)
+    assert "- visible — Auto skill" in parts["skills"]
+    assert "deploy" not in parts["skills"]
+
+
+def test_skills_section_empty_when_all_skills_disable_model_invocation() -> None:
+    ctx = _minimal_ctx(
+        skills=[
+            SkillRef(name="deploy", description="Manual deploy", disable_model_invocation=True),
+        ],
+    )
+    parts = compose_volatile_tail_parts(ctx)
+    assert parts["skills"] == ""
+    assert "\n\n## Skills\n" not in compose_system_prompt(ctx)
+
+
+def test_disabled_skills_do_not_consume_description_budget() -> None:
+    hidden = [
+        SkillRef(
+            name=f"hidden-{i}",
+            description="x" * 180,
+            disable_model_invocation=True,
+        )
+        for i in range(40)
+    ]
+    ctx = _minimal_ctx(
+        skills=[*hidden, SkillRef(name="visible", description="Still keeps its description")],
+    )
+    parts = compose_volatile_tail_parts(ctx)
+    assert "- visible — Still keeps its description" in parts["skills"]
+    assert "hidden-" not in parts["skills"]
+
+
 def _todo_body(ctx: object) -> str:
     from monkeybot.core.context import TurnContext
 
