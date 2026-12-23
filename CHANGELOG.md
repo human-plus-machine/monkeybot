@@ -6,6 +6,26 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Core
+
+#### Added
+
+- Support symlinked linked roots and sibling runtime directories for unified workspace access (`linked_roots.py`, `WorkspaceFileService`, `PathGrantInspector`, and `ChangeRecorder`).
+
+#### Fixed
+
+- Allow single-file `~` and absolute roots in `grep`, and add the `not_a_directory` tool error code.
+
+### Browser MCP
+
+#### Changed
+
+- Reformatted sources and tests to satisfy `ruff format`.
+
+#### Fixed
+
+- Raise dependency floors to `mcp>=1.30.0,<2` and `pillow>=13` (with a uv override for `browser-harness`) and relock transitive fixes for Dependabot advisories.
+
 ## [cli v0.16.1] - 2026-12-21
 
 ### Changed
