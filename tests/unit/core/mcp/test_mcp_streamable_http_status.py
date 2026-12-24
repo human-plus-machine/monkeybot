@@ -84,11 +84,11 @@ async def test_http_error_on_initialize_fails_the_connect(status: int, reason: s
 
 @pytest.mark.asyncio
 async def test_http_404_on_initialize_is_session_terminated() -> None:
-    """404 is the one status the SDK turns into a JSON-RPC error for the waiter."""
+    """404 on initialize (no session yet) maps to Not Found in mcp 2.x."""
     server, port = await _serve(404, "Not Found")
     client = MCPClient()
     try:
-        with pytest.raises(MCPConnectionError, match="Session terminated"):
+        with pytest.raises(MCPConnectionError, match="Not Found|Session terminated"):
             await asyncio.wait_for(
                 client.connect_streamable_http("missing", f"http://127.0.0.1:{port}/mcp"),
                 5,

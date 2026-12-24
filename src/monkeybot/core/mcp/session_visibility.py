@@ -104,6 +104,20 @@ class MCPSessionVisibility:
     hidden: set[str] = field(default_factory=set)
     _idle: dict[str, int] = field(default_factory=dict)
     _pending_note: str = ""
+    _seeded_deferred: set[str] = field(default_factory=set)
+
+    def apply_initial_deferred(self, servers: Iterable[str]) -> None:
+        """Hide ``deferTools`` servers once on initial session setup.
+
+        A server that was already seeded and later activated via ``record_use``
+        stays visible until normal idle hiding kicks in.
+        """
+        for name in servers:
+            if not name or name in self._seeded_deferred:
+                continue
+            self._seeded_deferred.add(name)
+            self.hidden.add(name)
+            self._idle[name] = 0
 
     def idle_count(self, server: str) -> int:
         """Inner turns this server has been offered without use. Hidden servers read 0."""
@@ -134,6 +148,7 @@ class MCPSessionVisibility:
         """Reset ``server`` and show it again. ``enable_mcp`` and voice calls do this."""
         if not server:
             return
+        self._seeded_deferred.add(server)
         self._idle[server] = 0
         self.hidden.discard(server)
 

@@ -3,13 +3,15 @@
   "kind": "mcp",
   "server": "fixture",
   "sdk": {
-    "mcp": "1.30.0"
+    "mcp": "2.4.1"
   },
   "tools_list": {
     "request": {
       "method": "tools/list"
     },
     "response": {
+      "ttlMs": 0,
+      "cacheScope": "private",
       "tools": [
         {
           "name": "echo",
@@ -17,35 +19,31 @@
           "inputSchema": {
             "properties": {
               "text": {
-                "title": "Text",
                 "type": "string"
               }
             },
             "required": [
               "text"
             ],
-            "title": "echoArguments",
             "type": "object"
           },
           "outputSchema": {
             "properties": {
               "result": {
-                "title": "Result",
                 "type": "string"
               }
             },
             "required": [
               "result"
             ],
-            "title": "echoOutput",
             "type": "object"
           }
         }
-      ]
+      ],
+      "resultType": "complete"
     }
   },
   "server_capabilities": {
-    "experimental": {},
     "prompts": {
       "listChanged": false
     },
@@ -77,7 +75,8 @@
       "structuredContent": {
         "result": "echo: ping"
       },
-      "isError": false
+      "isError": false,
+      "resultType": "complete"
     }
   },
   "expected": {
@@ -88,14 +87,12 @@
         "input_schema": {
           "properties": {
             "text": {
-              "title": "Text",
               "type": "string"
             }
           },
           "required": [
             "text"
           ],
-          "title": "echoArguments",
           "type": "object"
         }
       }
@@ -103,7 +100,8 @@
     "capabilities": {
       "tools": true,
       "resources": true,
-      "prompts": true
+      "prompts": true,
+      "skills": false
     },
     "result_text": "echo: ping"
   }

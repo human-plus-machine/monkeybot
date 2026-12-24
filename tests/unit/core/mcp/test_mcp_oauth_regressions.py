@@ -12,6 +12,7 @@ from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 
 import httpx
+import httpx2
 import pytest
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
@@ -38,14 +39,31 @@ def _free_port() -> int:
 
 
 def _route_async_clients(monkeypatch: pytest.MonkeyPatch, handler) -> None:
-    """Send every ``httpx.AsyncClient`` built inside oauth_flow through ``handler``."""
+    """Send every ``httpx`` / ``httpx2`` ``AsyncClient`` built inside oauth_flow through ``handler``."""
     real_client = httpx.AsyncClient
+    real_client2 = httpx2.AsyncClient
 
     def factory(*args, **kwargs):
         kwargs["transport"] = httpx.MockTransport(handler)
         return real_client(*args, **kwargs)
 
+    async def handler2(request: httpx2.Request) -> httpx2.Response:
+        res = handler(request)
+        if asyncio.iscoroutine(res):
+            res = await res
+        return httpx2.Response(
+            res.status_code,
+            headers=dict(res.headers),
+            content=res.content,
+            request=request,
+        )
+
+    def factory2(*args, **kwargs):
+        kwargs["transport"] = httpx2.MockTransport(handler2)
+        return real_client2(*args, **kwargs)
+
     monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.setattr(httpx2, "AsyncClient", factory2)
 
 
 async def _seed(
@@ -258,7 +276,7 @@ async def test_concurrent_401s_share_one_refresh(tmp_path, monkeypatch: pytest.M
 
     async def call() -> int:
         auth = StoredBearerAuth(FileTokenStorage(tmp_path, MCP_URL))
-        async with httpx.AsyncClient(auth=auth) as client:
+        async with httpx2.AsyncClient(auth=auth) as client:
             return (await client.get(MCP_URL)).status_code
 
     assert await asyncio.gather(call(), call()) == [200, 200]
@@ -277,7 +295,7 @@ async def test_retry_that_is_still_401_is_needs_auth(
 
     _route_async_clients(monkeypatch, handler)
     auth = StoredBearerAuth(FileTokenStorage(tmp_path, MCP_URL))
-    async with httpx.AsyncClient(auth=auth) as client:
+    async with httpx2.AsyncClient(auth=auth) as client:
         with pytest.raises(MCPAuthError, match="sign in"):
             await client.get(MCP_URL)
 

@@ -67,7 +67,7 @@ def _note_registry_mutation(
     """Accumulate MCP / loops registry mutation flags after a successful tool call."""
     if tool_result.error is not None:
         return mcp_mutated, loops_mutated
-    if call.name in MCP_REGISTRY_MUTATING_TOOLS:
+    if call.name in MCP_REGISTRY_MUTATING_TOOLS or tool_result.mcp_registry_mutated:
         mcp_mutated = True
     if call.name in LOOPS_REGISTRY_MUTATING_TOOLS:
         loops_mutated = True

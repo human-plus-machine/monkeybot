@@ -14,6 +14,28 @@ def normalize_catalog_mcp_names(names: Sequence[str] | None) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class MCPSkillFile:
+    """One file listed in an MCP skill manifest (``io.modelcontextprotocol/skills``)."""
+
+    path: str
+    uri: str
+    mime_type: str = "text/markdown"
+    size: int | None = None
+    digest: str | None = None
+
+
+@dataclass(frozen=True)
+class MCPSkillEntry:
+    """Skill metadata returned by ``skills/list`` / ``skills/get``."""
+
+    server: str
+    uri: str
+    name: str
+    description: str
+    files: tuple[MCPSkillFile, ...] = ()
+
+
+@dataclass(frozen=True)
 class MCPCatalogApplyResult:
     """Outcome of a live catalog diff (untouched children stay up)."""
 
@@ -68,6 +90,22 @@ class MCPClientPort(Protocol):
 
     def all_tools(self) -> list[ToolDef]:
         """Aggregate tool list for the provider / tool-calling layer (sync snapshot)."""
+        ...
+
+    def all_skills(self) -> list[MCPSkillEntry]:
+        """Aggregate MCP skills discovered via ``io.modelcontextprotocol/skills``."""
+        ...
+
+    def deferred_server_names(self) -> frozenset[str]:
+        """Connected/catalogued servers configured with ``deferTools: true``."""
+        ...
+
+    async def list_skills(self, server_name: str | None = None) -> list[dict[str, Any]]:
+        """List MCP skills from one or all connected servers."""
+        ...
+
+    async def read_skill(self, server_name: str, name_or_uri: str) -> dict[str, Any]:
+        """Read and verify an MCP skill's ``SKILL.md`` via ``resources/read``."""
         ...
 
     def catalog_names(self) -> list[str]:

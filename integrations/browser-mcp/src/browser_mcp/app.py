@@ -1,4 +1,4 @@
-"""FastMCP instance, tool-lock, and the public-error wrapper."""
+"""MCPServer instance, tool-lock, and the public-error wrapper."""
 
 from __future__ import annotations
 
@@ -9,15 +9,28 @@ from dataclasses import dataclass
 from typing import Any, ParamSpec
 
 import anyio
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
 from browser_mcp import backend, chat_context, chat_scope, in_app_cdp, perf, results, tab_ops, tabs
 from browser_mcp.observe import resolve_action_observe
 
 _P = ParamSpec("_P")
 
-mcp = FastMCP(
+
+class _ChatScopeMiddleware:
+    """Expose request ``_meta`` via ``chat_scope`` for the duration of an MCP request."""
+
+    async def __call__(self, ctx: Any, call_next: Any) -> Any:
+        token = chat_scope.enter_request_meta(getattr(ctx, "meta", None))
+        try:
+            return await call_next(ctx)
+        finally:
+            chat_scope.leave_request_meta(token)
+
+
+mcp = MCPServer(
     "browser",
+    middleware=[_ChatScopeMiddleware()],
     instructions=(
         "Real-browser control via CDP (browser-harness). Use browser_* tools for web tasks.\n"
         "\n"
