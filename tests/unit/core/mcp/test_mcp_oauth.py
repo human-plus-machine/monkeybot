@@ -6,6 +6,7 @@ import json
 import stat
 
 import httpx
+import httpx2
 import pytest
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from pydantic import AnyUrl
@@ -173,12 +174,12 @@ async def test_stored_bearer_sends_the_access_token(tmp_path) -> None:
     storage = FileTokenStorage(tmp_path, "https://mcp.example.com/mcp")
     await storage.set_tokens(OAuthToken(access_token="access"))
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.headers["authorization"] == "Bearer access"
-        return httpx.Response(200, json={"ok": True})
+        return httpx2.Response(200, json={"ok": True})
 
     auth = StoredBearerAuth(storage)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=auth) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), auth=auth) as client:
         response = await client.get("https://mcp.example.com/mcp")
     assert response.status_code == 200
 

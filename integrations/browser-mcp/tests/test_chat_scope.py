@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from browser_mcp import app, backend, chat_context, chat_scope, in_app_cdp, tabs
-from mcp.types import RequestParams
+from mcp.types import RequestParamsMeta
 
 
 @pytest.fixture(autouse=True)
@@ -50,24 +50,26 @@ def _install_in_app_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     return helpers
 
 
-def test_current_thread_id_from_meta_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
-    meta = RequestParams.Meta.model_validate(
-        {"monkeybot": {"thread_id": "sess-1", "request_id": "r", "run_id": None}}
-    )
-    monkeypatch.setattr(app.mcp, "get_context", lambda: _request_ctx(meta))
-    assert chat_scope.current_thread_id() == "sess-1"
+def test_current_thread_id_from_meta_attribute() -> None:
+    meta: RequestParamsMeta = {
+        "monkeybot": {"thread_id": "sess-1", "request_id": "r", "run_id": None}
+    }  # type: ignore[typeddict-unknown-key]
+    token = chat_scope.enter_request_meta(meta)
+    try:
+        assert chat_scope.current_thread_id() == "sess-1"
+    finally:
+        chat_scope.leave_request_meta(token)
 
 
-def test_current_thread_id_absent_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(app.mcp, "get_context", lambda: _request_ctx(SimpleNamespace()))
-    assert chat_scope.current_thread_id() is None
+def test_current_thread_id_absent_is_none() -> None:
+    token = chat_scope.enter_request_meta(SimpleNamespace())
+    try:
+        assert chat_scope.current_thread_id() is None
+    finally:
+        chat_scope.leave_request_meta(token)
 
 
-def test_current_thread_id_outside_request_is_none(monkeypatch: pytest.MonkeyPatch) -> None:
-    def _boom() -> None:
-        raise LookupError("Context is not available outside of a request")
-
-    monkeypatch.setattr(app.mcp, "get_context", _boom)
+def test_current_thread_id_outside_request_is_none() -> None:
     assert chat_scope.current_thread_id() is None
 
 

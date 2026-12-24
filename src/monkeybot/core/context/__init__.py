@@ -96,16 +96,21 @@ class SkillRef:
     """Discovered skill metadata for prompting and listing.
 
     Attributes:
-        name: Directory name under the skills root.
+        name: Directory name under the skills root (or MCP skill name).
         description: First instructional line from SKILL.md (after optional frontmatter).
         disable_model_invocation: When True, hide the skill from automatic model
             discovery (``## Skills`` and ``list_skills``); only explicit user
             ``/slug`` invocation activates it.
+        mcp_server: Owning MCP server name when the skill is served via
+            ``io.modelcontextprotocol/skills``; ``None`` for local disk skills.
+        mcp_uri: Canonical skill URI (e.g. ``skill://spaces/routines``) for MCP skills.
     """
 
     name: str
     description: str
     disable_model_invocation: bool = False
+    mcp_server: str | None = None
+    mcp_uri: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1552,6 +1557,29 @@ async def build_context(
         for name in type_names
     )
     await mcp_client.wait_until_ready()
+    if mcp_visibility is not None:
+        deferred_fn = getattr(mcp_client, "deferred_server_names", None)
+        if callable(deferred_fn):
+            mcp_visibility.apply_initial_deferred(deferred_fn())
+    all_skills_fn = getattr(mcp_client, "all_skills", None)
+    if callable(all_skills_fn):
+        existing_names = {s.name for s in skills}
+        allowed_names = {name for name in skill_names if name} if skill_names is not None else None
+        for entry in all_skills_fn():
+            if entry.name in existing_names:
+                continue
+            if allowed_names is not None and entry.name not in allowed_names:
+                continue
+            skills.append(
+                SkillRef(
+                    name=entry.name,
+                    description=entry.description,
+                    mcp_server=entry.server,
+                    mcp_uri=entry.uri,
+                )
+            )
+            existing_names.add(entry.name)
+        skills.sort(key=lambda s: s.name)
     catalog_names = normalize_catalog_mcp_names(mcp_client.catalog_names())
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
 

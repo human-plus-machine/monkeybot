@@ -41,6 +41,7 @@ from monkeybot.core.context import (
     SCHEDULED_LOOP_TOOL_DEFS,
     CustomTool,
     LoopsToolRegistry,
+    SkillRef,
     TurnContext,
 )
 from monkeybot.core.context.secret_egress import SecretScanner, get_scanner
@@ -231,6 +232,24 @@ def _hidden_mcp_server_error(ctx: TurnContext, server: str | None) -> str | None
         f"Call enable_mcp with name {server!r} to restore it.",
         {"server": server},
     )
+
+
+def _match_mcp_skill_path(raw_path: str | None, ctx: TurnContext) -> SkillRef | None:
+    """Resolve virtual ``skills/<slug>/SKILL.md`` (or ``skills/<slug>``) to an MCP-hosted skill."""
+    if not raw_path:
+        return None
+    normalized = raw_path.strip().replace("\\", "/").removeprefix("./").rstrip("/")
+    if not normalized.startswith("skills/"):
+        return None
+    parts = [p for p in normalized.split("/") if p]
+    if len(parts) == 2 or (len(parts) == 3 and parts[2].lower() == "skill.md"):
+        slug = parts[1]
+    else:
+        return None
+    for skill in ctx.skills:
+        if skill.mcp_server is not None and skill.name == slug:
+            return skill
+    return None
 
 
 def _record_mcp_use(ctx: TurnContext, server: str) -> None:
@@ -1463,6 +1482,9 @@ class CoreToolExecutor(ToolExecutorPort):
                 )
                 return cast(ToolExecutionResult, loaded)
             if name == "read_file":
+                mcp_skill = _match_mcp_skill_path(_str_arg(args, "path", "file_path", "file"), ctx)
+                if mcp_skill is not None:
+                    return await self._tool_read_mcp_skill(mcp_skill, ctx)
                 result_text, err_text = await self._off_loop(
                     self._tool_read_file, args, ctx, workspace=workspace, cancel=cancel
                 )
@@ -2132,11 +2154,17 @@ class CoreToolExecutor(ToolExecutorPort):
 
     def _tool_list_skills(self, ctx: TurnContext) -> tuple[str | None, str | None]:
         invoked_name = ctx.invoked_skill.name if ctx.invoked_skill is not None else None
-        rows = [
-            {"name": s.name, "description": s.description}
-            for s in ctx.skills
-            if not s.disable_model_invocation or s.name == invoked_name
-        ]
+        rows: list[dict[str, Any]] = []
+        for s in ctx.skills:
+            if s.disable_model_invocation and s.name != invoked_name:
+                continue
+            row: dict[str, Any] = {"name": s.name, "description": s.description}
+            if s.mcp_server is not None:
+                row["source"] = "mcp"
+                row["server"] = s.mcp_server
+                if s.mcp_uri is not None:
+                    row["uri"] = s.mcp_uri
+            rows.append(row)
         return (
             _j(
                 {
@@ -2149,6 +2177,74 @@ class CoreToolExecutor(ToolExecutorPort):
             ),
             None,
         )
+
+    async def _tool_read_mcp_skill(self, skill: SkillRef, ctx: TurnContext) -> ToolExecutionResult:
+        """Read an MCP-hosted skill via ``resources/read`` + digest check, and unhide its server."""
+        server_name = skill.mcp_server
+        if not server_name:
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "runtime",
+                    f"Skill {skill.name!r} has no MCP server binding.",
+                    "Call list_skills to inspect available skills.",
+                )
+            )
+        if not self._mcp.is_connected(server_name):
+            try:
+                await self._mcp.connect_from_catalog(server_name)
+            except (MCPDiagnosticError, MCPConnectionError) as exc:
+                return ToolExecutionResult.err(
+                    _built_in_tool_error(
+                        "runtime",
+                        str(exc),
+                        f"Check that MCP server {server_name!r} is running and configured.",
+                    )
+                )
+        read_skill_fn = getattr(self._mcp, "read_skill", None)
+        if not callable(read_skill_fn):
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "runtime",
+                    f"MCP client does not support reading skill {skill.name!r} from {server_name!r}.",
+                    "Use read_mcp_resource or enable_mcp instead.",
+                )
+            )
+        try:
+            loaded = await read_skill_fn(server_name, skill.mcp_uri or skill.name)
+        except (MCPDiagnosticError, MCPServerNotConnectedError) as exc:
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "runtime",
+                    str(exc),
+                    f"Verify MCP server {server_name!r} is connected and exposes this skill.",
+                )
+            )
+        except Exception as exc:
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "runtime",
+                    f"Failed to read MCP skill {skill.name!r}: {exc}",
+                    f"Retry or inspect MCP server {server_name!r}.",
+                )
+            )
+        vis = ctx.mcp_visibility
+        was_hidden = vis is not None and vis.is_hidden(server_name)
+        has_prefix = any(t.name.startswith(f"{server_name}__") for t in ctx.tools)
+        _record_mcp_use(ctx, server_name)
+        mutated = was_hidden or not has_prefix
+        payload: dict[str, Any] = {
+            "path": f"skills/{skill.name}/SKILL.md",
+            "source": "mcp",
+            "server": server_name,
+            "uri": loaded.get("uri"),
+            "content": loaded.get("text", ""),
+        }
+        if mutated:
+            payload["note"] = (
+                f"MCP server `{server_name}` tools are now active and available on the next model step."
+            )
+        res = ToolExecutionResult.ok_text(_j(payload))
+        return replace(res, mcp_registry_mutated=mutated)
 
     def _skills_argv(self, argv: list[str]) -> list[str]:
         """Point ``skills/...`` arguments at the read-only skills root, as the file tools do.
@@ -3101,23 +3197,37 @@ class CoreToolExecutor(ToolExecutorPort):
             return (None, str(exc))
         status_snap = self._mcp.status(sname)
         _record_mcp_use(ctx, sname)
+        skills_rows: list[dict[str, Any]] = []
+        list_skills_fn = getattr(self._mcp, "list_skills", None)
+        if callable(list_skills_fn):
+            try:
+                skills_rows = [
+                    {
+                        "name": row.get("name"),
+                        "description": row.get("description", ""),
+                        "uri": row.get("uri"),
+                        "path": f"skills/{row.get('name')}/SKILL.md",
+                    }
+                    for row in await list_skills_fn(sname)
+                    if row.get("name")
+                ]
+            except Exception:
+                logger.debug("enable_mcp list_skills skipped for %s", sname, exc_info=True)
         logger.info(
             "enable_mcp ok %s",
-            kv(server=sname, already_connected=already, tools=len(defs)),
+            kv(server=sname, already_connected=already, tools=len(defs), skills=len(skills_rows)),
         )
-        return (
-            _j(
-                {
-                    "ok": True,
-                    "server": sname,
-                    "status": status_snap,
-                    "already_connected": already,
-                    "tools": [{"name": t.name, "description": t.description} for t in defs],
-                    "note": "New tools apply on the next model step this turn.",
-                }
-            ),
-            None,
-        )
+        response_body: dict[str, Any] = {
+            "ok": True,
+            "server": sname,
+            "status": status_snap,
+            "already_connected": already,
+            "tools": [{"name": t.name, "description": t.description} for t in defs],
+            "note": "New tools apply on the next model step this turn.",
+        }
+        if skills_rows:
+            response_body["skills"] = skills_rows
+        return (_j(response_body), None)
 
     async def _tool_disable_mcp(self, args: dict[str, Any]) -> tuple[str | None, str | None]:
         sname = _str_arg(args, "name")

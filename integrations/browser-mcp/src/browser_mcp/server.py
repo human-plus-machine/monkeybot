@@ -24,7 +24,7 @@ def tool_surface() -> dict[str, object]:
             {
                 "name": t.name,
                 "description": t.description,
-                "inputSchema": t.inputSchema,
+                "inputSchema": getattr(t, "input_schema", None) or getattr(t, "inputSchema", None),
             }
             for t in sorted(tools, key=lambda t: t.name)
         ],
