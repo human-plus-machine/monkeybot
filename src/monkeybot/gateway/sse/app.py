@@ -1505,15 +1505,8 @@ class GatewayLoopPort:
 
         cancel_event = asyncio.Event()
         bus.turn_cancel_event = cancel_event
-
-        async def _watch_cancel() -> None:
-            while True:
-                if bus.cancel_requested_for == request_id:
-                    cancel_event.set()
-                    return
-                await asyncio.sleep(0.05)
-
-        watcher = asyncio.create_task(_watch_cancel())
+        if bus.cancel_requested_for == request_id:
+            cancel_event.set()
 
         executor: CoreToolExecutor | None = None
         in_flight = False
@@ -1825,9 +1818,6 @@ class GatewayLoopPort:
                     if transcript_writer is not None:
                         await transcript_writer.write_event(killed_event)
                     await bus.publish_data(event_to_json(killed_event))
-            watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await watcher
             bus.cancel_requested_for = None
             bus.turn_cancel_event = None
 

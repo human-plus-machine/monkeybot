@@ -174,6 +174,7 @@ def _notification_type_from_wire(
 class ContentBlock(ABC):
     """Abstract base for all typed blocks (see subclasses for variants)."""
 
+    __slots__ = ()
     TYPE: ClassVar[str]
 
     @abstractmethod
@@ -200,7 +201,7 @@ class ContentBlock(ABC):
         return cls._from_dict_payload(d)
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolConfirmationAction:
     """Tool confirmation payload for :class:`ActionRequired`."""
 
@@ -211,7 +212,7 @@ class ToolConfirmationAction:
     prompt: str | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ElicitationAction:
     """Elicitation request payload for :class:`ActionRequired`."""
 
@@ -221,7 +222,7 @@ class ElicitationAction:
     requested_schema: dict[str, object]
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ElicitationResponseAction:
     """Elicitation response payload for :class:`ActionRequired`."""
 
@@ -245,7 +246,7 @@ SystemNotificationType = Literal[
 ]
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Text(ContentBlock):
     """Plain text segment."""
 
@@ -267,7 +268,7 @@ class Text(ContentBlock):
 IMAGE_TOKEN_ESTIMATE = 2000
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Image(ContentBlock):
     """Base64 image payload."""
 
@@ -295,7 +296,7 @@ class Image(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class File(ContentBlock):
     """Base64 document payload (e.g. PDF)."""
 
@@ -323,7 +324,7 @@ class File(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class AttachmentRef(ContentBlock):
     """Reference to a session-scoped uploaded attachment (client / pre-freeze user turn)."""
 
@@ -351,7 +352,7 @@ class AttachmentRef(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class AttachmentDescriptor(ContentBlock):
     """Structured attachment metadata for SSE/UI (not persisted in history)."""
 
@@ -382,7 +383,7 @@ class AttachmentDescriptor(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolRequest(ContentBlock):
     """Model-issued tool invocation request.
 
@@ -421,7 +422,7 @@ class ToolRequest(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolResponse(ContentBlock):
     """Tool execution result as nested content blocks."""
 
@@ -450,7 +451,7 @@ class ToolResponse(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolConfirmationRequest(ContentBlock):
     """Request for user confirmation before running a tool."""
 
@@ -481,7 +482,7 @@ class ToolConfirmationRequest(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class FrontendToolRequest(ContentBlock):
     """Tool request directed at frontend tooling."""
 
@@ -512,7 +513,7 @@ class FrontendToolRequest(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Thinking(ContentBlock):
     """Model reasoning text (opaque to most consumers)."""
 
@@ -538,7 +539,7 @@ class Thinking(ContentBlock):
         return cls(thinking=thinking, signature=signature)
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class RedactedThinking(ContentBlock):
     """Opaque redacted reasoning blob."""
 
@@ -553,7 +554,7 @@ class RedactedThinking(ContentBlock):
         return cls(data=_require_str(payload, "data", context="RedactedThinking"))
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class SystemNotification(ContentBlock):
     """System-originated notification block."""
 
@@ -581,7 +582,7 @@ class SystemNotification(ContentBlock):
         )
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ActionRequired(ContentBlock):
     """User or UI must take action (sub-tagged by ``data.actionType``)."""
 

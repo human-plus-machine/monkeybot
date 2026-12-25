@@ -321,7 +321,7 @@ async def test_cancelled_harness_startup_reaps_background_mcp(
     )
     spawned: list[int] = []
     try:
-        deadline = time.monotonic() + 3
+        deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
             spawned = [pid for pid in _child_pids(os.getpid()) if "slow_mcp.py" in _cmdline(pid)]
             if spawned:

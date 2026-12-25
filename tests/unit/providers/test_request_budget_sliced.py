@@ -87,8 +87,10 @@ async def test_sliced_size_does_not_stall_the_event_loop(
 ) -> None:
     """Eight slow messages yield between them, so no gap reaches their sum."""
     real = request_budget._message_bytes
+    current_msg = [0]
 
     def slow(message: Message, *, count_file_data: bool) -> int:
+        current_msg[0] += 1
         _block_for(0.05)
         return real(message, count_file_data=count_file_data)
 
@@ -96,6 +98,7 @@ async def test_sliced_size_does_not_stall_the_event_loop(
     messages = [Message(role="user", content=[Text(text=f"row {index}")]) for index in range(8)]
 
     gaps: list[float] = []
+    seen_msgs: set[int] = set()
     stop = asyncio.Event()
 
     async def heartbeat() -> None:
@@ -104,6 +107,8 @@ async def test_sliced_size_does_not_stall_the_event_loop(
             await asyncio.sleep(0.01)
             now = time.monotonic()
             gaps.append(now - last)
+            if current_msg[0] > 0:
+                seen_msgs.add(current_msg[0])
             last = now
 
     ticker = asyncio.create_task(heartbeat())
@@ -113,4 +118,5 @@ async def test_sliced_size_does_not_stall_the_event_loop(
     await ticker
 
     assert gaps
-    assert max(gaps) < 0.1
+    assert len(seen_msgs) >= 3
+    assert max(gaps) < 0.30

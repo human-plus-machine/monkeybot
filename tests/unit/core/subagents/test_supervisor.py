@@ -164,3 +164,126 @@ async def test_snapshot_lists_every_running_child_and_caps_finished() -> None:
     assert "(+12 more finished; listed once those above are awaited)" in note
     assert "Answer the user." in note
     await supervisor.aclose("test")
+
+
+@pytest.mark.asyncio
+async def test_finished_run_releases_spawn_refs_and_bounds_awaited() -> None:
+    async def _inline(**kwargs: object) -> dict[str, object]:
+        return {
+            "ok": True,
+            "exit_reason": "completed",
+            "final_message": "done",
+            "run_id": kwargs["run_id"],
+            "child_thread_id": kwargs["child_thread_id"],
+            "subagent_type": None,
+        }
+
+    supervisor = SubagentSupervisor(
+        session_id="sess", run_store=None, max_background=8, run_inline=_inline
+    )
+    for index in range(40):
+        rid = f"aw-{index}"
+        spec = SubagentSpawn(
+            script=Path("worker.py"),
+            envelope=SubagentEnvelope(
+                task="t",
+                context="",
+                memory_storage_uri="",
+                parent_run_id="p",
+                parent_session_id="sess",
+            ),
+            scratch=Path("/tmp"),
+            child_env={"SECRET": "x"},
+            timeout=5,
+            ctx=tool_ctx(),
+            call=ToolCall(call_id="c", name="task", args={}),
+            run_id=rid,
+            child_thread_id=f"subagent:sess:{rid}",
+            subagent_type=None,
+            task="t",
+            session_id="sess",
+            publisher=object(),
+            artifact_check=lambda: (None, []),
+        )
+        await supervisor.spawn(spec)
+        task = supervisor._runs[rid].task
+        assert task is not None
+        await asyncio.wait_for(task, timeout=1)
+        assert supervisor._runs[rid].spawn.ctx is None
+        assert supervisor._runs[rid].spawn.child_env == {}
+        assert supervisor._runs[rid].spawn.publisher is None
+        assert supervisor._runs[rid].spawn.artifact_check is None
+        await supervisor.await_run(rid, session_id="sess", wait_seconds=1, turn_cancelled=None)
+
+    assert len(supervisor._runs) == 32
+    await supervisor.aclose("test")
+
+
+@pytest.mark.asyncio
+async def test_awaited_run_pruned_when_store_is_configured() -> None:
+    class _FakeRunStore:
+        def __init__(self) -> None:
+            self.rows: dict[str, dict[str, object]] = {}
+
+        async def record_started(
+            self,
+            run_id: str,
+            parent_run_id: str,
+            script: str,
+            envelope: object,
+            scratch_dir: Path,
+            *,
+            owner_id: str = "",
+        ) -> None:
+            del parent_run_id, script, envelope, scratch_dir, owner_id
+            self.rows[run_id] = {"status": "running"}
+
+        async def renew_claim(self, run_id: str, owner_id: str) -> bool:
+            del run_id, owner_id
+            return True
+
+        async def record_completed(
+            self, run_id: str, result_json: str, *, worker_id: str = ""
+        ) -> None:
+            del worker_id
+            self.rows[run_id] = {"status": "completed", "result_json": result_json}
+
+        async def record_failed(
+            self,
+            run_id: str,
+            message: str,
+            *,
+            worker_id: str = "",
+            result_json: str | None = None,
+        ) -> None:
+            del worker_id, result_json
+            self.rows[run_id] = {"status": "failed", "error_json": message}
+
+        async def get_run(self, run_id: str) -> None:
+            del run_id
+            return None
+
+    async def _inline(**kwargs: object) -> dict[str, object]:
+        return {
+            "ok": True,
+            "exit_reason": "completed",
+            "final_message": "done",
+            "run_id": kwargs["run_id"],
+            "child_thread_id": kwargs["child_thread_id"],
+            "subagent_type": None,
+        }
+
+    store = _FakeRunStore()
+    supervisor = SubagentSupervisor(
+        session_id="sess",
+        run_store=store,  # type: ignore[arg-type]
+        max_background=2,
+        run_inline=_inline,
+    )
+    await supervisor.spawn(_spec("stored-1"))
+    task = supervisor._runs["stored-1"].task
+    assert task is not None
+    await asyncio.wait_for(task, timeout=1)
+    await supervisor.await_run("stored-1", session_id="sess", wait_seconds=1, turn_cancelled=None)
+    assert "stored-1" not in supervisor._runs
+    await supervisor.aclose("test")

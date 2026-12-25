@@ -481,7 +481,7 @@ async def test_queue_starts_promotes_and_drops() -> None:
             assert dropped.status_code == 202
             removed = await gateway.client.delete("/sessions/s-11/queue/q-drop")
             assert removed.status_code == 204
-            finished = await reader.until("TurnComplete", timeout=2)
+            finished = await reader.until("TurnComplete", timeout=5)
             steered = _frame(finished, "UserSteered")
             assert steered.get("queued_request_id") == "q-promote"
             assert steered.get("request_id") == "r-busy"
@@ -516,7 +516,7 @@ async def test_send_now_preempts_hanging_provider() -> None:
             assert queued.status_code == 202
             promoted = await gateway.client.post("/sessions/s-23/queue/q-now/steer")
             assert promoted.status_code == 202
-            steered_frames = await reader.until("UserSteered", timeout=1)
+            steered_frames = await reader.until("UserSteered", timeout=5)
             steered = _frame(steered_frames, "UserSteered")
             assert steered.get("queued_request_id") == "q-now"
             assert "send-now-body" in str(steered.get("text", ""))

@@ -23,6 +23,8 @@ import logging
 import os
 import signal
 import subprocess
+import time
+import weakref
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -32,6 +34,40 @@ from monkeybot.core.subprocess_groups import SUPPORTS_PROCESS_GROUPS
 logger = logging.getLogger(__name__)
 
 _MIB = 1024 * 1024
+_SHARED_TABLE_MAX_TTL_S = 0.5
+
+
+class _SharedTableCache:
+    """Per-event-loop single-flight cache for the default ``read_process_table``."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.ts = 0.0
+        self.table: ProcessTable | None = None
+
+
+_shared_table_caches: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _SharedTableCache] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+async def _read_shared_process_table(*, ttl_s: float) -> ProcessTable:
+    loop = asyncio.get_running_loop()
+    cache = _shared_table_caches.get(loop)
+    if cache is None:
+        cache = _SharedTableCache()
+        _shared_table_caches[loop] = cache
+    now = time.monotonic()
+    if cache.table is not None and (now - cache.ts) < ttl_s:
+        return cache.table
+    async with cache.lock:
+        now = time.monotonic()
+        if cache.table is not None and (now - cache.ts) < ttl_s:
+            return cache.table
+        table = await asyncio.to_thread(read_process_table)
+        cache.table = table
+        cache.ts = time.monotonic()
+        return table
 
 
 @dataclass(frozen=True)
@@ -138,12 +174,17 @@ async def guard_process_tree(
     PID may be reused, so the guard stops instead of signalling anything.
     """
     signalled: set[int] = set()
+    use_shared = read_table is read_process_table
+    shared_ttl_s = min(_SHARED_TABLE_MAX_TTL_S, max(0.0, poll_seconds / 2.0))
     while alive():
         await asyncio.sleep(poll_seconds)
         if not alive():
             return
         try:
-            table = await asyncio.to_thread(read_table)
+            if use_shared and shared_ttl_s > 0:
+                table = await _read_shared_process_table(ttl_s=shared_ttl_s)
+            else:
+                table = await asyncio.to_thread(read_table)
         except (OSError, subprocess.SubprocessError):
             logger.warning(
                 "memory guard cannot read the process table; guard stopped",

@@ -377,7 +377,7 @@ async def test_heartbeat_prevents_reclaim_during_slow_tick(loop_store: Scheduled
         poll_interval_s=0.5,
         claim_heartbeat_interval_s=0.05,
     ):
-        await _wait_until(lambda: probe.released is not None, "heartbeat stale check")
+        await _wait_until(lambda: probe.other_claimed is not None, "heartbeat stale check")
         assert probe.calls == 1
         assert probe.released == 0
         assert probe.other_claimed is False

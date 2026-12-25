@@ -31,7 +31,10 @@ from monkeybot.core.llm.provider import (
 from monkeybot.core.llm.usage import Usage
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.messages.tool_integrity import interrupted_tool_result_text
-from monkeybot.core.messages.transform_context import is_provider_visible, provider_visible_blocks
+from monkeybot.core.messages.transform_context import (
+    _PROVIDER_EXCLUDED_BLOCKS,
+    is_provider_visible,
+)
 from monkeybot.core.persistence.backends import HistoryStore
 from monkeybot.core.persistence.row_ids import new_row_id
 from monkeybot.core.persistence.thread_summary import CONTEXT_SUMMARY_PREFIX
@@ -321,7 +324,19 @@ def _raw_message_char_count(message: Message) -> int:
     multi-kilobyte file or reasoning block and blow past
     ``SUMMARY_KEEP_TAIL_RATIO``.
     """
-    return sum(_raw_block_char_count(block) for block in provider_visible_blocks(message))
+    content = message.content
+    if not content:
+        return 0
+    has_tool_request = any(isinstance(b, ToolRequest) for b in content)
+    drop_thinking = message.role == "assistant" and not has_tool_request
+    total = 0
+    for block in content:
+        if isinstance(block, _PROVIDER_EXCLUDED_BLOCKS):
+            continue
+        if drop_thinking and isinstance(block, (Thinking, RedactedThinking)):
+            continue
+        total += _raw_block_char_count(block)
+    return total
 
 
 def _estimate_message_tokens(message: Message) -> int:

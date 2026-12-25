@@ -601,6 +601,8 @@ class SessionJobs:
                 self._note_settled(job)
         finally:
             remote.done.set()
+            if self._remotes.get(job.job_id) is remote:
+                self._remotes.pop(job.job_id, None)
 
     async def _spawn_local(
         self,
@@ -713,6 +715,8 @@ class SessionJobs:
                 close()
             self._note_settled(job)
             local.done.set()
+            if self._procs.get(job.job_id) is local:
+                self._procs.pop(job.job_id, None)
 
     def _note_settled(self, job: BackgroundJob) -> None:
         meta = self._meta.get(job.job_id)

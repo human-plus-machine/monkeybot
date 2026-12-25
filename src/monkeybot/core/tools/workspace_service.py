@@ -1405,10 +1405,103 @@ class WorkspaceFileService:
         fp = self._resolve_read_path(path)
         if not fp.is_file():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
+        start_idx = offset - 1
+        try:
+            file_size = fp.stat().st_size
+        except OSError:
+            file_size = 0
+        if file_size > 512 * 1024:
+            chunk_size = 256 * 1024
+            slice_lines: list[str] = []
+            limit_end = None if limit is None else start_idx + limit
+            with fp.open("rb") as fh:
+                # Phase A: skip to start_idx using C-speed bytes.count / find.
+                skipped = 0
+                last_byte = b""
+                hit_eof = False
+                if start_idx > 0:
+                    while True:
+                        chunk_start = fh.tell()
+                        chunk = fh.read(chunk_size)
+                        if not chunk:
+                            hit_eof = True
+                            break
+                        nl = chunk.count(b"\n")
+                        if skipped + nl < start_idx:
+                            skipped += nl
+                            last_byte = chunk[-1:]
+                            continue
+                        need = start_idx - skipped
+                        pos = -1
+                        for _ in range(need):
+                            pos = chunk.find(b"\n", pos + 1)
+                        fh.seek(chunk_start + pos + 1)
+                        break
+
+                if hit_eof:
+                    total = skipped + (1 if last_byte and last_byte != b"\n" else 0)
+                    return {
+                        "ok": True,
+                        "path": self._as_repo_rel(fp),
+                        "content": "",
+                        "start_line": offset,
+                        "end_line": offset - 1,
+                        "total_lines": total,
+                        "truncated": False,
+                    }
+
+                # Phase B: decode only requested lines [start_idx, limit_end).
+                idx = start_idx
+                while limit_end is None or idx < limit_end:
+                    raw = fh.readline()
+                    if not raw:
+                        hit_eof = True
+                        break
+                    idx += 1
+                    if raw.endswith(b"\n"):
+                        raw = raw[:-1]
+                        if raw.endswith(b"\r"):
+                            raw = raw[:-1]
+                    slice_lines.append(raw.decode("utf-8", errors="replace"))
+
+                # Phase C: count remaining lines to EOF in 256 KiB binary chunks.
+                total = idx
+                if not hit_eof:
+                    tail_any = False
+                    tail_last = b""
+                    while True:
+                        chunk = fh.read(chunk_size)
+                        if not chunk:
+                            break
+                        tail_any = True
+                        total += chunk.count(b"\n")
+                        tail_last = chunk[-1:]
+                    if tail_any and tail_last != b"\n":
+                        total += 1
+
+            if start_idx > total:
+                return {
+                    "ok": True,
+                    "path": self._as_repo_rel(fp),
+                    "content": "",
+                    "start_line": offset,
+                    "end_line": offset - 1,
+                    "total_lines": total,
+                    "truncated": False,
+                }
+            end_cap = total if limit is None else min(start_idx + limit, total)
+            return self._format_read_slice(
+                fp,
+                slice_lines,
+                start_idx=start_idx,
+                end_cap=end_cap,
+                total=total,
+                max_chars=max_chars,
+            )
+
         text = fp.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
         total = len(lines)
-        start_idx = offset - 1
         if start_idx > total:
             return {
                 "ok": True,
@@ -1420,11 +1513,28 @@ class WorkspaceFileService:
                 "truncated": False,
             }
         end_cap = total if limit is None else min(start_idx + limit, total)
+        return self._format_read_slice(
+            fp,
+            lines[start_idx:end_cap],
+            start_idx=start_idx,
+            end_cap=end_cap,
+            total=total,
+            max_chars=max_chars,
+        )
 
+    def _format_read_slice(
+        self,
+        fp: Path,
+        chunk: list[str],
+        *,
+        start_idx: int,
+        end_cap: int,
+        total: int,
+        max_chars: int | None,
+    ) -> ReadFileResult:
         width = max(6, len(str(max(total, 1))))
         if max_chars is None:
             end_idx = end_cap
-            chunk = lines[start_idx:end_idx]
             numbered = "\n".join(
                 f"{start_idx + 1 + i:{width}d}|{chunk[i]}" for i in range(len(chunk))
             )
@@ -1447,9 +1557,8 @@ class WorkspaceFileService:
         used = 0
         end_idx = start_idx
         sliced = False
-        for i in range(start_idx, end_cap):
-            line = lines[i]
-            numbered_line = f"{i + 1:{width}d}|{line}"
+        for i, line in enumerate(chunk):
+            numbered_line = f"{start_idx + i + 1:{width}d}|{line}"
             add = len(numbered_line) + (1 if selected else 0)
             if selected and used + add > max_chars:
                 break
@@ -1458,12 +1567,12 @@ class WorkspaceFileService:
                 # remainder of this line is unreachable by offset, so say so.
                 kept = numbered_line[: max(1, max_chars)]
                 selected.append(f"{kept}{_LINE_SLICED_MARKER}")
-                end_idx = i + 1
+                end_idx = start_idx + i + 1
                 sliced = True
                 break
             selected.append(numbered_line)
             used += add
-            end_idx = i + 1
+            end_idx = start_idx + i + 1
 
         more_lines = end_idx < total
         out: ReadFileResult = {

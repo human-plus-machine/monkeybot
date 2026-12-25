@@ -70,9 +70,10 @@ def _is_scope_cancellation(exc: BaseException) -> bool:
 def _http_status_connection_error(name: str, exc: BaseException) -> MCPConnectionError | None:
     """Return a connect error naming the HTTP status inside ``exc``, if there is one."""
     import httpx
+    import httpx2
 
     for leaf in _exception_group_leaves(exc):
-        if not isinstance(leaf, httpx.HTTPStatusError):
+        if not isinstance(leaf, (httpx.HTTPStatusError, httpx2.HTTPStatusError)):
             continue
         code = leaf.response.status_code
         target = str(leaf.request.url)
@@ -259,14 +260,14 @@ _MCP_AUTH_HANDLER_CLS: type | None = None
 
 
 def _mcp_auth_handler_cls() -> Any:
-    """Lazily define :class:`httpx.Auth` subclass so importing this module stays light."""
+    """Lazily define :class:`httpx2.Auth` subclass so importing this module stays light."""
     global _MCP_AUTH_HANDLER_CLS
     if _MCP_AUTH_HANDLER_CLS is not None:
         return _MCP_AUTH_HANDLER_CLS
 
-    import httpx
+    import httpx2
 
-    class MCPAuthHandler(httpx.Auth):
+    class MCPAuthHandler(httpx2.Auth):
         """OAuth2 token acquisition for Streamable HTTP MCP (client_credentials / password)."""
 
         requires_request_body = False
@@ -292,7 +293,7 @@ def _mcp_auth_handler_cls() -> Any:
             return None
 
         async def _refresh_token_locked(self) -> None:
-            import httpx
+            import httpx2
 
             flow_raw = self.config.get("flow")
             flow = flow_raw if isinstance(flow_raw, str) else ""
@@ -356,7 +357,7 @@ def _mcp_auth_handler_cls() -> Any:
                     data[str(k)] = str(v)
 
             headers = {"Content-Type": "application/x-www-form-urlencoded"}
-            basic: httpx.Auth | None = None
+            basic: httpx2.Auth | None = None
             if (self.config.get("client_auth_method") or "body").lower() == "basic":
                 cid = self.config.get("client_id")
                 csec = self.config.get("client_secret", "")
@@ -366,16 +367,16 @@ def _mcp_auth_handler_cls() -> Any:
                         "client_id is required when client_auth_method=basic.",
                         remedy="Set `client_id` (and `client_secret`) for HTTP Basic on the token URL.",
                     )
-                basic = httpx.BasicAuth(str(cid), str(csec))
+                basic = httpx2.BasicAuth(str(cid), str(csec))
 
-            timeout = httpx.Timeout(30.0)
+            timeout = httpx2.Timeout(30.0)
             try:
-                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                async with httpx2.AsyncClient(timeout=timeout, follow_redirects=True) as client:
                     if basic is not None:
                         resp = await client.post(token_url, data=data, headers=headers, auth=basic)
                     else:
                         resp = await client.post(token_url, data=data, headers=headers)
-            except httpx.RequestError as exc:
+            except httpx2.RequestError as exc:
                 raise MCPAuthError(
                     self.server_name,
                     f"Could not reach token_url ({token_url}): {exc}",
@@ -433,8 +434,8 @@ def _mcp_auth_handler_cls() -> Any:
                 return self.access_token
 
         async def async_auth_flow(
-            self, request: httpx.Request
-        ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+            self, request: httpx2.Request
+        ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
             token = await self._get_token()
             request.headers["Authorization"] = f"Bearer {token}"
             response = yield request
@@ -523,10 +524,11 @@ _SessionOpener = Callable[
 
 def _server_capabilities_snapshot(session: Any) -> dict[str, bool]:
     """Return a flat capability map from an initialized MCP session."""
-    caps = None
-    getter = getattr(session, "get_server_capabilities", None)
-    if callable(getter):
-        caps = getter()
+    caps = getattr(session, "server_capabilities", None)
+    if caps is None:
+        getter = getattr(session, "get_server_capabilities", None)
+        if callable(getter):
+            caps = getter()
     if caps is None:
         return {}
     out: dict[str, bool] = {}
@@ -1007,7 +1009,7 @@ class MCPClient:
         if name in self._servers:
             await self.disconnect(name)
 
-        import httpx
+        import httpx2
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
@@ -1016,12 +1018,23 @@ class MCPClient:
             if auth is not None:
                 hdr.pop("Authorization", None)
                 hdr.pop("authorization", None)
-            # mcp 2.x wants httpx2.AsyncClient here; stay on httpx until that migration.
-            http = httpx.AsyncClient(
+            last_http_error: list[tuple[int, str]] = []
+            handshake_done = False
+
+            async def _on_response(response: httpx2.Response) -> None:
+                if handshake_done:
+                    return
+                if response.status_code >= 400:
+                    last_http_error[:] = [(response.status_code, str(response.request.url))]
+                elif response.is_success:
+                    last_http_error.clear()
+
+            http = httpx2.AsyncClient(
                 headers=hdr if hdr else None,
                 auth=auth,
                 follow_redirects=True,
-                timeout=httpx.Timeout(60.0, read=600.0),
+                timeout=httpx2.Timeout(60.0, read=600.0),
+                event_hooks={"response": [_on_response]},
             )
             await stack.enter_async_context(http)
             transport_cm = streamable_http_client(url, http_client=http)
@@ -1029,8 +1042,23 @@ class MCPClient:
             read_s, write_s = _unpack_streamable_http_streams(read_write)
             session_cm = ClientSession(read_s, write_s)
             session = await stack.enter_async_context(session_cm)
-            await session.initialize()
-            listing = await session.list_tools()
+            try:
+                await session.initialize()
+                listing = await session.list_tools()
+            except Exception as exc:
+                if (
+                    not isinstance(exc, MCPAuthError)
+                    and str(exc) == "Server returned an error response"
+                    and last_http_error
+                ):
+                    code, target = last_http_error[0]
+                    raise MCPConnectionError(
+                        name,
+                        f"HTTP {code} from {target}. Check the URL and credentials.",
+                    ) from exc
+                raise
+            finally:
+                handshake_done = True
             defs = _tool_defs_from_listing(name, listing)
             return session, defs, _server_capabilities_snapshot(session)
 
@@ -1255,9 +1283,7 @@ class MCPClient:
                 f"MCP server {server_name!r} does not advertise resources capability",
                 remedy="Pick a resource-capable server from list_mcp_resources, or call enable_mcp.",
             )
-        from pydantic import AnyUrl
-
-        result = await rec.session.read_resource(AnyUrl(uri))
+        result = await rec.session.read_resource(uri)
         normalized = _normalize_resource_read(result)
         return {
             "server": server_name,

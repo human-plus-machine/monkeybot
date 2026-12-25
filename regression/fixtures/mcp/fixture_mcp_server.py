@@ -8,9 +8,9 @@ regression/t4/agent/monkeybot_config/mcp.json under the server name "fixture".
 
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 
-mcp = FastMCP("fixture")
+mcp = MCPServer("fixture")
 
 
 @mcp.tool()

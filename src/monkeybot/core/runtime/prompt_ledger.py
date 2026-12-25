@@ -39,11 +39,24 @@ _TIER_RATIOS = (
 )
 
 
-def request_chars(messages: Sequence[Message], tools: Sequence[ToolDef]) -> int:
-    """Character size of one provider request. ``len`` work, no tokenizer."""
+def _messages_chars(messages: Sequence[Message]) -> int:
     from monkeybot.core.runtime.history_compaction import _raw_message_char_count
 
-    total = sum(_raw_message_char_count(message) for message in messages)
+    return sum(_raw_message_char_count(message) for message in messages)
+
+
+def _tools_fingerprint(tools: Sequence[ToolDef]) -> tuple[str, int]:
+    """Return ``(sha256[:16], serialized_char_len)`` with a single JSON pass."""
+    if not tools:
+        return hashlib.sha256(b"[]").hexdigest()[:16], 0
+    payload = [tool.to_model_schema() for tool in tools]
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16], len(blob)
+
+
+def request_chars(messages: Sequence[Message], tools: Sequence[ToolDef]) -> int:
+    """Character size of one provider request. ``len`` work, no tokenizer."""
+    total = _messages_chars(messages)
     if tools:
         payload = [tool.to_model_schema() for tool in tools]
         total += len(json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
@@ -51,9 +64,7 @@ def request_chars(messages: Sequence[Message], tools: Sequence[ToolDef]) -> int:
 
 
 def _tools_hash(tools: Sequence[ToolDef]) -> str:
-    payload = [tool.to_model_schema() for tool in tools]
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+    return _tools_fingerprint(tools)[0]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -109,14 +120,12 @@ class PromptTokenLedger:
         self._pending_lo = None
         self._pending_hi = None
         anchor = self.anchor_tokens
-        if (
-            not self.trusted
-            or anchor is None
-            or window_tokens <= 0
-            or _tools_hash(tools) != self._anchor_tools
-        ):
+        if not self.trusted or anchor is None or window_tokens <= 0:
             return PromptSizeDecision(tokens=0, needs_count=True, lo=0, hi=0)
-        delta_est = (request_chars(messages, tools) - self.anchor_chars) / (
+        tools_hash, tools_chars = _tools_fingerprint(tools)
+        if tools_hash != self._anchor_tools:
+            return PromptSizeDecision(tokens=0, needs_count=True, lo=0, hi=0)
+        delta_est = (_messages_chars(messages) + tools_chars - self.anchor_chars) / (
             PROMPT_ESTIMATE_CHARS_PER_TOKEN
         )
         if abs(delta_est) > PROMPT_ANCHOR_MAX_DELTA_FRACTION * anchor:
@@ -147,9 +156,10 @@ class PromptTokenLedger:
         when the change is large or a pressure bar sits in the band. Otherwise
         the whole request is sized at three characters per token.
         """
-        chars = request_chars(messages, tools)
+        tools_hash, tools_chars = _tools_fingerprint(tools)
+        chars = _messages_chars(messages) + tools_chars
         anchor = self.anchor_tokens
-        if self.trusted and anchor is not None and _tools_hash(tools) == self._anchor_tools:
+        if self.trusted and anchor is not None and tools_hash == self._anchor_tools:
             delta_est = (chars - self.anchor_chars) / PROMPT_ESTIMATE_CHARS_PER_TOKEN
             return max(0, int(round(anchor + delta_est)))
         if chars <= 0:
@@ -234,10 +244,11 @@ class PromptTokenLedger:
         messages: Sequence[Message],
         tools: Sequence[ToolDef],
     ) -> None:
+        tools_hash, tools_chars = _tools_fingerprint(tools)
         self.anchor_tokens = prompt_tokens
         self.anchor_output_tokens = max(0, output_tokens)
-        self.anchor_chars = request_chars(messages, tools)
-        self._anchor_tools = _tools_hash(tools)
+        self.anchor_chars = _messages_chars(messages) + tools_chars
+        self._anchor_tools = tools_hash
         self.trusted = True
         self._pending_real = None
         self._pending_lo = None

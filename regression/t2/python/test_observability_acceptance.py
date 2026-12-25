@@ -180,7 +180,9 @@ async def test_ac_001_tracing_disabled_gateway_reply(gateway_client_disabled: As
     joined = ""
     deadline = asyncio.get_running_loop().time() + 10.0
     while '"type":"TurnComplete"' not in joined and asyncio.get_running_loop().time() < deadline:
-        joined += await asyncio.wait_for(q.get(), timeout=1.0)
+        joined += await asyncio.wait_for(
+            q.get(), timeout=max(0.1, deadline - asyncio.get_running_loop().time())
+        )
     parsed = _parse_sse_data_lines(joined)
     assert any(p.get("type") == "TurnComplete" for p in parsed)
 
@@ -203,7 +205,9 @@ async def test_ac_002_nested_spans_on_gateway_turn(
     joined = ""
     deadline = asyncio.get_running_loop().time() + 10.0
     while '"type":"TurnComplete"' not in joined and asyncio.get_running_loop().time() < deadline:
-        joined += await asyncio.wait_for(q.get(), timeout=1.0)
+        joined += await asyncio.wait_for(
+            q.get(), timeout=max(0.1, deadline - asyncio.get_running_loop().time())
+        )
 
     names = {s.name for s in exporter.get_finished_spans()}
     assert "monkeybot.run" in names
@@ -234,7 +238,9 @@ async def test_ac_014_turn_complete_trace_id_in_sse(
     joined = ""
     deadline = asyncio.get_running_loop().time() + 10.0
     while '"type":"TurnComplete"' not in joined and asyncio.get_running_loop().time() < deadline:
-        joined += await asyncio.wait_for(q.get(), timeout=1.0)
+        joined += await asyncio.wait_for(
+            q.get(), timeout=max(0.1, deadline - asyncio.get_running_loop().time())
+        )
     parsed = _parse_sse_data_lines(joined)
     tc = next(p for p in parsed if p.get("type") == "TurnComplete")
     trace_id = tc.get("trace_id")

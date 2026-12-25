@@ -232,3 +232,42 @@ async def test_stop_memory_guard_cancels() -> None:
     await stop_memory_guard(task)  # type: ignore[arg-type]
     assert task.cancelled()
     await stop_memory_guard(None)
+
+
+@pytest.mark.asyncio
+async def test_shared_process_table_coalesces_concurrent_guards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import time
+
+    from monkeybot.core.tools import memory_guard
+
+    calls = 0
+
+    class _FakeCompleted:
+        stdout = "10 1 10 S 10240\n"
+
+    def _fake_run(*args: object, **kwargs: object) -> _FakeCompleted:
+        nonlocal calls
+        del args, kwargs
+        calls += 1
+        return _FakeCompleted()
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    memory_guard._shared_table_caches.clear()
+    stop_at = time.monotonic() + 0.25
+    tasks = [
+        asyncio.create_task(
+            guard_process_tree(
+                10,
+                limit_bytes=1024 * _MIB,
+                poll_seconds=0.1,
+                on_kill=lambda _k: None,
+                alive=lambda: time.monotonic() < stop_at,
+            )
+        )
+        for _ in range(6)
+    ]
+    await asyncio.gather(*tasks)
+    assert calls < 12

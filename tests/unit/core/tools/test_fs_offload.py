@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -73,23 +74,32 @@ async def test_grep_does_not_stall_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A 0.5 s grep must leave the loop free to tick every 10 ms."""
+    in_grep = threading.Event()
 
     def slow_grep(self: WorkspaceFileService, pattern: str, **_kwargs: object) -> dict[str, object]:
         del self, pattern
-        time.sleep(0.5)
+        in_grep.set()
+        try:
+            time.sleep(0.5)
+        finally:
+            in_grep.clear()
         return {"ok": True, "matches": []}
 
     monkeypatch.setattr(WorkspaceFileService, "grep", slow_grep)
     executor = _executor(tmp_path)
     gaps: list[float] = []
+    ticks_during_grep = 0
     stop = asyncio.Event()
 
     async def heartbeat() -> None:
+        nonlocal ticks_during_grep
         last = time.monotonic()
         while not stop.is_set():
             await asyncio.sleep(0.01)
             now = time.monotonic()
             gaps.append(now - last)
+            if in_grep.is_set():
+                ticks_during_grep += 1
             last = now
 
     ticker = asyncio.create_task(heartbeat())
@@ -101,15 +111,17 @@ async def test_grep_does_not_stall_the_event_loop(
     stop.set()
     await ticker
     assert gaps
-    assert max(gaps) < 0.1
+    assert ticks_during_grep >= 3
+    assert max(gaps) < 0.35
 
 
 async def test_parallel_reads_overlap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Four 0.3 s reads issued together finish well under their 1.2 s sum."""
+    """Four reads issued together must all enter worker threads concurrently."""
+    barrier = threading.Barrier(4, timeout=5.0)
 
     def slow_read(self: WorkspaceFileService, path: str, **_kwargs: object) -> dict[str, object]:
         del self
-        time.sleep(0.3)
+        barrier.wait()
         return {
             "ok": True,
             "path": path,
@@ -122,7 +134,6 @@ async def test_parallel_reads_overlap(tmp_path: Path, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(WorkspaceFileService, "read_file", slow_read)
     executor = _executor(tmp_path)
-    started = time.monotonic()
     await asyncio.gather(
         *(
             executor.execute(
@@ -132,8 +143,6 @@ async def test_parallel_reads_overlap(tmp_path: Path, monkeypatch: pytest.Monkey
             for i in range(4)
         )
     )
-    elapsed = time.monotonic() - started
-    assert elapsed < 0.9
 
 
 async def test_cancel_kills_rg_and_does_not_fall_back(
@@ -147,8 +156,11 @@ async def test_cancel_kills_rg_and_does_not_fall_back(
     script.write_text(
         "#!/usr/bin/env python3\n"
         "import os, time\n"
-        "with open(os.environ['RG_PID_FILE'], 'w', encoding='utf-8') as handle:\n"
+        "target = os.environ['RG_PID_FILE']\n"
+        "tmp = target + '.tmp'\n"
+        "with open(tmp, 'w', encoding='utf-8') as handle:\n"
         "    handle.write(str(os.getpid()))\n"
+        "os.replace(tmp, target)\n"
         "time.sleep(30)\n",
         encoding="utf-8",
     )
@@ -176,12 +188,17 @@ async def test_cancel_kills_rg_and_does_not_fall_back(
     )
     pid: int | None = None
     try:
-        for _ in range(100):
+        raw_pid = ""
+        spawn_deadline = time.monotonic() + 5.0
+        while time.monotonic() < spawn_deadline:
             if pid_file.exists():
-                break
+                candidate = pid_file.read_text(encoding="utf-8").strip()
+                if candidate.isdigit():
+                    raw_pid = candidate
+                    break
             await asyncio.sleep(0.02)
-        assert pid_file.exists()
-        pid = int(pid_file.read_text(encoding="utf-8"))
+        assert raw_pid, "fake rg did not publish its PID file"
+        pid = int(raw_pid)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

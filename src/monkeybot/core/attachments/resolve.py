@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import copy
 import logging
 import threading
 import weakref
@@ -296,7 +295,7 @@ def resolve_messages_for_provider(
         return list(messages)
 
     resolved: list[Message] = []
-    for msg in copy.deepcopy(list(messages)):
+    for msg in messages:
         new_content = _resolve_content(msg, attachment_store, session_id, media_memo)
         if new_content is None:
             resolved.append(msg)

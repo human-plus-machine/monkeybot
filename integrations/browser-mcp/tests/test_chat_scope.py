@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from browser_mcp import app, backend, chat_context, chat_scope, in_app_cdp, tabs
-from mcp.types import RequestParams
+from mcp.types import RequestParamsMeta
 
 
 @pytest.fixture(autouse=True)
@@ -51,9 +51,9 @@ def _install_in_app_harness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
 
 
 def test_current_thread_id_from_meta_attribute(monkeypatch: pytest.MonkeyPatch) -> None:
-    meta = RequestParams.Meta.model_validate(
-        {"monkeybot": {"thread_id": "sess-1", "request_id": "r", "run_id": None}}
-    )
+    meta: RequestParamsMeta = {
+        "monkeybot": {"thread_id": "sess-1", "request_id": "r", "run_id": None}  # type: ignore[typeddict-unknown-key]
+    }
     monkeypatch.setattr(app.mcp, "get_context", lambda: _request_ctx(meta))
     assert chat_scope.current_thread_id() == "sess-1"
 
