@@ -241,3 +241,18 @@ def test_request_cancel_ignores_stale_request_id() -> None:
     assert not cancel.is_set()
     bus.request_cancel("rid-current")
     assert cancel.is_set()
+
+
+def test_cancel_requested_for_setter_triggers_bound_event() -> None:
+    import asyncio
+
+    from monkeybot.gateway.sse.session_bus import SessionBus
+
+    bus = SessionBus(created_at_ms=0, agent_md=None)
+    cancel = asyncio.Event()
+    bus.turn_cancel_event = cancel
+    bus.current_request_id = "rid-live"
+    bus.cancel_requested_for = "rid-other"
+    assert not cancel.is_set()
+    bus.cancel_requested_for = "rid-live"
+    assert cancel.is_set()

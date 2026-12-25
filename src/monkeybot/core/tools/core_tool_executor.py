@@ -666,7 +666,7 @@ async def _run_inline_subagent_with_progress(
         proc_holder[0] = p
         pgid_holder[0] = process_group_id(p.pid)
         if p.pid is not None:
-            write_subagent_pid(scratch, p.pid)
+            await run_fs(write_subagent_pid, scratch, p.pid)
         return p
 
     logger.info(

@@ -255,13 +255,40 @@ class CommandTimeoutError(TimeoutError):
         self.stderr = stderr
 
 
-async def _pump_stream(stream: asyncio.StreamReader, chunks: list[bytes]) -> None:
-    """Append stream chunks until EOF; safe to cancel (keeps chunks already read)."""
+_MAX_CAPTURE_OUTPUT_BYTES = 1024 * 1024  # 1MB
+
+
+async def _pump_stream(
+    stream: asyncio.StreamReader,
+    chunks: list[bytes],
+    *,
+    max_bytes: int | None = None,
+    total_counter: list[int] | None = None,
+) -> None:
+    """Append stream chunks until EOF; safe to cancel (keeps chunks already read).
+
+    When ``max_bytes`` is set, drains the pipe to EOF so the child never blocks
+    on a full pipe while capping retained bytes in memory.
+    """
+    kept = 0
     while True:
         data = await stream.read(65536)
         if not data:
             return
-        chunks.append(data)
+        if total_counter is not None:
+            total_counter[0] += len(data)
+        if max_bytes is None:
+            chunks.append(data)
+            continue
+        remaining = max_bytes - kept
+        if remaining <= 0:
+            continue
+        if len(data) > remaining:
+            chunks.append(data[:remaining])
+            kept = max_bytes
+        else:
+            chunks.append(data)
+            kept += len(data)
 
 
 async def _drain_pumps(
@@ -645,8 +672,24 @@ class TerminalExecutor:
         pgid = process_group_id(process.pid)
         stdout_chunks: list[bytes] = []
         stderr_chunks: list[bytes] = []
-        stdout_task = asyncio.create_task(_pump_stream(process.stdout, stdout_chunks))
-        stderr_task = asyncio.create_task(_pump_stream(process.stderr, stderr_chunks))
+        stdout_total = [0]
+        stderr_total = [0]
+        stdout_task = asyncio.create_task(
+            _pump_stream(
+                process.stdout,
+                stdout_chunks,
+                max_bytes=_MAX_CAPTURE_OUTPUT_BYTES,
+                total_counter=stdout_total,
+            )
+        )
+        stderr_task = asyncio.create_task(
+            _pump_stream(
+                process.stderr,
+                stderr_chunks,
+                max_bytes=_MAX_CAPTURE_OUTPUT_BYTES,
+                total_counter=stderr_total,
+            )
+        )
         memory_kills: list[MemoryKill] = []
         guard = start_memory_guard(
             process.pid,
@@ -682,8 +725,12 @@ class TerminalExecutor:
             # Orphans may still hold the capture pipes open after the child exits.
             kill_process_group(pgid, process)
 
-        stdout_raw = self._truncate_output(b"".join(stdout_chunks), "stdout")
-        stderr_raw = self._truncate_output(b"".join(stderr_chunks), "stderr")
+        stdout_raw = self._truncate_output(
+            b"".join(stdout_chunks), "stdout", original_size=stdout_total[0]
+        )
+        stderr_raw = self._truncate_output(
+            b"".join(stderr_chunks), "stderr", original_size=stderr_total[0]
+        )
         stdout = stdout_raw.decode("utf-8", errors="replace")
         stderr = stderr_raw.decode("utf-8", errors="replace")
         if memory_kills:
@@ -1030,13 +1077,20 @@ class TerminalExecutor:
             )
             raise SecurityError(error_msg)
 
-    def _truncate_output(self, output: bytes, stream_name: str) -> bytes:
+    def _truncate_output(
+        self,
+        output: bytes,
+        stream_name: str,
+        *,
+        original_size: int | None = None,
+    ) -> bytes:
         """
         Truncate large output to prevent memory exhaustion.
 
         Args:
             output: Raw output bytes from subprocess
             stream_name: Name of stream for logging ("stdout" or "stderr")
+            original_size: Total bytes seen on the stream before bounded capture
 
         Returns:
             Truncated output bytes (original if under limit)
@@ -1046,15 +1100,16 @@ class TerminalExecutor:
             - Truncated outputs include warning message
             - Truncation is logged at WARNING level
         """
-        max_output_size = 1024 * 1024  # 1MB
+        max_output_size = _MAX_CAPTURE_OUTPUT_BYTES
+        seen_size = len(output) if original_size is None else max(len(output), original_size)
 
-        if len(output) > max_output_size:
+        if seen_size > max_output_size:
             logger.warning(
-                f"Truncating {stream_name}: {len(output)} bytes -> {max_output_size} bytes",
+                f"Truncating {stream_name}: {seen_size} bytes -> {max_output_size} bytes",
                 extra={
                     "component": "terminal_executor",
                     "stream": stream_name,
-                    "original_size": len(output),
+                    "original_size": seen_size,
                     "truncated_size": max_output_size,
                 },
             )

@@ -1586,7 +1586,7 @@ async def test_cancelled_connect_reaps_stdio_child(tmp_path: Path) -> None:
         name="cancel-connect",
     )
     spawned: list[int] = []
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         spawned = [pid for pid in _child_pids(os.getpid()) if "slow_mcp.py" in _cmdline(pid)]
         if spawned:

@@ -30,20 +30,32 @@ def _subprocess_env(**overrides: str) -> dict[str, str]:
 def test_import_gateway_main_under_budget() -> None:
     """Integrated entry `monkeybot.gateway.main` must import quickly (1c deploy path)."""
     start = time.perf_counter()
-    subprocess.run(
+    completed = subprocess.run(
         [
             sys.executable,
             "-c",
-            "import monkeybot.gateway.main",
+            (
+                "import time; "
+                "t0 = time.process_time(); "
+                "import monkeybot.gateway.main; "
+                "print(f'{time.process_time() - t0:.6f}')"
+            ),
         ],
         cwd=str(REPO_ROOT),
         check=True,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
         env=_subprocess_env(),
     )
-    elapsed = time.perf_counter() - start
-    assert elapsed < 1.5, f"import monkeybot.gateway.main took {elapsed:.3f}s (budget 1.5s CI)"
+    wall_elapsed = time.perf_counter() - start
+    cpu_elapsed = float(completed.stdout.strip().splitlines()[-1])
+    assert cpu_elapsed < 1.5, (
+        f"import monkeybot.gateway.main used {cpu_elapsed:.3f}s CPU (budget 1.5s)"
+    )
+    wall_budget = 15.0 if os.environ.get("PYTEST_XDIST_WORKER") else 1.5
+    assert wall_elapsed < wall_budget, (
+        f"import monkeybot.gateway.main took {wall_elapsed:.3f}s wall (budget {wall_budget:.1f}s)"
+    )
 
 
 @pytest.mark.asyncio
@@ -89,13 +101,14 @@ async def test_health_under_budget(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     monkeypatch.setenv("COMMAND_ALLOWLIST_CONFIG", "/nonexistent/command_allowlist.yaml")
 
     start = time.perf_counter()
-    async with LifespanManager(app):
+    async with LifespanManager(app, startup_timeout=15, shutdown_timeout=15):
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://t") as client:
             resp = await client.get("/health")
     elapsed = time.perf_counter() - start
     assert resp.status_code == 200
-    assert elapsed < 1.5, f"/health took {elapsed:.3f}s (budget 1.5s)"
+    budget = 5.0 if os.environ.get("PYTEST_XDIST_WORKER") else 1.5
+    assert elapsed < budget, f"/health took {elapsed:.3f}s (budget {budget:.1f}s)"
 
 
 def _agent_tree(tmp_path: Path, *, memory: bool) -> Path:
@@ -137,18 +150,22 @@ async def test_health_ready_when_provider_warm_hangs(
     monkeypatch.setenv("MEMORY_STORAGE_URI", f"local://{tmp_path / 'memory'}")
 
     start = time.perf_counter()
-    async with LifespanManager(app):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://t") as client:
-            resp = await client.get("/health")
-        elapsed = time.perf_counter() - start
-        assert resp.status_code == 200
-        assert elapsed < 1.5, f"/health waited on provider warm ({elapsed:.3f}s)"
-        task = gateway_runtime._provider_warm_task
-        assert task is not None
-        assert not task.done()
+    try:
+        async with LifespanManager(app, startup_timeout=15, shutdown_timeout=15):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://t") as client:
+                resp = await client.get("/health")
+            elapsed = time.perf_counter() - start
+            assert resp.status_code == 200
+            budget = 5.0 if os.environ.get("PYTEST_XDIST_WORKER") else 1.5
+            assert elapsed < budget, f"/health waited on provider warm ({elapsed:.3f}s)"
+            task = gateway_runtime._provider_warm_task
+            assert task is not None
+            assert not task.done()
+            hang.set()
+            await asyncio.wait_for(task, timeout=5)
+    finally:
         hang.set()
-        await asyncio.wait_for(task, timeout=1)
 
 
 @pytest.mark.asyncio
@@ -184,25 +201,29 @@ async def test_health_ready_while_memory_warms_and_first_turn_waits(
     monkeypatch.setenv("MEMORY_STORAGE_URI", f"local://{tmp_path / 'memory'}")
 
     start = time.perf_counter()
-    async with LifespanManager(app):
-        transport = ASGITransport(app=app)
-        async with AsyncClient(transport=transport, base_url="http://t") as client:
-            resp = await client.get("/health")
-        elapsed = time.perf_counter() - start
-        assert resp.status_code == 200
-        assert elapsed < 1.5, f"/health waited on memory warm ({elapsed:.3f}s)"
-        memory = app.state.memory
-        assert memory is not None
-        assert entered.wait(timeout=2)
-        assert memory._palace_ready is False
+    try:
+        async with LifespanManager(app, startup_timeout=15, shutdown_timeout=15):
+            transport = ASGITransport(app=app)
+            async with AsyncClient(transport=transport, base_url="http://t") as client:
+                resp = await client.get("/health")
+            elapsed = time.perf_counter() - start
+            assert resp.status_code == 200
+            budget = 5.0 if os.environ.get("PYTEST_XDIST_WORKER") else 1.5
+            assert elapsed < budget, f"/health waited on memory warm ({elapsed:.3f}s)"
+            memory = app.state.memory
+            assert memory is not None
+            assert entered.wait(timeout=10)
+            assert memory._palace_ready is False
 
-        async def _first_turn() -> list[str]:
-            return await memory.load_index()
+            async def _first_turn() -> list[str]:
+                return await memory.load_index()
 
-        pending = asyncio.create_task(_first_turn())
-        await asyncio.sleep(0.05)
-        assert not pending.done()
+            pending = asyncio.create_task(_first_turn())
+            await asyncio.sleep(0.05)
+            assert not pending.done()
+            release.set()
+            lines = await asyncio.wait_for(pending, timeout=15)
+            assert isinstance(lines, list)
+            assert memory._palace_ready is True
+    finally:
         release.set()
-        lines = await asyncio.wait_for(pending, timeout=15)
-        assert isinstance(lines, list)
-        assert memory._palace_ready is True

@@ -9,7 +9,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from monkeybot.core.config.settings import (
     auto_schema_enabled_from_config,
@@ -40,7 +40,6 @@ from monkeybot.core.llm.provider import (
 )
 from monkeybot.core.mcp.mcp_client import MCPClient, run_cleanup
 from monkeybot.core.mcp.session_visibility import MCPSessionVisibility
-from monkeybot.core.memory.subsystem import MemorySubsystem
 from monkeybot.core.persistence.backends import HistoryStore, create_storage_backend
 from monkeybot.core.persistence.transcript import TranscriptWriter, start_child_transcript
 from monkeybot.core.runtime.events import (
@@ -64,8 +63,9 @@ from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import try_load_permission_inspector
 from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
-from monkeybot.web_search import WebSearchTool
-from monkeybot.web_search import build_backend as _build_web_search_backend
+
+if TYPE_CHECKING:
+    from monkeybot.core.memory.subsystem import MemorySubsystem
 
 _BUILTIN_RUN_LOOP = run_loop
 
@@ -455,18 +455,20 @@ async def _async_main() -> None:
         # A subagent starts with a fresh ledger: it has read nothing the parent read.
         read_ledger = FileReadLedger()
 
+        extra_tools: list[Any] = []
         try:
+            from monkeybot.web_search import WebSearchTool  # noqa: PLC0415
+            from monkeybot.web_search import build_backend as _build_web_search_backend  # noqa: PLC0415
+
             _ws_backend = _build_web_search_backend(cfg)
-            _ws_tool: WebSearchTool | None = (
-                WebSearchTool(_ws_backend, cfg=cfg) if _ws_backend is not None else None
-            )
+            if _ws_backend is not None:
+                extra_tools.append(WebSearchTool(_ws_backend, cfg=cfg))
         except Exception:
             logger.debug("web search backend init failed", exc_info=True)
-            _ws_tool = None
-
-        extra_tools = [_ws_tool] if _ws_tool is not None else []
 
         if mem_uri:
+            from monkeybot.core.memory.subsystem import MemorySubsystem  # noqa: PLC0415
+
             memory = MemorySubsystem(
                 memory_uri=mem_uri,
                 db_url=current_env("DB_URL", "sqlite:///data/monkeybot.db"),

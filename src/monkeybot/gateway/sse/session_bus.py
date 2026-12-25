@@ -93,7 +93,7 @@ class SessionBus:
         self.active_mode: str | None = active_mode
         self.active_plan_path: str | None = None
         self.current_request_id: str | None = None
-        self.cancel_requested_for: str | None = None
+        self._cancel_requested_for: str | None = None
         self.turn_cancel_event: asyncio.Event | None = None
         self._seq = 0
         primary_maxlen = replay_maxlen if replay_maxlen is not None else _replay_maxlen_from_env()
@@ -142,6 +142,18 @@ class SessionBus:
         self.active_turn_task: asyncio.Task[None] | None = None
         """Background turn task scheduled by ``_schedule_turn``; awaited on DELETE."""
 
+    @property
+    def cancel_requested_for(self) -> str | None:
+        return self._cancel_requested_for
+
+    @cancel_requested_for.setter
+    def cancel_requested_for(self, value: str | None) -> None:
+        self._cancel_requested_for = value
+        if value is not None and value == self.current_request_id:
+            event = self.turn_cancel_event
+            if event is not None:
+                event.set()
+
     def request_cancel(self, request_id: str) -> None:
         """Record user Stop and set the in-flight turn event before futures are cancelled.
 
@@ -149,7 +161,7 @@ class SessionBus:
         flipped the turn Event. Confirm ``CancelledError`` always won that race, so
         Stop-during-HITL never settled. Set the bound Event here, synchronously.
         """
-        self.cancel_requested_for = request_id
+        self._cancel_requested_for = request_id
         event = self.turn_cancel_event
         if event is not None and request_id == self.current_request_id:
             event.set()
