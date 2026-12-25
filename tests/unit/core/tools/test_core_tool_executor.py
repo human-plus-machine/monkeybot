@@ -1484,6 +1484,54 @@ async def test_list_skills_echoes_context_skill_refs(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_list_skills_hides_disable_model_invocation_unless_invoked(tmp_path: Path) -> None:
+    """``list_skills`` omits manual-only skills unless explicitly invoked via ``/slug``."""
+    root = tmp_path
+    mem = tmp_path / "mem"
+    mem.mkdir()
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    ex = CoreToolExecutor(
+        workspace_root=root,
+        memory=_mem_sub(mem),
+        skills_path=skills,
+        mcp=_NoMCP(),
+    )
+    normal = SkillRef(name="browser", description="Browse web")
+    deploy = SkillRef(name="deploy", description="Deploy prod", disable_model_invocation=True)
+    release = SkillRef(name="release", description="Cut release", disable_model_invocation=True)
+
+    # Normal turn (and subagents): disabled skills are omitted.
+    out, err = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(call_id="1", name="list_skills", args={}),
+            ctx=_ctx(skills=[normal, deploy, release]),
+        )
+    )
+    assert err is None and out is not None
+    payload = json.loads(out)
+    assert payload["skills"] == [{"name": "browser", "description": "Browse web"}]
+
+    # Explicit `/deploy` turn: invoked skill is included, other disabled skills remain hidden.
+    invoked_ctx = dataclasses.replace(
+        _ctx(skills=[normal, deploy, release]),
+        invoked_skill=deploy,
+    )
+    out2, err2 = unwrap_tool_execution_result(
+        await ex.execute(
+            call=ToolCall(call_id="2", name="list_skills", args={}),
+            ctx=invoked_ctx,
+        )
+    )
+    assert err2 is None and out2 is not None
+    payload2 = json.loads(out2)
+    assert payload2["skills"] == [
+        {"name": "browser", "description": "Browse web"},
+        {"name": "deploy", "description": "Deploy prod"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_list_skills_returns_descriptions_from_discovered_skill_md(tmp_path: Path) -> None:
     """End-to-end: SKILL.md frontmatter description must surface in list_skills JSON."""
     root = tmp_path

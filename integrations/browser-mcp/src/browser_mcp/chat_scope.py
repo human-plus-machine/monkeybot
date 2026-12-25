@@ -7,11 +7,25 @@ before other CDP commands so new tabs attach to the right chat.
 
 from __future__ import annotations
 
+from contextvars import ContextVar, Token
 import logging
 import re
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+_REQUEST_META: ContextVar[object] = ContextVar("browser_mcp_request_meta", default=None)
+
+
+def enter_request_meta(meta: object) -> Token[object]:
+    """Bind the active MCP request's ``_meta`` for ``current_thread_id()``."""
+    return _REQUEST_META.set(meta)
+
+
+def leave_request_meta(token: Token[object]) -> None:
+    """Restore the previous request ``_meta`` binding."""
+    _REQUEST_META.reset(token)
+
 
 # JSON-RPC "Method not found" — Chrome's reply when the app has no setChatScope.
 _JSONRPC_METHOD_NOT_FOUND = -32601
@@ -43,12 +57,9 @@ def current_thread_id() -> str | None:
     Never raises. Returns ``None`` outside a request or when the extra is absent.
     """
     try:
-        from browser_mcp.app import mcp
-
-        ctx = mcp.get_context()
-        meta = getattr(getattr(ctx, "request_context", None), "meta", None)
-        return _thread_id_from_meta(meta)
-    except LookupError:
+        meta = _REQUEST_META.get()
+        if meta is not None:
+            return _thread_id_from_meta(meta)
         return None
     except Exception:
         logger.debug("browser-mcp: current_thread_id failed", exc_info=True)
@@ -56,12 +67,13 @@ def current_thread_id() -> str | None:
 
 
 def _thread_id_from_meta(meta: object) -> str | None:
-    """Read ``monkeybot.thread_id`` from MCP ``RequestParamsMeta`` (dict or model)."""
+    """Read ``monkeybot.thread_id`` from MCP request ``_meta`` (dict or Pydantic model)."""
     if meta is None:
         return None
-    monkeybot: Any = (
-        meta.get("monkeybot") if isinstance(meta, dict) else getattr(meta, "monkeybot", None)
-    )
+    if isinstance(meta, dict):
+        monkeybot: Any = meta.get("monkeybot")
+    else:
+        monkeybot = getattr(meta, "monkeybot", None)
     if not isinstance(monkeybot, dict):
         return None
     thread_id = monkeybot.get("thread_id")

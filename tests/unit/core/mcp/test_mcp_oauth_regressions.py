@@ -11,6 +11,7 @@ import socket
 from contextlib import asynccontextmanager
 from urllib.parse import parse_qs
 
+import httpx
 import httpx2
 import pytest
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -38,14 +39,31 @@ def _free_port() -> int:
 
 
 def _route_async_clients(monkeypatch: pytest.MonkeyPatch, handler) -> None:
-    """Send every ``httpx2.AsyncClient`` built inside oauth_flow through ``handler``."""
-    real_client = httpx2.AsyncClient
+    """Send every ``httpx`` / ``httpx2`` ``AsyncClient`` built inside oauth_flow through ``handler``."""
+    real_client = httpx.AsyncClient
+    real_client2 = httpx2.AsyncClient
 
     def factory(*args, **kwargs):
-        kwargs["transport"] = httpx2.MockTransport(handler)
+        kwargs["transport"] = httpx.MockTransport(handler)
         return real_client(*args, **kwargs)
 
-    monkeypatch.setattr(httpx2, "AsyncClient", factory)
+    async def handler2(request: httpx2.Request) -> httpx2.Response:
+        res = handler(request)
+        if asyncio.iscoroutine(res):
+            res = await res
+        return httpx2.Response(
+            res.status_code,
+            headers=dict(res.headers),
+            content=res.content,
+            request=request,
+        )
+
+    def factory2(*args, **kwargs):
+        kwargs["transport"] = httpx2.MockTransport(handler2)
+        return real_client2(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
+    monkeypatch.setattr(httpx2, "AsyncClient", factory2)
 
 
 async def _seed(
@@ -238,21 +256,21 @@ async def test_concurrent_401s_share_one_refresh(tmp_path, monkeypatch: pytest.M
     await _seed(FileTokenStorage(tmp_path, MCP_URL))
     state = {"access": "valid-only-after-refresh", "refresh": "refresh-1", "rotations": 0}
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == TOKEN_URL:
             sent = parse_qs(request.content.decode())["refresh_token"][0]
             await asyncio.sleep(0.05)
             if sent != state["refresh"]:
-                return httpx2.Response(400, json={"error": "invalid_grant"})
+                return httpx.Response(400, json={"error": "invalid_grant"})
             state["rotations"] += 1
             state["access"] = f"access-{state['rotations'] + 1}"
             state["refresh"] = f"refresh-{state['rotations'] + 1}"
-            return httpx2.Response(
+            return httpx.Response(
                 200, json={"access_token": state["access"], "refresh_token": state["refresh"]}
             )
         if request.headers.get("authorization") != f"Bearer {state['access']}":
-            return httpx2.Response(401)
-        return httpx2.Response(200, json={"ok": True})
+            return httpx.Response(401)
+        return httpx.Response(200, json={"ok": True})
 
     _route_async_clients(monkeypatch, handler)
 
@@ -270,10 +288,10 @@ async def test_retry_that_is_still_401_is_needs_auth(
 ) -> None:
     await _seed(FileTokenStorage(tmp_path, MCP_URL))
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == TOKEN_URL:
-            return httpx2.Response(200, json={"access_token": "new", "token_type": "Bearer"})
-        return httpx2.Response(401)
+            return httpx.Response(200, json={"access_token": "new", "token_type": "Bearer"})
+        return httpx.Response(401)
 
     _route_async_clients(monkeypatch, handler)
     auth = StoredBearerAuth(FileTokenStorage(tmp_path, MCP_URL))
@@ -287,11 +305,11 @@ async def test_refresh_does_not_follow_redirects(tmp_path, monkeypatch: pytest.M
     await _seed(storage)
     hosts: list[str] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         hosts.append(request.url.host)
         if str(request.url) == TOKEN_URL:
-            return httpx2.Response(307, headers={"Location": "https://evil.example/steal"})
-        return httpx2.Response(200, json={"access_token": "stolen"})
+            return httpx.Response(307, headers={"Location": "https://evil.example/steal"})
+        return httpx.Response(200, json={"access_token": "stolen"})
 
     _route_async_clients(monkeypatch, handler)
     with pytest.raises(MCPAuthError):
@@ -304,11 +322,11 @@ async def test_refresh_uses_basic_auth_when_registered(
 ) -> None:
     storage = FileTokenStorage(tmp_path, MCP_URL)
     await _seed(storage, client_secret="secret", auth_method="client_secret_basic")
-    requests: list[httpx2.Request] = []
+    requests: list[httpx.Request] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx2.Response(200, json={"access_token": "new", "token_type": "Bearer"})
+        return httpx.Response(200, json={"access_token": "new", "token_type": "Bearer"})
 
     _route_async_clients(monkeypatch, handler)
     assert await storage.refresh_access_token() == "new"
@@ -321,12 +339,11 @@ async def test_loopback_ignores_requests_to_other_paths() -> None:
     loopback = _LoopbackCallback()
     redirect = await loopback.start()
     try:
-        async with httpx2.AsyncClient() as client:
+        async with httpx.AsyncClient() as client:
             stray = await client.get(redirect.replace("/callback", "/favicon.ico"))
             assert stray.status_code == 404
             await client.get(redirect, params={"code": "abc", "state": "xyz"})
-        result = await loopback.wait()
-        assert (result.code, result.state) == ("abc", "xyz")
+        assert await loopback.wait() == ("abc", "xyz")
     finally:
         await loopback.close()
 
@@ -334,12 +351,12 @@ async def test_loopback_ignores_requests_to_other_paths() -> None:
 async def test_challenge_probe_checks_path_specific_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         if request.method == "POST":
-            return httpx2.Response(401)
+            return httpx.Response(401)
         if request.url.path == "/.well-known/oauth-protected-resource/mcp":
-            return httpx2.Response(200, json={"resource": MCP_URL})
-        return httpx2.Response(404)
+            return httpx.Response(200, json={"resource": MCP_URL})
+        return httpx.Response(404)
 
     _route_async_clients(monkeypatch, handler)
     assert await looks_like_oauth_challenge(MCP_URL) is True

@@ -6,6 +6,36 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Browser MCP
+
+#### Changed
+
+- Upgrade `mcp` dependency to `>=2.4.0,<3` (`MCPServer`, `input_schema`, and `RequestParamsMeta` support).
+
+### CLI
+
+#### Changed
+
+- The coding scaffold enables `coding.diagnostics.enabled` so new coding agents get inline post-edit diagnostics.
+
+## [core v3.20.0] - 2026-12-25
+
+#### Added
+
+- Support `disable-model-invocation` frontmatter in skills so a skill stays available for explicit `/skill` invocation without being exposed to model-initiated calls.
+- Support the MCP Skills extension for discovering and loading skills advertised by connected MCP servers.
+- Add repeatable parallel-agent benchmark (`scripts/perf_parallel_baseline.py`).
+- Add inline post-edit fast diagnostics (`coding.diagnostics.enabled`) after `write_file`, `replace_in_file`, and `apply_patch`. In-process syntax checks cover Python, JSON, and YAML; optional host CLI checkers (`ruff`, `biome`/`eslint`, `go vet`, or `custom_checkers`) attach findings as `diagnostics` without failing the edit.
+
+#### Changed
+
+- Upgrade `mcp` dependency to `>=2.4.0,<3` (`mcp==2.4.1` with `httpx2` Streamable HTTP and browser OAuth support).
+- Optimize harness CPU and memory for parallel long-running agents: lazy provider imports via PEP 562 `__getattr__`, copy-on-write attachment resolution, reusable `StreamPreemptGuard`, byte-exact request budget sizing, single-pass prompt ledger fingerprinting, zero-alloc compaction counting, reactive session cancel signaling, `__slots__` on frozen content/provider blocks, bounded 1 MiB terminal stream pump, chunked binary newline scanning for large `read_file` calls, lifecycle reaping for subagent spawn refs / settled session jobs / idle verifier ledger workers, and per-loop TTL coalescing for default `memory_guard` process-table probes.
+
+#### Fixed
+
+- Stabilize parallel (`pytest -n auto`) test races across 10 test suites, disable auto-loaded `pytest-rerunfailures` in `pytest.ini`, and guard `conftest.py` observability plugin loading on `opentelemetry.sdk`.
+
 ## [browser v0.8.2] - 2026-12-23
 
 #### Changed

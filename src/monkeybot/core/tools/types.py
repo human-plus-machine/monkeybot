@@ -16,6 +16,7 @@ class ToolExecutionResult:
     blocks: list[ContentBlock]
     error: str | None = None
     file_changes: tuple[FileChangeRecord, ...] = ()
+    mcp_registry_mutated: bool = False
 
     @staticmethod
     def ok_text(text: str) -> ToolExecutionResult:

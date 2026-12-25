@@ -132,6 +132,8 @@ def _skills_section(ctx: TurnContext) -> str:
     skill_lines: list[str] = []
     used = 0
     for s in ctx.skills:
+        if s.disable_model_invocation:
+            continue
         line = _skill_line(s)
         if used + len(line) > _MAX_SKILL_DESCRIPTIONS_TOTAL_CHARS:
             line = _skill_line(s, with_description=False)
@@ -315,6 +317,12 @@ def _todo_list_section(ctx: TurnContext) -> str:
     return f"{TODO_LIST_HEADING}{lines}" if lines else ""
 
 
+def _post_edit_diagnostics_enabled(cfg: object) -> bool:
+    coding = getattr(cfg, "coding", None)
+    diag = getattr(coding, "diagnostics", None)
+    return bool(getattr(diag, "enabled", False))
+
+
 def _harness_text(ctx: TurnContext) -> str:
     names = {tool.name for tool in ctx.tools}
     include_task = "task" in names
@@ -329,6 +337,7 @@ def _harness_text(ctx: TurnContext) -> str:
         emission_style=emission_style_terse_from_env(ctx.config),
         catalog_mcp_servers=ctx.catalog_mcp_servers,
         active_mode=ctx.active_mode,
+        post_edit_diagnostics=_post_edit_diagnostics_enabled(ctx.config),
     )
 
 

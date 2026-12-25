@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import stat
 
+import httpx
 import httpx2
 import pytest
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
@@ -111,20 +112,20 @@ async def test_refresh_keeps_the_old_refresh_token(
         resource="https://mcp.example.com/mcp",
     )
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         body = request.content.decode()
         assert "grant_type=refresh_token" in body
         assert "refresh-1" in body
-        return httpx2.Response(200, json={"access_token": "new", "token_type": "Bearer"})
+        return httpx.Response(200, json={"access_token": "new", "token_type": "Bearer"})
 
-    transport = httpx2.MockTransport(handler)
-    real_client = httpx2.AsyncClient
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
 
     def factory(*args, **kwargs):
         kwargs["transport"] = transport
         return real_client(*args, **kwargs)
 
-    monkeypatch.setattr(httpx2, "AsyncClient", factory)
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
     refreshed = await storage.refresh_access_token()
     assert refreshed == "new"
     saved = json.loads(storage.path.read_text(encoding="utf-8"))
@@ -145,16 +146,16 @@ async def test_refresh_failure_raises_and_keeps_the_saved_token(
     )
     storage.remember_refresh_target(token_endpoint="https://auth.example/token", resource=None)
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(400, json={"error": "invalid_grant"})
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": "invalid_grant"})
 
-    real_client = httpx2.AsyncClient
+    real_client = httpx.AsyncClient
 
     def factory(*args, **kwargs):
-        kwargs["transport"] = httpx2.MockTransport(handler)
+        kwargs["transport"] = httpx.MockTransport(handler)
         return real_client(*args, **kwargs)
 
-    monkeypatch.setattr(httpx2, "AsyncClient", factory)
+    monkeypatch.setattr(httpx, "AsyncClient", factory)
     with pytest.raises(MCPAuthError, match="sign in"):
         await storage.refresh_access_token()
     saved = json.loads(storage.path.read_text(encoding="utf-8"))
@@ -187,16 +188,15 @@ async def test_loopback_callback_returns_the_code() -> None:
     loopback = _LoopbackCallback()
     redirect = await loopback.start()
     try:
-        async with httpx2.AsyncClient() as client:
+        async with httpx.AsyncClient() as client:
             response = await client.get(redirect, params={"code": "abc", "state": "xyz"})
         assert response.status_code == 200
         assert "close this window" in response.text
-        result = await loopback.wait()
+        code, state = await loopback.wait()
     finally:
         await loopback.close()
-    assert result.code == "abc"
-    assert result.state == "xyz"
-    assert result.iss is None
+    assert code == "abc"
+    assert state == "xyz"
 
 
 async def test_new_preregistered_client_does_not_reuse_old_tokens(tmp_path) -> None:

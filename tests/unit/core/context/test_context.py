@@ -21,6 +21,7 @@ from monkeybot.core.context import (
     _core_tool_defs,
     _discover_skills,
     _parse_skill_description,
+    _parse_skill_metadata,
     build_context,
     refresh_memory_index,
     refresh_tools_after_loops_change,
@@ -115,6 +116,90 @@ def test_discover_skills_returns_frontmatter_descriptions(tmp_path: Path) -> Non
             "Generate images with Vertex AI Nano Banana Pro (Gemini image models) and display them in chat.",
         ),
     ]
+    assert all(not s.disable_model_invocation for s in discovered)
+
+
+@pytest.mark.parametrize(
+    ("skill_md", "expected_disabled"),
+    [
+        ("---\ndescription: Deploy\ndisable-model-invocation: true\n---\n# deploy\n", True),
+        ("---\ndescription: Deploy\ndisable-model-invocation: false\n---\n# deploy\n", False),
+        ("---\ndescription: Deploy\n---\n# deploy\n", False),
+        ("# deploy\nNo frontmatter.\n", False),
+        # Strict kebab-case: snake_case is ignored.
+        ("---\ndescription: Deploy\ndisable_model_invocation: true\n---\n# deploy\n", False),
+        # Quoted boolean strings are parsed safely (no bool('false') == True trap).
+        ('---\ndescription: Deploy\ndisable-model-invocation: "true"\n---\n# deploy\n', True),
+        ('---\ndescription: Deploy\ndisable-model-invocation: "false"\n---\n# deploy\n', False),
+        # Malformed YAML falls back safely to False.
+        ("---\ndescription: [unclosed\ndisable-model-invocation: true\n---\nBody line.\n", False),
+    ],
+)
+def test_parse_skill_metadata_disable_model_invocation(
+    skill_md: str, expected_disabled: bool
+) -> None:
+    _desc, disabled = _parse_skill_metadata(skill_md, "deploy")
+    assert disabled is expected_disabled
+
+
+@pytest.mark.parametrize("raw_value", ["123", '"maybe"', "[true]"])
+def test_parse_skill_metadata_invalid_disable_model_invocation_warns(
+    raw_value: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    skill_md = f"---\ndescription: Deploy\ndisable-model-invocation: {raw_value}\n---\n# deploy\n"
+    with caplog.at_level(logging.WARNING):
+        desc, disabled = _parse_skill_metadata(skill_md, "deploy")
+    assert desc == "Deploy"
+    assert disabled is False
+    assert "disable-model-invocation" in caplog.text
+
+
+def test_discover_skills_reads_disable_model_invocation_flag(tmp_path: Path) -> None:
+    skills = tmp_path / "skills"
+    _write_skill(
+        skills,
+        "deploy",
+        "---\ndescription: Deploy to prod\ndisable-model-invocation: true\n---\n# deploy\n",
+    )
+    _write_skill(
+        skills,
+        "research",
+        "---\ndescription: Research topics\ndisable-model-invocation: false\n---\n# research\n",
+    )
+
+    discovered = _discover_skills(skills)
+    by_name = {s.name: s for s in discovered}
+    assert by_name["deploy"].disable_model_invocation is True
+    assert by_name["research"].disable_model_invocation is False
+
+
+@pytest.mark.asyncio
+async def test_build_context_skill_names_preserves_disable_model_invocation(
+    tmp_path: Path,
+) -> None:
+    """Subagent/mode skill_names filtering keeps disable_model_invocation intact."""
+    agent_md = tmp_path / "AGENT.md"
+    agent_md.write_text("You are SubBot.\n", encoding="utf-8")
+    skills = tmp_path / "skills"
+    _write_skill(
+        skills,
+        "deploy",
+        "---\ndescription: Deploy to prod\ndisable-model-invocation: true\n---\n# deploy\n",
+    )
+
+    ctx = await build_context(
+        "t1",
+        "r1",
+        agent_md_path=agent_md,
+        memory=None,
+        skills_path=skills,
+        mcp_client=FakeMCPClient([]),
+        skill_names=["deploy"],
+    )
+    assert len(ctx.skills) == 1
+    assert ctx.skills[0].name == "deploy"
+    assert ctx.skills[0].disable_model_invocation is True
+    assert ctx.invoked_skill is None
 
 
 def test_core_tool_defs_keep_hot_path_and_moved_policy() -> None:

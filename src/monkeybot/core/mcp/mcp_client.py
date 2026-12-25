@@ -18,7 +18,7 @@ import re
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, cast, runtime_checkable
 
@@ -32,7 +32,16 @@ from monkeybot.core.context.tool_result_ingress import (
     sanitize_tool_result_text,
 )
 from monkeybot.core.logging_utils import kv
-from monkeybot.core.mcp.ports_mcp import MCPCatalogApplyResult
+from monkeybot.core.mcp.ports_mcp import MCPCatalogApplyResult, MCPSkillEntry
+from monkeybot.core.mcp.skills_ext import (
+    MCP_SKILLS_EXTENSION_ID,
+    fetch_session_skill,
+    fetch_session_skills,
+    serialize_skill_entry,
+    server_supports_skills,
+    skill_entry_file,
+    verify_skill_digest,
+)
 from monkeybot.core.types.types_tools import ToolDef
 
 logger = logging.getLogger(__name__)
@@ -293,7 +302,7 @@ def _mcp_auth_handler_cls() -> Any:
             return None
 
         async def _refresh_token_locked(self) -> None:
-            import httpx2
+            import httpx
 
             flow_raw = self.config.get("flow")
             flow = flow_raw if isinstance(flow_raw, str) else ""
@@ -357,7 +366,7 @@ def _mcp_auth_handler_cls() -> Any:
                     data[str(k)] = str(v)
 
             headers = {"Content-Type": "application/x-www-form-urlencoded"}
-            basic: httpx2.Auth | None = None
+            basic: httpx.Auth | None = None
             if (self.config.get("client_auth_method") or "body").lower() == "basic":
                 cid = self.config.get("client_id")
                 csec = self.config.get("client_secret", "")
@@ -367,16 +376,16 @@ def _mcp_auth_handler_cls() -> Any:
                         "client_id is required when client_auth_method=basic.",
                         remedy="Set `client_id` (and `client_secret`) for HTTP Basic on the token URL.",
                     )
-                basic = httpx2.BasicAuth(str(cid), str(csec))
+                basic = httpx.BasicAuth(str(cid), str(csec))
 
-            timeout = httpx2.Timeout(30.0)
+            timeout = httpx.Timeout(30.0)
             try:
-                async with httpx2.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+                async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
                     if basic is not None:
                         resp = await client.post(token_url, data=data, headers=headers, auth=basic)
                     else:
                         resp = await client.post(token_url, data=data, headers=headers)
-            except httpx2.RequestError as exc:
+            except httpx.RequestError as exc:
                 raise MCPAuthError(
                     self.server_name,
                     f"Could not reach token_url ({token_url}): {exc}",
@@ -433,9 +442,7 @@ def _mcp_auth_handler_cls() -> Any:
                     )
                 return self.access_token
 
-        async def async_auth_flow(
-            self, request: httpx2.Request
-        ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+        async def async_auth_flow(self, request: Any) -> AsyncGenerator[Any, Any]:
             token = await self._get_token()
             request.headers["Authorization"] = f"Bearer {token}"
             response = yield request
@@ -482,6 +489,7 @@ class _ServerRecord:
     session: Any
     tools: list[ToolDef]
     capabilities: dict[str, bool] | None = None
+    skills: list[MCPSkillEntry] = field(default_factory=list)
     task: asyncio.Task[None] | None = None
     stop: asyncio.Event | None = None
 
@@ -515,10 +523,10 @@ MCP_STATUS_FAILED = "failed"
 MCP_STATUS_NEEDS_AUTH = "needs_auth"
 MCP_STATUS_CONNECTING = "connecting"
 
-# Opens one session on a stack the caller owns. Returns session, tool defs, capabilities.
+# Opens one session on a stack the caller owns. Returns session, tool defs, capabilities, skills.
 _SessionOpener = Callable[
     [AsyncExitStack],
-    Awaitable[tuple[Any, list[ToolDef], dict[str, bool]]],
+    Awaitable[tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]],
 ]
 
 
@@ -535,6 +543,7 @@ def _server_capabilities_snapshot(session: Any) -> dict[str, bool]:
     for key in ("tools", "resources", "prompts"):
         val = getattr(caps, key, None)
         out[key] = val is not None
+    out["skills"] = server_supports_skills(caps)
     return out
 
 
@@ -585,8 +594,10 @@ def _normalize_resource_read(result: Any) -> dict[str, Any]:
         elif blob_val is not None:
             # Keep a short note rather than dumping large base64 into the turn.
             mime = (
-                getattr(block, "mimeType", None)
+                getattr(block, "mime_type", None)
+                or getattr(block, "mimeType", None)
                 or entry.get("mimeType")
+                or entry.get("mime_type")
                 or "application/octet-stream"
             )
             uri = str(getattr(block, "uri", "") or entry.get("uri") or "")
@@ -658,7 +669,11 @@ class _ProductionStdioHooks:
 
         return cast(
             AbstractAsyncContextManager[Any],
-            ClientSession(read_stream, write_stream),
+            ClientSession(
+                read_stream,
+                write_stream,
+                extensions={MCP_SKILLS_EXTENSION_ID: {}},
+            ),
         )
 
 
@@ -873,7 +888,7 @@ class MCPClient:
         published = False
         try:
             try:
-                session, defs, capabilities = await opener(stack)
+                session, defs, capabilities, skills = await opener(stack)
             except asyncio.CancelledError as exc:
                 if not _is_scope_cancellation(exc):
                     raise
@@ -892,6 +907,7 @@ class MCPClient:
                 session=session,
                 tools=list(defs),
                 capabilities=capabilities,
+                skills=list(skills),
                 task=current,
                 stop=stop,
             )
@@ -971,7 +987,9 @@ class MCPClient:
         if name in self._servers:
             await self.disconnect(name)
 
-        async def opener(stack: AsyncExitStack) -> tuple[Any, list[ToolDef], dict[str, bool]]:
+        async def opener(
+            stack: AsyncExitStack,
+        ) -> tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]:
             env_arg: dict[str, str] | None = env if env else None
             params = self._hooks.stdio_server_parameters(command, args, env_arg)
             transport_cm = self._hooks.stdio_client(params)
@@ -984,7 +1002,14 @@ class MCPClient:
             await session.initialize()
             listing = await session.list_tools()
             defs = _tool_defs_from_listing(name, listing)
-            return session, defs, _server_capabilities_snapshot(session)
+            caps = _server_capabilities_snapshot(session)
+            skills: list[MCPSkillEntry] = []
+            if caps.get("skills"):
+                try:
+                    skills = await fetch_session_skills(session, name)
+                except Exception as exc:
+                    logger.warning("mcp skills/list failed for %s: %s", name, exc)
+            return session, defs, caps, skills
 
         try:
             record = await self._spawn_held_session(name, opener)
@@ -1013,54 +1038,58 @@ class MCPClient:
         from mcp import ClientSession
         from mcp.client.streamable_http import streamable_http_client
 
-        async def opener(stack: AsyncExitStack) -> tuple[Any, list[ToolDef], dict[str, bool]]:
+        async def opener(
+            stack: AsyncExitStack,
+        ) -> tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]:
             hdr = dict(headers) if headers else {}
             if auth is not None:
                 hdr.pop("Authorization", None)
                 hdr.pop("authorization", None)
             last_http_error: list[tuple[int, str]] = []
-            handshake_done = False
 
-            async def _on_response(response: httpx2.Response) -> None:
-                if handshake_done:
-                    return
-                if response.status_code >= 400:
-                    last_http_error[:] = [(response.status_code, str(response.request.url))]
-                elif response.is_success:
-                    last_http_error.clear()
+            async def _record_http_error(resp: httpx2.Response) -> None:
+                if resp.status_code >= 400:
+                    last_http_error.append((resp.status_code, str(resp.request.url)))
 
             http = httpx2.AsyncClient(
                 headers=hdr if hdr else None,
                 auth=auth,
                 follow_redirects=True,
                 timeout=httpx2.Timeout(60.0, read=600.0),
-                event_hooks={"response": [_on_response]},
+                event_hooks={"response": [_record_http_error]},
             )
             await stack.enter_async_context(http)
             transport_cm = streamable_http_client(url, http_client=http)
             read_write = await stack.enter_async_context(transport_cm)
             read_s, write_s = _unpack_streamable_http_streams(read_write)
-            session_cm = ClientSession(read_s, write_s)
+            session_cm = ClientSession(
+                read_s,
+                write_s,
+                extensions={MCP_SKILLS_EXTENSION_ID: {}},
+            )
             session = await stack.enter_async_context(session_cm)
             try:
                 await session.initialize()
-                listing = await session.list_tools()
             except Exception as exc:
-                if (
-                    not isinstance(exc, MCPAuthError)
-                    and str(exc) == "Server returned an error response"
-                    and last_http_error
-                ):
-                    code, target = last_http_error[0]
-                    raise MCPConnectionError(
-                        name,
-                        f"HTTP {code} from {target}. Check the URL and credentials.",
-                    ) from exc
+                if last_http_error:
+                    status_code, target = last_http_error[-1]
+                    if status_code != 404:
+                        err = MCPConnectionError(
+                            name,
+                            f"HTTP {status_code} from {target}. Check the URL and credentials.",
+                        )
+                        raise err from exc
                 raise
-            finally:
-                handshake_done = True
+            listing = await session.list_tools()
             defs = _tool_defs_from_listing(name, listing)
-            return session, defs, _server_capabilities_snapshot(session)
+            caps = _server_capabilities_snapshot(session)
+            skills: list[MCPSkillEntry] = []
+            if caps.get("skills"):
+                try:
+                    skills = await fetch_session_skills(session, name)
+                except Exception as exc:
+                    logger.warning("mcp skills/list failed for %s: %s", name, exc)
+            return session, defs, caps, skills
 
         try:
             record = await self._spawn_held_session(name, opener)
@@ -1290,6 +1319,71 @@ class MCPClient:
             "uri": uri,
             "text": normalized["text"],
             "contents": normalized["contents"],
+        }
+
+    def deferred_server_names(self) -> frozenset[str]:
+        """Catalogued servers whose config sets ``deferTools: true``."""
+        return frozenset(
+            name for name, spec in self._catalog.items() if spec.get("deferTools") is True
+        )
+
+    def all_skills(self) -> list[MCPSkillEntry]:
+        """Deterministic snapshot of all skills discovered across connected MCP servers."""
+        out: list[MCPSkillEntry] = []
+        for sname in sorted(self._servers.keys()):
+            out.extend(self._servers[sname].skills)
+        out.sort(key=lambda s: (s.name, s.server))
+        return out
+
+    async def list_skills(self, server_name: str | None = None) -> list[dict[str, Any]]:
+        """List MCP skills from one or all connected servers."""
+        await self.wait_until_ready()
+        out: list[dict[str, Any]] = []
+        for sname in self._connected_server_names(server_name):
+            rec = self._servers[sname]
+            for entry in rec.skills:
+                out.append(serialize_skill_entry(entry))
+        return out
+
+    async def read_skill(self, server_name: str, name_or_uri: str) -> dict[str, Any]:
+        """Read and verify an MCP skill's ``SKILL.md`` via ``resources/read``."""
+        await self.wait_until_ready()
+        rec = self._require_connected(server_name)
+        needle = name_or_uri.strip()
+        match: MCPSkillEntry | None = None
+        for entry in rec.skills:
+            if needle in (entry.name, entry.uri) or any(f.uri == needle for f in entry.files):
+                match = entry
+                break
+        if match is None and rec.capabilities and rec.capabilities.get("skills"):
+            try:
+                match = await fetch_session_skill(rec.session, server_name, needle)
+            except Exception:
+                match = None
+        if match is None:
+            raise MCPDiagnosticError(
+                server_name,
+                f"Unknown MCP skill {needle!r} on server {server_name!r}",
+                remedy="Check list_skills for the exact skill name.",
+            )
+        target_file = skill_entry_file(match)
+        file_uri = target_file.uri if target_file is not None else match.uri
+        expected_digest = target_file.digest if target_file is not None else None
+        read_res = await self.read_resource(server_name, file_uri)
+        text = str(read_res.get("text") or "")
+        try:
+            verify_skill_digest(text, expected_digest, server_name=server_name, uri=file_uri)
+        except ValueError as exc:
+            raise MCPDiagnosticError(
+                server_name,
+                str(exc),
+                remedy="Reconnect the MCP server or verify the skill resource integrity.",
+            ) from exc
+        return {
+            "server": server_name,
+            "name": match.name,
+            "uri": file_uri,
+            "text": text,
         }
 
     async def list_prompts(self, server_name: str | None = None) -> list[dict[str, Any]]:

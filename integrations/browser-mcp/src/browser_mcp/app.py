@@ -1,48 +1,36 @@
-"""FastMCP instance, tool-lock, and the public-error wrapper."""
+"""MCPServer instance, tool-lock, and the public-error wrapper."""
 
 from __future__ import annotations
 
 import functools
 import inspect
 from collections.abc import Callable
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, ParamSpec
 
 import anyio
-from mcp.server.mcpserver import MCPServer
+from mcp.server import MCPServer
 
 from browser_mcp import backend, chat_context, chat_scope, in_app_cdp, perf, results, tab_ops, tabs
 from browser_mcp.observe import resolve_action_observe
 
 _P = ParamSpec("_P")
-_CURRENT_CONTEXT: ContextVar[Any] = ContextVar("browser_mcp_context", default=None)
 
 
-class _BrowserMCPServer(MCPServer):
-    """MCPServer subclass exposing ``get_context()`` for request ``_meta`` lookup."""
+class _ChatScopeMiddleware:
+    """Expose request ``_meta`` via ``chat_scope`` for the duration of an MCP request."""
 
-    def get_context(self) -> Any:
-        ctx = _CURRENT_CONTEXT.get()
-        if ctx is None:
-            raise LookupError("Context is not available outside of a request")
-        return ctx
-
-    async def call_tool(
-        self,
-        name: str,
-        arguments: dict[str, Any],
-        context: Any = None,
-    ) -> Any:
-        token = _CURRENT_CONTEXT.set(context)
+    async def __call__(self, ctx: Any, call_next: Any) -> Any:
+        token = chat_scope.enter_request_meta(getattr(ctx, "meta", None))
         try:
-            return await super().call_tool(name, arguments, context)
+            return await call_next(ctx)
         finally:
-            _CURRENT_CONTEXT.reset(token)
+            chat_scope.leave_request_meta(token)
 
 
-mcp = _BrowserMCPServer(
+mcp = MCPServer(
     "browser",
+    middleware=[_ChatScopeMiddleware()],
     instructions=(
         "Real-browser control via CDP (browser-harness). Use browser_* tools for web tasks.\n"
         "\n"

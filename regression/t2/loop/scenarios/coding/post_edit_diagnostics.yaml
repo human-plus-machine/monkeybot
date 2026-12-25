@@ -1,0 +1,56 @@
+id: regression/t2/loop/scenarios/coding/post_edit_diagnostics
+case: T2-CODE-19
+description: coding.diagnostics attaches inline syntax errors on replace_in_file so the model fixes the file immediately
+mode: scripted
+driver: loop
+executor: real
+workspace_fixture: calc_repo
+config:
+  coding:
+    diagnostics:
+      enabled: true
+      builtin_syntax: true
+      cli_checkers: false
+messages:
+- Update calc/ops.py so add returns a + b + 1.
+script:
+- - type: tool_call
+    call_id: c1
+    name: read_file
+    args:
+      path: calc/ops.py
+  - type: done
+- - type: tool_call
+    call_id: c2
+    name: replace_in_file
+    args:
+      path: calc/ops.py
+      old_string: |2
+            return a + b
+      new_string: |2
+            return (a + b + 1
+  - type: done
+- - type: tool_call
+    call_id: c3
+    name: replace_in_file
+    args:
+      path: calc/ops.py
+      old_string: |2
+            return (a + b + 1
+      new_string: |2
+            return a + b + 1
+  - type: done
+- - type: text
+    text: Fixed syntax error surfaced by inline diagnostics and updated add().
+  - type: done
+assertions:
+  provider_calls: 4
+  provider_request:
+  - n: 1
+    system_contains: "Post-edit diagnostics:"
+  - n: 3
+    messages_contain: "python-ast"
+  workspace_file_contains:
+    calc/ops.py: return a + b + 1
+  turn_completed: true
+  no_errors: true

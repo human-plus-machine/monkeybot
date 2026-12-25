@@ -100,7 +100,8 @@
     "capabilities": {
       "tools": true,
       "resources": true,
-      "prompts": true
+      "prompts": true,
+      "skills": false
     },
     "result_text": "echo: ping"
   }
