@@ -13,6 +13,7 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 - Support `disable-model-invocation` frontmatter in skills so a skill stays available for explicit `/skill` invocation without being exposed to model-initiated calls.
 - Support the MCP Skills extension for discovering and loading skills advertised by connected MCP servers.
 - Add repeatable parallel-agent benchmark (`scripts/perf_parallel_baseline.py`).
+- Add inline post-edit fast diagnostics (`coding.diagnostics.enabled`) after `write_file`, `replace_in_file`, and `apply_patch`. In-process syntax checks cover Python, JSON, and YAML; optional host CLI checkers (`ruff`, `biome`/`eslint`, `go vet`, or `custom_checkers`) attach findings as `diagnostics` without failing the edit.
 
 #### Changed
 
@@ -28,6 +29,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 #### Changed
 
 - Upgrade `mcp` dependency to `>=2.4.0,<3` (`MCPServer`, `input_schema`, and `RequestParamsMeta` support).
+
+### CLI
+
+#### Changed
+
+- The coding scaffold enables `coding.diagnostics.enabled` so new coding agents get inline post-edit diagnostics.
 
 ## [browser v0.8.2] - 2026-12-23
 
