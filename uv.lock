@@ -2758,7 +2758,7 @@ dev = [
 
 [[package]]
 name = "monkeybot-browser-mcp"
-version = "0.8.2"
+version = "0.8.3"
 source = { editable = "integrations/browser-mcp" }
 dependencies = [
     { name = "browser-harness" },
