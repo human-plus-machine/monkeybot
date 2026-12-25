@@ -270,6 +270,34 @@ def test_memo_skips_a_second_read() -> None:
     assert first[0].content[0].result[0] == second[0].content[0].result[0]
 
 
+def test_resolve_messages_does_not_mutate_input_or_copy_clean_messages() -> None:
+    raw = b"%PDF-1.4 hello"
+    store = _MemoryStore({("s", "att"): (raw, "application/pdf", "a.pdf")})
+    plain_msg = Message(role="user", content=[Text(text="plain")])
+    ref = AttachmentRef(
+        attachment_id="att",
+        mime_type="application/pdf",
+        metadata={"filename": "a.pdf", "attachment_id": "att"},
+    )
+    tool_resp = ToolResponse(id="c1", tool_name="load_file", result=[ref])
+    media_msg = Message(role="user", content=[tool_resp])
+    original = [plain_msg, media_msg]
+    original_ref_list = list(tool_resp.result)
+
+    resolved = resolve_messages_for_provider(
+        original,
+        attachment_store=store,
+        session_id="s",
+    )
+    assert resolved[0] is plain_msg
+    assert original[1] is media_msg
+    assert original[1].content[0] is tool_resp
+    assert tool_resp.result == original_ref_list
+    assert resolved[1] is not media_msg
+    assert isinstance(resolved[1].content[0], ToolResponse)
+    assert not isinstance(resolved[1].content[0].result[0], AttachmentRef)
+
+
 @pytest.mark.asyncio
 async def test_freeze_stub_matches_for_a_ref_and_an_image() -> None:
     meta = {

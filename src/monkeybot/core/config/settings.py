@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
 import math
 import os
@@ -21,16 +22,7 @@ from monkeybot.core.tools.scope import (
     parse_tool_scope,
     validate_writable_paths,
 )
-from monkeybot.providers.claude import ClaudeProvider
-from monkeybot.providers.fireworks import FireworksProvider
-from monkeybot.providers.gemini import GeminiProvider
-from monkeybot.providers.huggingface import HuggingFaceProvider
-from monkeybot.providers.nvidia import NvidiaProvider
-from monkeybot.providers.ollama import OllamaProvider
-from monkeybot.providers.openai import OpenAIProvider
-from monkeybot.providers.openrouter import OpenRouterProvider
 from monkeybot.providers.sampling import resolve_model_sampling
-from monkeybot.providers.vertex_claude import VertexClaudeProvider
 
 if TYPE_CHECKING:
     from monkeybot.core.config.snapshot import RuntimeConfig
@@ -40,6 +32,36 @@ _warned_legacy_transcript_env = False
 # Stamp is (resolved path, mtime_ns, size). Include-file edits are not in the
 # stamp; this flag lives on the primary yaml so a primary mtime change is enough.
 _transcript_enabled_cache: tuple[tuple[str | None, int | None, int | None], bool] | None = None
+
+_LAZY_PROVIDER_EXPORTS: dict[str, tuple[str, str]] = {
+    "ClaudeProvider": ("monkeybot.providers.claude", "ClaudeProvider"),
+    "FireworksProvider": ("monkeybot.providers.fireworks", "FireworksProvider"),
+    "GeminiProvider": ("monkeybot.providers.gemini", "GeminiProvider"),
+    "HuggingFaceProvider": ("monkeybot.providers.huggingface", "HuggingFaceProvider"),
+    "NvidiaProvider": ("monkeybot.providers.nvidia", "NvidiaProvider"),
+    "OllamaProvider": ("monkeybot.providers.ollama", "OllamaProvider"),
+    "OpenAIProvider": ("monkeybot.providers.openai", "OpenAIProvider"),
+    "OpenRouterProvider": ("monkeybot.providers.openrouter", "OpenRouterProvider"),
+    "VertexClaudeProvider": ("monkeybot.providers.vertex_claude", "VertexClaudeProvider"),
+}
+
+
+def _resolve_provider_class(name: str) -> Any:
+    """Resolve a provider class lazily while honoring ``monkeypatch.setattr`` overrides."""
+    existing = globals().get(name)
+    if existing is not None:
+        return existing
+    module_name, attr_name = _LAZY_PROVIDER_EXPORTS[name]
+    return getattr(importlib.import_module(module_name), attr_name)
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_PROVIDER_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    return getattr(importlib.import_module(module_name), attr_name)
+
 
 _MODEL_PROVIDER_ALIASES: dict[str, str] = {
     "gemini": "google_vertexai",
@@ -496,8 +518,9 @@ def get_provider_config(
         else int(env_value_or_current(config, "MODEL_THINKING_BUDGET", "-1"))
     )
     if provider_key == "google_vertexai":
+        gemini_cls = _resolve_provider_class("GeminiProvider")
         return ProviderConfig(
-            GeminiProvider(
+            gemini_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 thinking_budget=thinking_budget,
@@ -512,8 +535,9 @@ def get_provider_config(
                 "MODEL_PROVIDER=google_genai requires GEMINI_API_KEY. "
                 "Set it in your environment or .env file."
             )
+        gemini_cls = _resolve_provider_class("GeminiProvider")
         return ProviderConfig(
-            GeminiProvider(
+            gemini_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 thinking_budget=thinking_budget,
@@ -523,8 +547,9 @@ def get_provider_config(
             resolved_model,
         )
     if provider_key == "openai":
+        openai_cls = _resolve_provider_class("OpenAIProvider")
         return ProviderConfig(
-            OpenAIProvider(
+            openai_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 reasoning_effort=effort_arg,
@@ -532,8 +557,9 @@ def get_provider_config(
             resolved_model,
         )
     if provider_key == "anthropic":
+        claude_cls = _resolve_provider_class("ClaudeProvider")
         return ProviderConfig(
-            ClaudeProvider(
+            claude_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 reasoning_effort=effort_arg,
@@ -556,8 +582,9 @@ def get_provider_config(
         region = (
             env_value_or_current(config, "ANTHROPIC_VERTEX_REGION") or "us-east5"
         ).strip() or "us-east5"
+        vertex_claude_cls = _resolve_provider_class("VertexClaudeProvider")
         return ProviderConfig(
-            VertexClaudeProvider(
+            vertex_claude_cls(
                 project_id=project,
                 region=region,
                 temperature=sampling.temperature,
@@ -567,8 +594,9 @@ def get_provider_config(
             resolved_model,
         )
     if provider_key == "huggingface":
+        huggingface_cls = _resolve_provider_class("HuggingFaceProvider")
         return ProviderConfig(
-            HuggingFaceProvider(
+            huggingface_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 reasoning_effort=effort_arg,
@@ -577,9 +605,10 @@ def get_provider_config(
         )
     ollama_mode = _OLLAMA_MODES.get(provider_key)
     if ollama_mode is not None:
+        ollama_cls = _resolve_provider_class("OllamaProvider")
         keep_alive, num_ctx = ollama_options_from_config()
         return ProviderConfig(
-            OllamaProvider(
+            ollama_cls(
                 mode=ollama_mode,
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
@@ -591,8 +620,9 @@ def get_provider_config(
             resolved_model,
         )
     if provider_key == "nvidia":
+        nvidia_cls = _resolve_provider_class("NvidiaProvider")
         return ProviderConfig(
-            NvidiaProvider(
+            nvidia_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 reasoning_effort=effort_arg,
@@ -600,8 +630,9 @@ def get_provider_config(
             resolved_model,
         )
     if provider_key == "openrouter":
+        openrouter_cls = _resolve_provider_class("OpenRouterProvider")
         return ProviderConfig(
-            OpenRouterProvider(
+            openrouter_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 reasoning_effort=effort_arg,
@@ -609,8 +640,9 @@ def get_provider_config(
             resolved_model,
         )
     if provider_key == "fireworks":
+        fireworks_cls = _resolve_provider_class("FireworksProvider")
         return ProviderConfig(
-            FireworksProvider(
+            fireworks_cls(
                 temperature=sampling.temperature,
                 max_tokens=sampling.max_tokens,
                 reasoning_effort=effort_arg,

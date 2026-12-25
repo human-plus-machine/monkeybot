@@ -15,7 +15,7 @@ import os
 import socket
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +105,8 @@ WakeCallback = Callable[[list[tuple[str, str]]], Awaitable[bool]]
 
 # Finished-but-not-awaited rows are never pruned. The prompt lists a few and counts the rest.
 _MAX_FINISHED_LINES = 8
+# When no durable RunStore is attached, retain at most this many awaited runs in memory.
+_MAX_AWAITED_IN_MEMORY = 32
 
 
 class SubagentSupervisor:
@@ -150,6 +152,41 @@ class SubagentSupervisor:
         run = self._runs.get(run_id)
         if run is not None:
             run.awaited = True
+            self._prune_awaited(run_id)
+
+    def _release_spawn_refs(self, run: _Run) -> None:
+        """Drop heavy turn-scoped references after a background child finishes."""
+        spec = run.spawn
+        if (
+            spec.ctx is None
+            and not spec.child_env
+            and spec.publisher is None
+            and spec.artifact_check is None
+        ):
+            return
+        run.spawn = replace(
+            spec,
+            ctx=None,
+            child_env={},
+            publisher=None,
+            artifact_check=None,
+        )
+
+    def _prune_awaited(self, run_id: str) -> None:
+        run = self._runs.get(run_id)
+        if run is None or not run.finished.is_set() or not run.awaited:
+            return
+        run.task = None
+        if self._store is not None:
+            self._runs.pop(run_id, None)
+            return
+        awaited_ids = [
+            rid for rid, item in self._runs.items() if item.finished.is_set() and item.awaited
+        ]
+        overflow = len(awaited_ids) - _MAX_AWAITED_IN_MEMORY
+        if overflow > 0:
+            for old_id in awaited_ids[:overflow]:
+                self._runs.pop(old_id, None)
 
     def snapshot_lines(self) -> list[str]:
         """Lines for the volatile prompt note. Empty when nothing is outstanding.
@@ -251,7 +288,9 @@ class SubagentSupervisor:
             return None
         if run.finished.is_set() and run.payload is not None:
             run.awaited = True
-            return _terminal(run.payload)
+            result = _terminal(run.payload)
+            self._prune_awaited(run_id)
+            return result
         waiters: set[asyncio.Task[Any]] = {asyncio.create_task(run.finished.wait())}
         cancel_wait = None
         if turn_cancelled is not None:
@@ -271,7 +310,9 @@ class SubagentSupervisor:
                         await waiter
         if run.finished.is_set() and run.payload is not None:
             run.awaited = True
-            return _terminal(run.payload)
+            result = _terminal(run.payload)
+            self._prune_awaited(run_id)
+            return result
         del done
         return _running_snapshot(run)
 
@@ -300,7 +341,9 @@ class SubagentSupervisor:
         if run.payload is None:
             return _running_snapshot(run)
         run.awaited = True
-        return _terminal(run.payload)
+        result = _terminal(run.payload)
+        self._prune_awaited(run_id)
+        return result
 
     async def aclose(self, reason: str) -> None:
         self._closed = True
@@ -394,6 +437,9 @@ class SubagentSupervisor:
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await heartbeat
             run.finished.set()
+            self._release_spawn_refs(run)
+            if run.awaited:
+                self._prune_awaited(spec.run_id)
             if not self._closed and not run.awaited:
                 self._schedule_wake()
 

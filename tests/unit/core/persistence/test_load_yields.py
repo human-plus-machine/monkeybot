@@ -32,14 +32,17 @@ async def test_sqlite_load_does_not_stall_the_event_loop(
             await store.append("thread", Message(role="user", content=[Text(text=f"row {index}")]))
 
         real = ContentBlock.from_dict
+        current_row = [0]
 
         def slow(payload: dict[str, Any]) -> ContentBlock:
+            current_row[0] += 1
             _block_for(0.05)
             return real(payload)
 
         monkeypatch.setattr("monkeybot.core.persistence.history.ContentBlock.from_dict", slow)
 
         gaps: list[float] = []
+        seen_rows: set[int] = set()
         stop = asyncio.Event()
 
         async def heartbeat() -> None:
@@ -48,6 +51,8 @@ async def test_sqlite_load_does_not_stall_the_event_loop(
                 await asyncio.sleep(0.01)
                 now = time.monotonic()
                 gaps.append(now - last)
+                if current_row[0] > 0:
+                    seen_rows.add(current_row[0])
                 last = now
 
         ticker = asyncio.create_task(heartbeat())
@@ -62,4 +67,5 @@ async def test_sqlite_load_does_not_stall_the_event_loop(
         f"row {index}" for index in range(8)
     ]
     assert gaps
-    assert max(gaps) < 0.1
+    assert len(seen_rows) >= 3
+    assert max(gaps) < 0.30

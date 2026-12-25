@@ -86,20 +86,46 @@ def _media_stub(block: Image | File) -> Text:
     return Text(text=f"[media omitted to fit the provider request size. {recovery}]")
 
 
+# Byte lengths of compact JSON envelopes:
+# '{"type":"text","text":}' -> 23
+_TEXT_BLOCK_OVERHEAD_BYTES = 23
+# '{"messages":[],"tools":[]}' -> 26, minus 4 for the two empty '[]' placeholders.
+_EMPTY_REQUEST_OVERHEAD_BYTES = _REQUEST_OVERHEAD_BYTES + 22
+_MESSAGE_ENVELOPE_OVERHEAD: dict[str, int] = {
+    "user": len(b'{"role":"user","content":[]}'),
+    "assistant": len(b'{"role":"assistant","content":[]}'),
+    "system": len(b'{"role":"system","content":[]}'),
+}
+
+
 def _block_bytes(block: ContentBlock, *, count_file_data: bool = True) -> int:
+    if isinstance(block, Text):
+        return _TEXT_BLOCK_OVERHEAD_BYTES + len(
+            json.dumps(block.text, ensure_ascii=False).encode("utf-8")
+        )
     if isinstance(block, (Image, File)):
-        # Base64 is ASCII without JSON escapes; serialize only the small envelope.
-        payload = block.to_dict()
-        data = str(payload.pop("data"))
-        payload["data"] = ""
+        # Base64 is ASCII without JSON escapes; serialize only the small envelope
+        # without touching block.data.
+        payload: dict[str, object] = {
+            "type": block.TYPE,
+            "mimeType": block.mime_type,
+            "data": "",
+        }
+        if block.metadata is not None:
+            payload["metadata"] = block.metadata
         if isinstance(block, File) and not count_file_data:
             return _json_bytes(payload)
-        return len(data) + _json_bytes(payload)
+        return len(block.data) + _json_bytes(payload)
     if isinstance(block, ToolResponse):
-        payload = block.to_dict()
-        payload["result"] = []
+        shell: dict[str, object] = {
+            "type": block.TYPE,
+            "id": block.id,
+            "toolName": block.tool_name,
+            "result": [],
+            "isError": block.is_error,
+        }
         return (
-            _json_bytes(payload)
+            _json_bytes(shell)
             - 2
             + _json_list_bytes(
                 [_block_bytes(item, count_file_data=count_file_data) for item in block.result]
@@ -119,7 +145,9 @@ def _json_list_bytes(item_sizes: Sequence[int]) -> int:
 
 
 def _message_bytes(message: Message, *, count_file_data: bool) -> int:
-    envelope = _json_bytes({"role": message.role, "content": []})
+    envelope = _MESSAGE_ENVELOPE_OVERHEAD.get(message.role)
+    if envelope is None:
+        envelope = _json_bytes({"role": message.role, "content": []})
     # Metadata is deliberately included even though some provider converters
     # omit it: this estimate is a conservative pre-conversion guard.
     content_size = _json_list_bytes(
@@ -129,11 +157,8 @@ def _message_bytes(message: Message, *, count_file_data: bool) -> int:
 
 
 def _request_total(message_sizes: Sequence[int], tool_sizes: Sequence[int]) -> int:
-    empty_payload = _json_bytes({"messages": [], "tools": []})
     return (
-        _REQUEST_OVERHEAD_BYTES
-        + empty_payload
-        - 4
+        _EMPTY_REQUEST_OVERHEAD_BYTES
         + _json_list_bytes(message_sizes)
         + _json_list_bytes(tool_sizes)
     )

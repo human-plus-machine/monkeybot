@@ -128,11 +128,13 @@ class GoalLedger:
         *,
         max_entries_per_thread: int = 64,
         thread_cap: int = _THREAD_STATE_CAP,
+        worker_idle_timeout_s: float = 30.0,
     ) -> None:
         self._store = store
         self._classifier = classifier
         self._max_entries = max(1, max_entries_per_thread)
         self._thread_cap = max(1, thread_cap)
+        self._worker_idle_timeout_s = worker_idle_timeout_s
         self._queues: dict[str, asyncio.Queue[_Job]] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._pending: dict[str, int] = {}
@@ -331,7 +333,8 @@ class GoalLedger:
 
     def _ensure_worker(self, thread_id: str) -> asyncio.Queue[_Job]:
         existing = self._queues.get(thread_id)
-        if existing is not None:
+        worker_task = self._workers.get(thread_id)
+        if existing is not None and worker_task is not None and not worker_task.done():
             return existing
         queue: asyncio.Queue[_Job] = asyncio.Queue()
         worker = self._run_worker(thread_id, queue)
@@ -349,7 +352,21 @@ class GoalLedger:
 
     async def _run_worker(self, thread_id: str, queue: asyncio.Queue[_Job]) -> None:
         while True:
-            job = await queue.get()
+            if self._worker_idle_timeout_s > 0:
+                try:
+                    job = await asyncio.wait_for(queue.get(), timeout=self._worker_idle_timeout_s)
+                except TimeoutError:
+                    if (
+                        queue.empty()
+                        and self._pending.get(thread_id, 0) <= 0
+                        and self._queues.get(thread_id) is queue
+                    ):
+                        self._queues.pop(thread_id, None)
+                        self._workers.pop(thread_id, None)
+                        return
+                    continue
+            else:
+                job = await queue.get()
             try:
                 if self._closed:
                     return

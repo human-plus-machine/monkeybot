@@ -85,6 +85,89 @@ async def race_preempt(
                 await waiter
 
 
+class StreamPreemptGuard:
+    """Reusable preemption / cancel / idle guard across all chunks of one stream.
+
+    Creates the ``preempt.wait()`` and ``cancelled.wait()`` waiter tasks once per
+    stream instead of allocating and cancelling them on every streamed token.
+    """
+
+    def __init__(
+        self,
+        preempt: asyncio.Event | None,
+        *,
+        cancelled: asyncio.Event | None = None,
+        idle_timeout_s: float | None = None,
+    ) -> None:
+        self._preempt = preempt
+        self._cancelled = cancelled
+        self._idle_timeout_s = (
+            None if idle_timeout_s is not None and idle_timeout_s <= 0 else idle_timeout_s
+        )
+        self._preempt_wait: asyncio.Task[bool] | None = None
+        self._cancel_wait: asyncio.Task[bool] | None = None
+
+    async def __aenter__(self) -> StreamPreemptGuard:
+        if self._preempt is not None and not self._preempt.is_set():
+            self._preempt_wait = asyncio.create_task(self._preempt.wait())
+        if self._cancelled is not None and not self._cancelled.is_set():
+            self._cancel_wait = asyncio.create_task(self._cancelled.wait())
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        waiters = (self._preempt_wait, self._cancel_wait)
+        self._preempt_wait = None
+        self._cancel_wait = None
+        for waiter in waiters:
+            if waiter is not None and not waiter.done():
+                waiter.cancel()
+        for waiter in waiters:
+            if waiter is None:
+                continue
+            with contextlib.suppress(asyncio.CancelledError):
+                await waiter
+
+    async def next_event(self, awaitable: Awaitable[T]) -> T:
+        if self._cancelled is not None and self._cancelled.is_set():
+            await _abandon(asyncio.ensure_future(awaitable))
+            raise asyncio.CancelledError
+        if self._preempt is None and self._cancelled is None and self._idle_timeout_s is None:
+            return await awaitable
+        task: asyncio.Task[T] = asyncio.ensure_future(awaitable)
+        waiters: set[asyncio.Future[Any]] = {task}
+        if self._preempt_wait is not None:
+            waiters.add(self._preempt_wait)
+        elif self._preempt is not None and self._preempt.is_set():
+            # Fast-path once preempt fired without losing StopAsyncIteration precedence.
+            ended_done, _ = await asyncio.wait({task}, timeout=0)
+            if ended_done and _stream_ended(task):
+                return task.result()
+            if self._cancelled is not None and self._cancelled.is_set():
+                await _abandon(task)
+                raise asyncio.CancelledError
+            await _abandon(task)
+            raise StepPreemptedError
+        if self._cancel_wait is not None:
+            waiters.add(self._cancel_wait)
+        done, _pending = await asyncio.wait(
+            waiters,
+            return_when=asyncio.FIRST_COMPLETED,
+            timeout=self._idle_timeout_s,
+        )
+        if not done:
+            await _abandon(task)
+            raise StreamStalledError(self._idle_timeout_s or 0)
+        if _stream_ended(task):
+            return task.result()
+        if self._cancelled is not None and self._cancelled.is_set():
+            await _abandon(task)
+            raise asyncio.CancelledError
+        if self._preempt is not None and self._preempt.is_set():
+            await _abandon(task)
+            raise StepPreemptedError
+        return task.result()
+
+
 def _stream_ended(task: asyncio.Task[object]) -> bool:
     if not task.done() or task.cancelled():
         return False

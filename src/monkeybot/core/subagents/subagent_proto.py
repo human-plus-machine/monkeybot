@@ -334,52 +334,54 @@ async def spawn_subagent(
 
     last_evt: AgentEvent | None = None
 
-    while True:
-        try:
-            line_b = await stdout.readline()
-        except ValueError as exc:
-            # LimitOverrunError is surfaced as ValueError with this message when a
-            # single NDJSON line has no newline within the StreamReader limit.
-            msg = str(exc)
-            logger.warning(
-                "subagent NDJSON line exceeded pipe limit %s",
-                kv(
-                    script=script,
-                    parent_run_id=envelope.parent_run_id,
-                    limit=SUBAGENT_STDOUT_LINE_LIMIT,
-                    error=msg,
-                ),
-            )
-            yield Error(
-                request_id="",
-                error=(
-                    f"subagent NDJSON line exceeded StreamReader limit "
-                    f"({SUBAGENT_STDOUT_LINE_LIMIT} bytes): {msg}"
-                ),
-            )
-            if proc.returncode is None:
-                proc.kill()
-            break
-        if not line_b:
-            break
-        raw_line = line_b.decode("utf-8").rstrip("\r\n")
-        _append_progress_line(progress_path, raw_line)
-        if not raw_line.strip():
-            continue
-        try:
-            evt = event_from_json(raw_line)
-        except EventDecodeError as exc:
-            logger.warning(
-                "subagent NDJSON parse error %s",
-                kv(script=script, parent_run_id=envelope.parent_run_id, error=exc),
-            )
-            yield Error(request_id="", error=f"NDJSON parse error: {exc}")
-            continue
+    with progress_path.open("a", encoding="utf-8") as progress_fh:
+        while True:
+            try:
+                line_b = await stdout.readline()
+            except ValueError as exc:
+                # LimitOverrunError is surfaced as ValueError with this message when a
+                # single NDJSON line has no newline within the StreamReader limit.
+                msg = str(exc)
+                logger.warning(
+                    "subagent NDJSON line exceeded pipe limit %s",
+                    kv(
+                        script=script,
+                        parent_run_id=envelope.parent_run_id,
+                        limit=SUBAGENT_STDOUT_LINE_LIMIT,
+                        error=msg,
+                    ),
+                )
+                yield Error(
+                    request_id="",
+                    error=(
+                        f"subagent NDJSON line exceeded StreamReader limit "
+                        f"({SUBAGENT_STDOUT_LINE_LIMIT} bytes): {msg}"
+                    ),
+                )
+                if proc.returncode is None:
+                    proc.kill()
+                break
+            if not line_b:
+                break
+            raw_line = line_b.decode("utf-8").rstrip("\r\n")
+            progress_fh.write(raw_line + "\n")
+            progress_fh.flush()
+            if not raw_line.strip():
+                continue
+            try:
+                evt = event_from_json(raw_line)
+            except EventDecodeError as exc:
+                logger.warning(
+                    "subagent NDJSON parse error %s",
+                    kv(script=script, parent_run_id=envelope.parent_run_id, error=exc),
+                )
+                yield Error(request_id="", error=f"NDJSON parse error: {exc}")
+                continue
 
-        last_evt = evt
-        if on_event is not None:
-            await on_event(evt)
-        yield evt
+            last_evt = evt
+            if on_event is not None:
+                await on_event(evt)
+            yield evt
 
     code = await proc.wait()
     if code != 0:

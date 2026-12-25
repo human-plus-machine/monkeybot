@@ -148,7 +148,7 @@ from .loop_usage import (
     _stream_thinking_budget,
     reported_prompt_tokens,
 )
-from .preempt import StepPreemptedError, StreamStalledError, race_preempt
+from .preempt import StepPreemptedError, StreamPreemptGuard, StreamStalledError, race_preempt
 from .prompt_ledger import PromptTokenLedger
 from .provider_retry import (
     RESUME_NOTE,
@@ -1466,45 +1466,45 @@ async def _one_provider_attempt(
         )
     ) as stream:
         stream_iter = stream.__aiter__()
-        while True:
-            try:
-                ev = await race_preempt(
-                    stream_iter.__anext__(),
-                    preempt,
-                    cancelled=cancelled,
-                    idle_timeout_s=idle,
-                )
-            except StopAsyncIteration:
-                break
-            now = clock()
-            stats.max_event_gap_s = max(stats.max_event_gap_s, now - last_event_at)
-            last_event_at = now
-            if isinstance(ev, UsageEvent):
-                _merge_usage_event(usage, ev)
-                usage.cost_usd += estimate_cost(
-                    state.ctx.model,
-                    ev.input_tokens,
-                    ev.output_tokens,
-                    cache_read_tokens=ev.cache_read_tokens,
-                    cache_creation_tokens=ev.cache_creation_tokens,
-                    cache_retention=hints.cache_retention,
-                )
-                stats.input_tokens += ev.input_tokens
-                stats.output_tokens += ev.output_tokens
-                stats.cached_tokens += ev.cached_tokens
-                stats.cache_read_tokens += ev.cache_read_tokens
-                stats.cache_creation_tokens += ev.cache_creation_tokens
-                stats.attempt_input_tokens += ev.input_tokens
-                stats.attempt_output_tokens += ev.output_tokens
-                stats.attempt_cache_read_tokens += ev.cache_read_tokens
-                stats.attempt_cache_creation_tokens += ev.cache_creation_tokens
-                continue
-            if isinstance(ev, Done):
+        async with StreamPreemptGuard(
+            preempt,
+            cancelled=cancelled,
+            idle_timeout_s=idle,
+        ) as guard:
+            while True:
+                try:
+                    ev = await guard.next_event(stream_iter.__anext__())
+                except StopAsyncIteration:
+                    break
+                now = clock()
+                stats.max_event_gap_s = max(stats.max_event_gap_s, now - last_event_at)
+                last_event_at = now
+                if isinstance(ev, UsageEvent):
+                    _merge_usage_event(usage, ev)
+                    usage.cost_usd += estimate_cost(
+                        state.ctx.model,
+                        ev.input_tokens,
+                        ev.output_tokens,
+                        cache_read_tokens=ev.cache_read_tokens,
+                        cache_creation_tokens=ev.cache_creation_tokens,
+                        cache_retention=hints.cache_retention,
+                    )
+                    stats.input_tokens += ev.input_tokens
+                    stats.output_tokens += ev.output_tokens
+                    stats.cached_tokens += ev.cached_tokens
+                    stats.cache_read_tokens += ev.cache_read_tokens
+                    stats.cache_creation_tokens += ev.cache_creation_tokens
+                    stats.attempt_input_tokens += ev.input_tokens
+                    stats.attempt_output_tokens += ev.output_tokens
+                    stats.attempt_cache_read_tokens += ev.cache_read_tokens
+                    stats.attempt_cache_creation_tokens += ev.cache_creation_tokens
+                    continue
+                if isinstance(ev, Done):
+                    for aev in _hold_or_pass_text(state, stream_mapper.map(ev)):
+                        yield aev
+                    break
                 for aev in _hold_or_pass_text(state, stream_mapper.map(ev)):
                     yield aev
-                break
-            for aev in _hold_or_pass_text(state, stream_mapper.map(ev)):
-                yield aev
     for aev in _hold_or_pass_text(state, stream_mapper.finish()):
         yield aev
     state.pending = stream_mapper.pending

@@ -13,20 +13,17 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "steps": {
             "items": {
               "additionalProperties": true,
               "type": "object"
             },
-            "title": "Steps",
             "type": "array"
           },
           "stop_on_error": {
             "default": true,
-            "title": "Stop On Error",
             "type": "boolean"
           },
           "tab": {
@@ -38,14 +35,12 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "steps"
         ],
-        "title": "browser_actArguments",
         "type": "object"
       },
       "name": "browser_act"
@@ -56,12 +51,10 @@
         "properties": {
           "button": {
             "default": "left",
-            "title": "Button",
             "type": "string"
           },
           "clicks": {
             "default": 1,
-            "title": "Clicks",
             "type": "integer"
           },
           "observe": {
@@ -73,8 +66,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -85,15 +77,12 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "x": {
-            "title": "X",
             "type": "number"
           },
           "y": {
-            "title": "Y",
             "type": "number"
           }
         },
@@ -101,7 +90,6 @@
           "x",
           "y"
         ],
-        "title": "browser_clickArguments",
         "type": "object"
       },
       "name": "browser_click"
@@ -111,7 +99,6 @@
       "inputSchema": {
         "properties": {
           "index": {
-            "title": "Index",
             "type": "integer"
           },
           "observe": {
@@ -123,8 +110,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -135,14 +121,12 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "index"
         ],
-        "title": "browser_click_by_indexArguments",
         "type": "object"
       },
       "name": "browser_click_by_index"
@@ -153,12 +137,10 @@
         "properties": {
           "exact": {
             "default": false,
-            "title": "Exact",
             "type": "boolean"
           },
           "nth": {
             "default": 0,
-            "title": "Nth",
             "type": "integer"
           },
           "observe": {
@@ -170,8 +152,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "role": {
             "anyOf": [
@@ -182,8 +163,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Role"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -194,18 +174,15 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "text": {
-            "title": "Text",
             "type": "string"
           }
         },
         "required": [
           "text"
         ],
-        "title": "browser_click_textArguments",
         "type": "object"
       },
       "name": "browser_click_text"
@@ -215,14 +192,12 @@
       "inputSchema": {
         "properties": {
           "tab": {
-            "title": "Tab",
             "type": "string"
           }
         },
         "required": [
           "tab"
         ],
-        "title": "browser_close_tabArguments",
         "type": "object"
       },
       "name": "browser_close_tab"
@@ -235,16 +210,13 @@
             "additionalProperties": {
               "type": "string"
             },
-            "title": "Fields",
             "type": "object"
           },
           "limit": {
             "default": 50,
-            "title": "Limit",
             "type": "integer"
           },
           "selector": {
-            "title": "Selector",
             "type": "string"
           },
           "tab": {
@@ -256,15 +228,13 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "selector",
           "fields"
         ],
-        "title": "browser_extractArguments",
         "type": "object"
       },
       "name": "browser_extract"
@@ -275,7 +245,6 @@
         "properties": {
           "clear_first": {
             "default": true,
-            "title": "Clear First",
             "type": "boolean"
           },
           "observe": {
@@ -287,11 +256,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "selector": {
-            "title": "Selector",
             "type": "string"
           },
           "tab": {
@@ -303,16 +270,13 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "text": {
-            "title": "Text",
             "type": "string"
           },
           "timeout": {
             "default": 0.0,
-            "title": "Timeout",
             "type": "number"
           }
         },
@@ -320,7 +284,6 @@
           "selector",
           "text"
         ],
-        "title": "browser_fillArguments",
         "type": "object"
       },
       "name": "browser_fill"
@@ -338,8 +301,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Contains"
+            "default": null
           },
           "kind": {
             "anyOf": [
@@ -350,17 +312,14 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Kind"
+            "default": null
           },
           "max_elements": {
             "default": 150,
-            "title": "Max Elements",
             "type": "integer"
           },
           "observe": {
             "default": "full",
-            "title": "Observe",
             "type": "string"
           },
           "tab": {
@@ -372,8 +331,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "viewport_only": {
             "anyOf": [
@@ -384,11 +342,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Viewport Only"
+            "default": null
           }
         },
-        "title": "browser_get_elementsArguments",
         "type": "object"
       },
       "name": "browser_get_elements"
@@ -399,7 +355,6 @@
         "properties": {
           "max_chars": {
             "default": 8000,
-            "title": "Max Chars",
             "type": "integer"
           },
           "selector": {
@@ -411,8 +366,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Selector"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -423,11 +377,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
-        "title": "browser_get_textArguments",
         "type": "object"
       },
       "name": "browser_get_text"
@@ -438,7 +390,6 @@
         "properties": {
           "new_tab": {
             "default": false,
-            "title": "New Tab",
             "type": "boolean"
           },
           "observe": {
@@ -450,8 +401,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -462,18 +412,15 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "url": {
-            "title": "Url",
             "type": "string"
           }
         },
         "required": [
           "url"
         ],
-        "title": "browser_gotoArguments",
         "type": "object"
       },
       "name": "browser_goto"
@@ -484,16 +431,13 @@
         "properties": {
           "clear_first": {
             "default": true,
-            "title": "Clear First",
             "type": "boolean"
           },
           "index": {
-            "title": "Index",
             "type": "integer"
           },
           "mode": {
             "default": "auto",
-            "title": "Mode",
             "type": "string"
           },
           "observe": {
@@ -505,8 +449,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -517,11 +460,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "text": {
-            "title": "Text",
             "type": "string"
           }
         },
@@ -529,7 +470,6 @@
           "index",
           "text"
         ],
-        "title": "browser_input_by_indexArguments",
         "type": "object"
       },
       "name": "browser_input_by_index"
@@ -539,7 +479,6 @@
       "inputSchema": {
         "properties": {
           "expression": {
-            "title": "Expression",
             "type": "string"
           },
           "tab": {
@@ -551,14 +490,12 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "expression"
         ],
-        "title": "browser_jsArguments",
         "type": "object"
       },
       "name": "browser_js"
@@ -576,11 +513,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Host"
+            "default": null
           }
         },
-        "title": "browser_list_playbooksArguments",
         "type": "object"
       },
       "name": "browser_list_playbooks"
@@ -598,8 +533,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Expected Origin"
+            "default": null
           },
           "username": {
             "anyOf": [
@@ -610,11 +544,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Username"
+            "default": null
           }
         },
-        "title": "browser_loginArguments",
         "type": "object"
       },
       "name": "browser_login"
@@ -632,12 +564,10 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Alias"
+            "default": null
           },
           "focus": {
             "default": false,
-            "title": "Focus",
             "type": "boolean"
           },
           "observe": {
@@ -649,18 +579,15 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "url": {
-            "title": "Url",
             "type": "string"
           }
         },
         "required": [
           "url"
         ],
-        "title": "browser_open_tabArguments",
         "type": "object"
       },
       "name": "browser_open_tab"
@@ -678,11 +605,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
-        "title": "browser_page_infoArguments",
         "type": "object"
       },
       "name": "browser_page_info"
@@ -700,11 +625,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Expected Origin"
+            "default": null
           }
         },
-        "title": "browser_passkeyArguments",
         "type": "object"
       },
       "name": "browser_passkey"
@@ -714,12 +637,10 @@
       "inputSchema": {
         "properties": {
           "key": {
-            "title": "Key",
             "type": "string"
           },
           "modifiers": {
             "default": 0,
-            "title": "Modifiers",
             "type": "integer"
           },
           "observe": {
@@ -731,8 +652,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -743,14 +663,12 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "key"
         ],
-        "title": "browser_press_keyArguments",
         "type": "object"
       },
       "name": "browser_press_key"
@@ -760,14 +678,12 @@
       "inputSchema": {
         "properties": {
           "host": {
-            "title": "Host",
             "type": "string"
           }
         },
         "required": [
           "host"
         ],
-        "title": "browser_read_playbookArguments",
         "type": "object"
       },
       "name": "browser_read_playbook"
@@ -778,12 +694,10 @@
         "properties": {
           "max_chars": {
             "default": 3000,
-            "title": "Max Chars",
             "type": "integer"
           },
           "mode": {
             "default": "text",
-            "title": "Mode",
             "type": "string"
           },
           "tabs": {
@@ -798,11 +712,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tabs"
+            "default": null
           }
         },
-        "title": "browser_read_tabsArguments",
         "type": "object"
       },
       "name": "browser_read_tabs"
@@ -812,11 +724,9 @@
       "inputSchema": {
         "properties": {
           "host": {
-            "title": "Host",
             "type": "string"
           },
           "name": {
-            "title": "Name",
             "type": "string"
           },
           "observe": {
@@ -828,8 +738,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "params": {
             "anyOf": [
@@ -843,8 +752,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Params"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -855,15 +763,13 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "host",
           "name"
         ],
-        "title": "browser_run_playbookArguments",
         "type": "object"
       },
       "name": "browser_run_playbook"
@@ -874,17 +780,14 @@
         "properties": {
           "annotate": {
             "default": false,
-            "title": "Annotate",
             "type": "boolean"
           },
           "format": {
             "default": "jpeg",
-            "title": "Format",
             "type": "string"
           },
           "full": {
             "default": false,
-            "title": "Full",
             "type": "boolean"
           },
           "max_dim": {
@@ -896,12 +799,10 @@
                 "type": "null"
               }
             ],
-            "default": 1200,
-            "title": "Max Dim"
+            "default": 1200
           },
           "quality": {
             "default": 60,
-            "title": "Quality",
             "type": "integer"
           },
           "tab": {
@@ -913,11 +814,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
-        "title": "browser_screenshotArguments",
         "type": "object"
       },
       "name": "browser_screenshot"
@@ -928,12 +827,10 @@
         "properties": {
           "dx": {
             "default": 0,
-            "title": "Dx",
             "type": "number"
           },
           "dy": {
             "default": -300,
-            "title": "Dy",
             "type": "number"
           },
           "observe": {
@@ -945,8 +842,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -957,15 +853,12 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "x": {
-            "title": "X",
             "type": "number"
           },
           "y": {
-            "title": "Y",
             "type": "number"
           }
         },
@@ -973,7 +866,6 @@
           "x",
           "y"
         ],
-        "title": "browser_scrollArguments",
         "type": "object"
       },
       "name": "browser_scroll"
@@ -983,7 +875,6 @@
       "inputSchema": {
         "properties": {
           "index": {
-            "title": "Index",
             "type": "integer"
           },
           "observe": {
@@ -995,8 +886,7 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "tab": {
             "anyOf": [
@@ -1007,11 +897,9 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "text": {
-            "title": "Text",
             "type": "string"
           }
         },
@@ -1019,7 +907,6 @@
           "index",
           "text"
         ],
-        "title": "browser_select_by_indexArguments",
         "type": "object"
       },
       "name": "browser_select_by_index"
@@ -1028,7 +915,6 @@
       "description": "Stop the active browser backend (cleanup after browsing; important for cloud/AgentCore browsers).",
       "inputSchema": {
         "properties": {},
-        "title": "browser_stopArguments",
         "type": "object"
       },
       "name": "browser_stop"
@@ -1046,18 +932,15 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Observe"
+            "default": null
           },
           "target_id": {
-            "title": "Target Id",
             "type": "string"
           }
         },
         "required": [
           "target_id"
         ],
-        "title": "browser_switch_tabArguments",
         "type": "object"
       },
       "name": "browser_switch_tab"
@@ -1066,7 +949,6 @@
       "description": "List open browser tabs with aliases, focus, and last-used times.",
       "inputSchema": {
         "properties": {},
-        "title": "browser_tabsArguments",
         "type": "object"
       },
       "name": "browser_tabs"
@@ -1076,11 +958,9 @@
       "inputSchema": {
         "properties": {
           "path": {
-            "title": "Path",
             "type": "string"
           },
           "selector": {
-            "title": "Selector",
             "type": "string"
           },
           "tab": {
@@ -1092,15 +972,13 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           }
         },
         "required": [
           "selector",
           "path"
         ],
-        "title": "browser_uploadArguments",
         "type": "object"
       },
       "name": "browser_upload"
@@ -1110,7 +988,6 @@
       "inputSchema": {
         "properties": {
           "selector": {
-            "title": "Selector",
             "type": "string"
           },
           "tab": {
@@ -1122,24 +999,20 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "timeout": {
             "default": 10.0,
-            "title": "Timeout",
             "type": "number"
           },
           "visible": {
             "default": false,
-            "title": "Visible",
             "type": "boolean"
           }
         },
         "required": [
           "selector"
         ],
-        "title": "browser_wait_forArguments",
         "type": "object"
       },
       "name": "browser_wait_for"
@@ -1150,7 +1023,6 @@
         "properties": {
           "idle_ms": {
             "default": 500,
-            "title": "Idle Ms",
             "type": "number"
           },
           "tab": {
@@ -1162,16 +1034,13 @@
                 "type": "null"
               }
             ],
-            "default": null,
-            "title": "Tab"
+            "default": null
           },
           "timeout": {
             "default": 10.0,
-            "title": "Timeout",
             "type": "number"
           }
         },
-        "title": "browser_wait_idleArguments",
         "type": "object"
       },
       "name": "browser_wait_idle"
@@ -1182,15 +1051,12 @@
         "properties": {
           "append": {
             "default": false,
-            "title": "Append",
             "type": "boolean"
           },
           "content": {
-            "title": "Content",
             "type": "string"
           },
           "host": {
-            "title": "Host",
             "type": "string"
           }
         },
@@ -1198,7 +1064,6 @@
           "host",
           "content"
         ],
-        "title": "browser_write_playbookArguments",
         "type": "object"
       },
       "name": "browser_write_playbook"

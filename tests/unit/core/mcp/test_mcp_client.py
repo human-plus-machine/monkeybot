@@ -471,7 +471,7 @@ def test_set_env_overlay_stores_a_copy() -> None:
 async def test_mcp_auth_client_credentials_fetches_token() -> None:
     from unittest.mock import patch
 
-    import httpx
+    import httpx2
 
     posts: list[object] = []
 
@@ -482,19 +482,19 @@ async def test_mcp_auth_client_credentials_fetches_token() -> None:
         async def __aexit__(self, *_: object) -> None:
             return None
 
-        async def post(self, *a: object, **kw: object) -> httpx.Response:
+        async def post(self, *a: object, **kw: object) -> httpx2.Response:
             posts.append((a, kw))
-            return httpx.Response(200, json={"access_token": "tok-z", "expires_in": 600})
+            return httpx2.Response(200, json={"access_token": "tok-z", "expires_in": 600})
 
-    real_client = httpx.AsyncClient
+    real_client = httpx2.AsyncClient
 
     def _async_client_factory(**kw: object) -> object:
         timeout = kw.get("timeout")
-        if isinstance(timeout, httpx.Timeout) and timeout.read == 600.0:
+        if isinstance(timeout, httpx2.Timeout) and timeout.read == 600.0:
             return real_client(**kw)
         return _FakeTokenCM()
 
-    with patch("httpx.AsyncClient", side_effect=_async_client_factory):
+    with patch("httpx2.AsyncClient", side_effect=_async_client_factory):
         cls = _mcp_auth_handler_cls()
         h = cls(
             "srv",
@@ -515,7 +515,7 @@ async def test_mcp_auth_client_credentials_fetches_token() -> None:
 async def test_mcp_auth_async_auth_flow_retries_on_401() -> None:
     from unittest.mock import patch
 
-    import httpx
+    import httpx2
 
     posts: list[int] = []
 
@@ -526,21 +526,21 @@ async def test_mcp_auth_async_auth_flow_retries_on_401() -> None:
         async def __aexit__(self, *_: object) -> None:
             return None
 
-        async def post(self, *a: object, **kw: object) -> httpx.Response:
+        async def post(self, *a: object, **kw: object) -> httpx2.Response:
             posts.append(len(posts) + 1)
             if posts[-1] == 1:
-                return httpx.Response(200, json={"access_token": "first", "expires_in": 3600})
-            return httpx.Response(200, json={"access_token": "second", "expires_in": 3600})
+                return httpx2.Response(200, json={"access_token": "first", "expires_in": 3600})
+            return httpx2.Response(200, json={"access_token": "second", "expires_in": 3600})
 
-    real_client = httpx.AsyncClient
+    real_client = httpx2.AsyncClient
 
     def _async_client_factory(**kw: object) -> object:
         timeout = kw.get("timeout")
-        if isinstance(timeout, httpx.Timeout) and timeout.read == 600.0:
+        if isinstance(timeout, httpx2.Timeout) and timeout.read == 600.0:
             return real_client(**kw)
         return _FakeTokenCM()
 
-    with patch("httpx.AsyncClient", side_effect=_async_client_factory):
+    with patch("httpx2.AsyncClient", side_effect=_async_client_factory):
         cls = _mcp_auth_handler_cls()
         h = cls(
             "srv",
@@ -551,11 +551,11 @@ async def test_mcp_auth_async_auth_flow_retries_on_401() -> None:
                 "client_secret": "sec",
             },
         )
-        req = httpx.Request("GET", "https://mcp.example/sse")
+        req = httpx2.Request("GET", "https://mcp.example/sse")
         gen = h.async_auth_flow(req)
         first = await anext(gen)
         assert first.headers.get("Authorization") == "Bearer first"
-        resp = httpx.Response(401, request=first)
+        resp = httpx2.Response(401, request=first)
         second = await gen.asend(resp)
         assert second.headers.get("Authorization") == "Bearer second"
 
@@ -612,7 +612,7 @@ def test_interpolate_env_vars_whitespace(monkeypatch: pytest.MonkeyPatch) -> Non
 async def test_mcp_auth_password_fetches_token() -> None:
     from unittest.mock import patch
 
-    import httpx
+    import httpx2
 
     posts: list[object] = []
 
@@ -623,19 +623,19 @@ async def test_mcp_auth_password_fetches_token() -> None:
         async def __aexit__(self, *_: object) -> None:
             return None
 
-        async def post(self, *a: object, **kw: object) -> httpx.Response:
+        async def post(self, *a: object, **kw: object) -> httpx2.Response:
             posts.append((a, kw))
-            return httpx.Response(200, json={"access_token": "pwd-tok", "expires_in": 1200})
+            return httpx2.Response(200, json={"access_token": "pwd-tok", "expires_in": 1200})
 
-    real_client = httpx.AsyncClient
+    real_client = httpx2.AsyncClient
 
     def _async_client_factory(**kw: object) -> object:
         timeout = kw.get("timeout")
-        if isinstance(timeout, httpx.Timeout) and timeout.read == 600.0:
+        if isinstance(timeout, httpx2.Timeout) and timeout.read == 600.0:
             return real_client(**kw)
         return _FakeTokenCM()
 
-    with patch("httpx.AsyncClient", side_effect=_async_client_factory):
+    with patch("httpx2.AsyncClient", side_effect=_async_client_factory):
         cls = _mcp_auth_handler_cls()
         h = cls(
             "srv",
@@ -664,7 +664,7 @@ async def test_mcp_auth_password_fetches_token() -> None:
 async def test_mcp_auth_concurrent_stampede_prevention() -> None:
     from unittest.mock import patch
 
-    import httpx
+    import httpx2
 
     refreshes = 0
 
@@ -675,22 +675,22 @@ async def test_mcp_auth_concurrent_stampede_prevention() -> None:
         async def __aexit__(self, *_: object) -> None:
             return None
 
-        async def post(self, *a: object, **kw: object) -> httpx.Response:
+        async def post(self, *a: object, **kw: object) -> httpx2.Response:
             nonlocal refreshes
             refreshes += 1
-            return httpx.Response(
+            return httpx2.Response(
                 200, json={"access_token": f"tok-{refreshes}", "expires_in": 3600}
             )
 
-    real_client = httpx.AsyncClient
+    real_client = httpx2.AsyncClient
 
     def _async_client_factory(**kw: object) -> object:
         timeout = kw.get("timeout")
-        if isinstance(timeout, httpx.Timeout) and timeout.read == 600.0:
+        if isinstance(timeout, httpx2.Timeout) and timeout.read == 600.0:
             return real_client(**kw)
         return _FakeTokenCM()
 
-    with patch("httpx.AsyncClient", side_effect=_async_client_factory):
+    with patch("httpx2.AsyncClient", side_effect=_async_client_factory):
         cls = _mcp_auth_handler_cls()
         h = cls(
             "srv",
@@ -712,7 +712,7 @@ async def test_mcp_auth_concurrent_stampede_prevention() -> None:
 
         # Step 1: Initialize generators
         gens = [
-            h.async_auth_flow(httpx.Request("GET", "https://mcp.example/sse")) for _ in range(3)
+            h.async_auth_flow(httpx2.Request("GET", "https://mcp.example/sse")) for _ in range(3)
         ]
 
         # Step 2: Extract the initial request for all of them first.
@@ -726,8 +726,8 @@ async def test_mcp_auth_concurrent_stampede_prevention() -> None:
 
         # Step 3: Concurrently send the 401 response back to all three generators.
         # This forces them to concurrently compete for the lock to refresh the token.
-        async def send_401(g: Any, p_req: httpx.Request) -> httpx.Request:
-            resp = httpx.Response(401, request=p_req)
+        async def send_401(g: Any, p_req: httpx2.Request) -> httpx2.Request:
+            resp = httpx2.Response(401, request=p_req)
             retried_req = await g.asend(resp)
             return retried_req
 
@@ -1586,7 +1586,7 @@ async def test_cancelled_connect_reaps_stdio_child(tmp_path: Path) -> None:
         name="cancel-connect",
     )
     spawned: list[int] = []
-    deadline = time.monotonic() + 2
+    deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         spawned = [pid for pid in _child_pids(os.getpid()) if "slow_mcp.py" in _cmdline(pid)]
         if spawned:

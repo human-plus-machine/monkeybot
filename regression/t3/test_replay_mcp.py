@@ -69,7 +69,8 @@ class _ReplaySession:
     async def initialize(self) -> None:
         return None
 
-    def get_server_capabilities(self) -> ServerCapabilities:
+    @property
+    def server_capabilities(self) -> ServerCapabilities:
         return ServerCapabilities.model_validate(self._recording["server_capabilities"])
 
     async def list_tools(self, *args: Any, **kwargs: Any) -> ListToolsResult:
@@ -175,9 +176,11 @@ class _TapeSession:
     async def initialize(self) -> Any:
         return await self._session.initialize()
 
-    def get_server_capabilities(self) -> Any:
-        caps = self._session.get_server_capabilities()
-        self._tape["server_capabilities"] = caps.model_dump(**_DUMP)
+    @property
+    def server_capabilities(self) -> Any:
+        caps = self._session.server_capabilities
+        if caps is not None:
+            self._tape["server_capabilities"] = caps.model_dump(**_DUMP)
         return caps
 
     async def list_tools(self, *args: Any, **kwargs: Any) -> Any:

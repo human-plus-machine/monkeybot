@@ -19,13 +19,16 @@ import tempfile
 import weakref
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, quote, urlparse
 
-import httpx
+import httpx2
 
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.mcp.mcp_client import MCPAuthError
+
+if TYPE_CHECKING:
+    from mcp.shared.auth import AuthorizationCodeResult
 
 logger = logging.getLogger(__name__)
 
@@ -225,13 +228,13 @@ class FileTokenStorage:
         if resource:
             form["resource"] = resource
         try:
-            async with httpx.AsyncClient(timeout=20.0, follow_redirects=False) as http:
+            async with httpx2.AsyncClient(timeout=20.0, follow_redirects=False) as http:
                 response = await http.post(
                     endpoint,
                     data=form,
                     headers=request_headers,
                 )
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             raise self._refresh_failed(error=type(exc).__name__) from exc
         if response.status_code != 200:
             raise self._refresh_failed(status=response.status_code)
@@ -316,7 +319,7 @@ class FileTokenStorage:
             raise
 
 
-class StoredBearerAuth(httpx.Auth):
+class StoredBearerAuth(httpx2.Auth):
     """Attach a stored access token, and refresh it once on 401.
 
     A refresh that fails raises ``MCPAuthError`` so the connect is marked
@@ -329,8 +332,8 @@ class StoredBearerAuth(httpx.Auth):
         self.storage = storage
 
     async def async_auth_flow(
-        self, request: httpx.Request
-    ) -> AsyncGenerator[httpx.Request, httpx.Response]:
+        self, request: httpx2.Request
+    ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
         tokens = await self.storage.get_tokens()
         sent = tokens.access_token if tokens is not None else None
         if sent:
@@ -378,9 +381,9 @@ async def looks_like_oauth_challenge(url: str) -> bool:
     """
     headers, body = _initialize_call()
     try:
-        async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=False) as client:
+        async with httpx2.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=False) as client:
             response = await client.post(url, json=body, headers=headers)
-    except httpx.HTTPError:
+    except httpx2.HTTPError:
         return False
     if response.status_code != 401:
         return False
@@ -399,11 +402,11 @@ async def looks_like_oauth_challenge(url: str) -> bool:
     if path:
         candidates.insert(0, f"{origin}{_METADATA_PATH}{path}")
     try:
-        async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=True) as client:
+        async with httpx2.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=True) as client:
             for metadata in candidates:
                 if (await client.get(metadata)).status_code == 200:
                     return True
-    except httpx.HTTPError:
+    except httpx2.HTTPError:
         return False
     return False
 
@@ -413,7 +416,7 @@ class _LoopbackCallback:
 
     def __init__(self) -> None:
         self._server: asyncio.Server | None = None
-        self._future: asyncio.Future[tuple[str, str | None]] | None = None
+        self._future: asyncio.Future[AuthorizationCodeResult] | None = None
 
     async def start(self, preferred_port: int | None = None) -> str:
         """Bind ``preferred_port`` (or any free port) and return the redirect URI."""
@@ -436,7 +439,7 @@ class _LoopbackCallback:
         port = sock.getsockname()[1]
         return f"http://127.0.0.1:{port}{_CALLBACK_PATH}"
 
-    async def wait(self) -> tuple[str, str | None]:
+    async def wait(self) -> AuthorizationCodeResult:
         """Block until the browser hits the callback, or the login times out."""
         if self._future is None:
             raise MCPAuthError("mcp", "Sign-in did not start.")
@@ -469,10 +472,14 @@ class _LoopbackCallback:
             code = (query.get("code") or [""])[0]
             state_values = query.get("state")
             state = state_values[0] if state_values else None
+            iss_values = query.get("iss")
+            iss = iss_values[0] if iss_values else None
             error = (query.get("error") or [""])[0]
             if code and not error and self._future is not None and not self._future.done():
+                from mcp.shared.auth import AuthorizationCodeResult
+
                 page = _PAGE_OK
-                self._future.set_result((code, state))
+                self._future.set_result(AuthorizationCodeResult(code=code, state=state, iss=iss))
             elif self._future is not None and not self._future.done():
                 self._future.set_exception(
                     MCPAuthError("mcp", error or "The sign-in redirect had no authorization code.")
@@ -717,7 +724,6 @@ async def login_mcp_server(
                 storage=staged,
                 redirect_handler=lambda auth_url: _open_authorization(auth_url, open_browser),
                 callback_handler=loopback.wait,
-                timeout=_LOGIN_TIMEOUT_S,
             )
             response = await _post_initialize(cleaned, provider)
             return await _login_result(staged, provider, response, cleaned)
@@ -734,13 +740,13 @@ async def _open_authorization(auth_url: str, open_browser: bool) -> None:
     webbrowser.open(auth_url)
 
 
-async def _post_initialize(url: str, provider: Any) -> httpx.Response:
+async def _post_initialize(url: str, provider: Any) -> httpx2.Response:
     """POST initialize and stay open while the user finishes the browser step."""
     headers, body = _initialize_call()
     try:
-        async with httpx.AsyncClient(
+        async with httpx2.AsyncClient(
             auth=provider,
-            timeout=httpx.Timeout(_LOGIN_TIMEOUT_S + 15, connect=20.0),
+            timeout=httpx2.Timeout(_LOGIN_TIMEOUT_S + 15, connect=20.0),
             follow_redirects=False,
         ) as client:
             return await client.post(url, json=body, headers=headers)
@@ -754,7 +760,7 @@ async def _post_initialize(url: str, provider: Any) -> httpx.Response:
 async def _login_result(
     staged: _StagedTokenStorage,
     provider: Any,
-    response: httpx.Response,
+    response: httpx2.Response,
     url: str,
 ) -> dict[str, Any]:
     if response.status_code == 401:

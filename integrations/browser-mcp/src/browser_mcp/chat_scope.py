@@ -56,10 +56,12 @@ def current_thread_id() -> str | None:
 
 
 def _thread_id_from_meta(meta: object) -> str | None:
-    """Read ``monkeybot.thread_id`` from FastMCP's pydantic ``RequestParams.Meta``."""
+    """Read ``monkeybot.thread_id`` from MCP ``RequestParamsMeta`` (dict or model)."""
     if meta is None:
         return None
-    monkeybot: Any = getattr(meta, "monkeybot", None)
+    monkeybot: Any = (
+        meta.get("monkeybot") if isinstance(meta, dict) else getattr(meta, "monkeybot", None)
+    )
     if not isinstance(monkeybot, dict):
         return None
     thread_id = monkeybot.get("thread_id")

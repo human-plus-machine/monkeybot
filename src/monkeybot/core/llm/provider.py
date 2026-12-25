@@ -13,7 +13,7 @@ from monkeybot.core.types.types_tools import ToolDef
 Role: TypeAlias = Literal["user", "assistant", "system"]
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class Message:
     """Single turn for tool-calling chat models (typed content blocks)."""
 
@@ -57,13 +57,13 @@ class Message:
         return cls(role=role, content=[Text(text=text)])
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class TextDelta:
     kind: Literal["text_delta"] = "text_delta"
     text: str
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ThinkingDelta:
     """Incremental thinking/reasoning chunk from a streaming provider."""
 
@@ -72,7 +72,7 @@ class ThinkingDelta:
     signature: str | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolCall:
     kind: Literal["tool_call"] = "tool_call"
     call_id: str
@@ -82,7 +82,7 @@ class ToolCall:
     metadata: dict[str, object] | None = None
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolInputDelta:
     """Incremental tool-argument JSON fragment while args are still streaming.
 
@@ -99,7 +99,7 @@ class ToolInputDelta:
     delta: str
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class GroundingEvent:
     """Provider-native web-search grounding metadata (e.g. Gemini ``google_search``).
 
@@ -113,7 +113,7 @@ class GroundingEvent:
     search_queries: list[str]
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ProviderCallHints:
     """Optional transport metadata for prompt-cache / session affinity.
 
@@ -232,7 +232,7 @@ def provider_stream(
     return provider.stream(messages, tools, **kwargs)
 
 
-@dataclass(frozen=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True, slots=True)
 class UsageEvent:
     kind: Literal["usage"] = "usage"
     input_tokens: int
@@ -242,7 +242,7 @@ class UsageEvent:
     cache_creation_tokens: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Done:
     """End of a provider stream. ``truncated`` means the vendor hit an output length limit."""
 

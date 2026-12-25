@@ -330,3 +330,29 @@ async def test_shared_wake_budget_stops_at_three(tmp_path: Path) -> None:
     await jobs.wake_if_idle()
     assert len(wakes) == 4
     await supervisor.aclose("session closed")
+
+
+@pytest.mark.asyncio
+async def test_settled_local_job_releases_proc_handle(tmp_path: Path) -> None:
+    jobs = SessionJobs(max_jobs=2)
+    job = await jobs.spawn(
+        "echo",
+        ["hi"],
+        effective=10,
+        hit_ceiling=False,
+        log_dir=tmp_path,
+        executable="/bin/echo",
+        exec_args=["hi"],
+        exec_cwd=str(tmp_path),
+        env=None,
+    )
+    await jobs.wait_until_settled(job.job_id, timeout=5.0)
+    await asyncio.sleep(0.02)
+    assert job.job_id not in jobs._procs
+    status = await jobs.get_status(job.job_id)
+    assert status.status is JobStatus.EXITED
+    text, _cursor = await jobs.read_output(job.job_id, 0)
+    assert "hi" in text
+    killed = await jobs.kill(job.job_id)
+    assert killed.status is JobStatus.EXITED
+    await jobs.aclose("done")
