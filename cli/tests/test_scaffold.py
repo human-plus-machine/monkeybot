@@ -376,7 +376,10 @@ def test_coding_template_merges_overrides_into_active_config(tmp_path: Path) -> 
     doc = yaml.safe_load(
         (tmp_path / "monkeybot_config" / "monkeybot.yaml").read_text(encoding="utf-8")
     )
-    assert doc["coding"] == {"verification_gate": {"enabled": True}}
+    assert doc["coding"] == {
+        "verification_gate": {"enabled": True},
+        "diagnostics": {"enabled": True},
+    }
     assert doc["verifier"]["enabled"] is True
     assert doc["verifier"]["ledger"]["enabled"] is True
     assert doc["verifier"]["tracker"]["enabled"] is True
@@ -430,6 +433,7 @@ def test_coding_template_config_is_accepted_by_the_core_loader(tmp_path: Path) -
     cfg_path = str(tmp_path / "monkeybot_config" / "monkeybot.yaml")
     coding = get_coding_config(cfg_path)
     assert coding.verification_gate.enabled
+    assert coding.diagnostics.enabled
     verifier = get_verifier_config(cfg_path)
     assert verifier.enabled and verifier.tracker.enabled and not verifier.judge.enabled
     modes = get_modes_config(cfg_path)

@@ -35,6 +35,7 @@ from monkeybot.core.attachments.store import (
     attachment_workspace_path,
     sniff_mime,
 )
+from monkeybot.core.coding.diagnostics import DiagnosticsService
 from monkeybot.core.config.settings import SubagentConfig, get_subagent_settings
 from monkeybot.core.config.snapshot import RuntimeConfig, env_value_or_current
 from monkeybot.core.context import (
@@ -133,8 +134,8 @@ from monkeybot.core.tools.grant_store import (
 )
 from monkeybot.core.tools.inspector import norm_run_command_line, parse_run_command
 from monkeybot.core.tools.read_ledger import FileReadLedger, WriteProblem, stamp_of
-from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.sandbox_executor import SandboxConfig, SandboxExecutor
+from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.session_jobs import SessionJobs
 from monkeybot.core.tools.spill_inventory import (
     collapse_run_command_streams,
@@ -1161,6 +1162,7 @@ class CoreToolExecutor(ToolExecutorPort):
         completion_verifier: CompletionVerifier | None = None,
         session_jobs: SessionJobs | None = None,
         sandbox_session: Any | None = None,
+        diagnostics: DiagnosticsService | None = None,
     ) -> None:
         ws_settings = workspace_settings_from_config()
         self._skills_path = Path(skills_path).resolve()
@@ -1186,6 +1188,18 @@ class CoreToolExecutor(ToolExecutorPort):
         self._subagent_registry = dict(subagent_registry or {})
         self._subagent_supervisor = subagent_supervisor
         self._config = config
+        if diagnostics is not None:
+            self._diagnostics: DiagnosticsService | None = diagnostics
+        else:
+            coding_cfg = getattr(config, "coding", None)
+            diag_cfg = getattr(coding_cfg, "diagnostics", None)
+            if diag_cfg is not None and getattr(diag_cfg, "enabled", False):
+                self._diagnostics = DiagnosticsService(
+                    diag_cfg,
+                    sandbox_enabled=SandboxConfig.from_env(config).enabled,
+                )
+            else:
+                self._diagnostics = None
         self._terminal: TerminalExecutor | SandboxExecutor
         self._host_terminal: TerminalExecutor | None = None
         # Set when this turn's shell uses the session job table, host or sandbox.
@@ -1654,6 +1668,21 @@ class CoreToolExecutor(ToolExecutorPort):
                 ),
             )
 
+        if (
+            err_text is None
+            and result_text is not None
+            and self._diagnostics is not None
+            and self._diagnostics.enabled
+            and name in ("write_file", "replace_in_file", "apply_patch")
+        ):
+            result_text = await self._attach_post_edit_diagnostics(
+                name=name,
+                args=args,
+                result_text=result_text,
+                workspace=workspace,
+                cancel=cancel,
+            )
+
         if err_text is None and result_text is not None:
             skip_sanitize = skip_tool_result_sanitize(name)
             budgets = spill_budgets_from_window(ctx.context_window_tokens)
@@ -1682,6 +1711,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 if name == "read_file":
                     hard_cap = max(hard_cap, budgets.spill_read_budget)
                 result_text = cap_tool_result_text(result_text, max_chars=hard_cap)
+
         if err_text is not None:
             return ToolExecutionResult.err(err_text)
         result = ToolExecutionResult.ok_text(result_text or "")
@@ -1699,6 +1729,63 @@ class CoreToolExecutor(ToolExecutorPort):
             if records:
                 result = replace(result, file_changes=records)
         return result
+
+    async def _attach_post_edit_diagnostics(
+        self,
+        *,
+        name: str,
+        args: dict[str, Any],
+        result_text: str,
+        workspace: WorkspaceFileService,
+        cancel: FsCancel,
+    ) -> str:
+        """Attach inline post-edit diagnostics to a successful write/edit/patch payload."""
+        svc = self._diagnostics
+        if svc is None or not svc.enabled:
+            return result_text
+        try:
+            payload = json.loads(result_text)
+        except ValueError:
+            return result_text
+        if not isinstance(payload, dict) or payload.get("ok") is not True:
+            return result_text
+        touched: list[str] = []
+        if name in ("write_file", "replace_in_file"):
+            p = payload.get("path") or _str_arg(args, "path", "file_path", "file")
+            if isinstance(p, str) and p.strip():
+                touched.append(p.strip())
+        elif name == "apply_patch":
+            files = payload.get("files")
+            if isinstance(files, list):
+                for entry in files:
+                    if not isinstance(entry, dict):
+                        continue
+                    if entry.get("action") == "delete":
+                        continue
+                    p = entry.get("path")
+                    if isinstance(p, str) and p.strip():
+                        touched.append(p.strip())
+        if not touched:
+            return result_text
+        try:
+            report = await svc.check_files(
+                touched,
+                workspace=workspace,
+                cancel=cancel,
+                sandbox_enabled=isinstance(self._terminal, SandboxExecutor),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("post-edit diagnostics attachment skipped", exc_info=True)
+            return result_text
+        if not report.items:
+            return result_text
+        payload["diagnostics"] = [item.to_dict() for item in report.items]
+        payload["diagnostics_summary"] = report.summary()
+        if report.truncated:
+            payload["diagnostics_truncated"] = True
+        return _j(payload)
 
     def _tool_load_file(self, args: dict[str, Any], ctx: TurnContext) -> ToolExecutionResult:
         attachment_id = _str_arg(args, "attachment_id", "id")

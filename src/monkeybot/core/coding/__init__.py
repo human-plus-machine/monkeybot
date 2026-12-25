@@ -1,1 +1,1 @@
-"""Coding-mode hooks: git context and the verification gate."""
+"""Coding-mode hooks and fast post-edit diagnostics."""

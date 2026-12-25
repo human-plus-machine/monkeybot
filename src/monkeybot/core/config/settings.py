@@ -384,6 +384,67 @@ DEFAULT_PROJECT_INSTRUCTIONS_FILES: tuple[str, ...] = (
 )
 
 
+DiagnosticParserName = Literal[
+    "ruff_json",
+    "tsc",
+    "eslint_json",
+    "biome_json",
+    "go_vet",
+    "generic_line",
+]
+_DIAGNOSTIC_PARSER_MAP: dict[str, DiagnosticParserName] = {
+    "ruff_json": "ruff_json",
+    "tsc": "tsc",
+    "eslint_json": "eslint_json",
+    "biome_json": "biome_json",
+    "go_vet": "go_vet",
+    "generic_line": "generic_line",
+}
+DIAGNOSTIC_PARSERS: frozenset[str] = frozenset(_DIAGNOSTIC_PARSER_MAP)
+DIAGNOSTIC_SEVERITIES: tuple[str, ...] = ("error", "warning", "info")
+_DIAGNOSTIC_SEVERITIES_SET: frozenset[str] = frozenset(DIAGNOSTIC_SEVERITIES)
+_DIAGNOSTICS_KNOWN_KEYS: frozenset[str] = frozenset(
+    {
+        "enabled",
+        "builtin_syntax",
+        "cli_checkers",
+        "custom_checkers",
+        "severities",
+        "max_diagnostics",
+        "timeout_s",
+        "total_timeout_s",
+    }
+)
+_DIAGNOSTIC_CHECKER_KNOWN_KEYS: frozenset[str] = frozenset(
+    {"name", "extensions", "command", "parser", "timeout_s"}
+)
+
+
+@dataclass(frozen=True)
+class DiagnosticsCheckerConfig:
+    """One fast per-file CLI diagnostic checker under ``coding.diagnostics.custom_checkers``."""
+
+    name: str
+    extensions: tuple[str, ...]
+    command: tuple[str, ...]
+    parser: DiagnosticParserName = "generic_line"
+    timeout_s: float = 3.0
+
+
+@dataclass(frozen=True)
+class DiagnosticsConfig:
+    """``coding.diagnostics`` — inline post-edit diagnostics on file write tools."""
+
+    enabled: bool = False
+    builtin_syntax: bool = True
+    cli_checkers: bool = True
+    custom_checkers: tuple[DiagnosticsCheckerConfig, ...] = ()
+    severities: tuple[str, ...] = ("error", "warning")
+    max_diagnostics: int = 20
+    timeout_s: float = 3.0
+    total_timeout_s: float = 5.0
+
+
 @dataclass(frozen=True)
 class VerificationGateConfig:
     """``coding.verification_gate`` — reject a final answer that follows unverified edits."""
@@ -399,6 +460,7 @@ class CodingConfig:
 
     verification_gate: VerificationGateConfig = field(default_factory=VerificationGateConfig)
     project_instructions_files: tuple[str, ...] = DEFAULT_PROJECT_INSTRUCTIONS_FILES
+    diagnostics: DiagnosticsConfig = field(default_factory=DiagnosticsConfig)
 
 
 _DEFAULT_CODING_CONFIG = CodingConfig()
@@ -1407,11 +1469,137 @@ def _coding_str_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[st
     return tuple(out)
 
 
+def _parse_diagnostics_checker(
+    raw: Any, index: int, *, default_timeout_s: float
+) -> DiagnosticsCheckerConfig:
+    label = f"coding.diagnostics.custom_checkers[{index}]"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{label} must be a mapping, got {type(raw).__name__}")
+    unknown = sorted(set(raw.keys()) - _DIAGNOSTIC_CHECKER_KNOWN_KEYS)
+    if unknown:
+        raise ConfigError(f"{label} has unknown key(s): {', '.join(unknown)}")
+    name = _verifier_str(raw.get("name"), f"{label}.name", "")
+    if not name:
+        raise ConfigError(f"{label}.name is required and must be a non-empty string")
+    raw_exts = _coding_str_list(raw.get("extensions"), f"{label}.extensions", ())
+    if not raw_exts:
+        raise ConfigError(f"{label}.extensions is required and must be a non-empty list")
+    exts: list[str] = []
+    for ext_i, ext in enumerate(raw_exts):
+        norm = ext.lower()
+        if not norm.startswith(".") or len(norm) < 2:
+            raise ConfigError(
+                f"{label}.extensions[{ext_i}] must start with '.' (e.g. '.py'), got {ext!r}"
+            )
+        if norm not in exts:
+            exts.append(norm)
+    command = _coding_str_list(raw.get("command"), f"{label}.command", ())
+    if not command:
+        raise ConfigError(f"{label}.command is required and must be a non-empty list of args")
+    parser_raw = raw.get("parser")
+    if parser_raw is None:
+        parser: DiagnosticParserName = "generic_line"
+    else:
+        if (
+            not isinstance(parser_raw, str)
+            or parser_raw.strip().lower() not in _DIAGNOSTIC_PARSER_MAP
+        ):
+            allowed = ", ".join(sorted(DIAGNOSTIC_PARSERS))
+            raise ConfigError(f"{label}.parser must be one of ({allowed}), got {parser_raw!r}")
+        parser = _DIAGNOSTIC_PARSER_MAP[parser_raw.strip().lower()]
+    timeout_s = _verifier_float(
+        raw.get("timeout_s"), f"{label}.timeout_s", default_timeout_s, min_value=0.0
+    )
+    if timeout_s <= 0.0:
+        raise ConfigError(f"{label}.timeout_s must be > 0, got {timeout_s}")
+    return DiagnosticsCheckerConfig(
+        name=name,
+        extensions=tuple(exts),
+        command=command,
+        parser=parser,
+        timeout_s=timeout_s,
+    )
+
+
+def _diagnostics_config_from_section(raw: Any) -> DiagnosticsConfig:
+    defaults = DiagnosticsConfig()
+    if raw is None:
+        return defaults
+    if not isinstance(raw, dict):
+        raise ConfigError(f"coding.diagnostics must be a mapping, got {type(raw).__name__}")
+    unknown = sorted(set(raw.keys()) - _DIAGNOSTICS_KNOWN_KEYS)
+    if unknown:
+        raise ConfigError(f"coding.diagnostics has unknown key(s): {', '.join(unknown)}")
+    timeout_s = _verifier_float(
+        raw.get("timeout_s"),
+        "coding.diagnostics.timeout_s",
+        defaults.timeout_s,
+        min_value=0.0,
+    )
+    if timeout_s <= 0.0:
+        raise ConfigError(f"coding.diagnostics.timeout_s must be > 0, got {timeout_s}")
+    total_timeout_s = _verifier_float(
+        raw.get("total_timeout_s"),
+        "coding.diagnostics.total_timeout_s",
+        defaults.total_timeout_s,
+        min_value=0.0,
+    )
+    if total_timeout_s <= 0.0:
+        raise ConfigError(f"coding.diagnostics.total_timeout_s must be > 0, got {total_timeout_s}")
+    raw_sevs = _coding_str_list(
+        raw.get("severities"), "coding.diagnostics.severities", defaults.severities
+    )
+    sevs: list[str] = []
+    for idx, sev in enumerate(raw_sevs):
+        norm = sev.lower()
+        if norm not in _DIAGNOSTIC_SEVERITIES_SET:
+            allowed = ", ".join(DIAGNOSTIC_SEVERITIES)
+            raise ConfigError(
+                f"coding.diagnostics.severities[{idx}] must be one of ({allowed}), got {sev!r}"
+            )
+        if norm not in sevs:
+            sevs.append(norm)
+    raw_custom = raw.get("custom_checkers")
+    custom_checkers: list[DiagnosticsCheckerConfig] = []
+    if raw_custom is not None:
+        if not isinstance(raw_custom, list):
+            raise ConfigError(
+                f"coding.diagnostics.custom_checkers must be a list, got {type(raw_custom).__name__}"
+            )
+        for idx, entry in enumerate(raw_custom):
+            custom_checkers.append(
+                _parse_diagnostics_checker(entry, idx, default_timeout_s=timeout_s)
+            )
+    return DiagnosticsConfig(
+        enabled=_verifier_bool(raw.get("enabled"), "coding.diagnostics.enabled", defaults.enabled),
+        builtin_syntax=_verifier_bool(
+            raw.get("builtin_syntax"),
+            "coding.diagnostics.builtin_syntax",
+            defaults.builtin_syntax,
+        ),
+        cli_checkers=_verifier_bool(
+            raw.get("cli_checkers"),
+            "coding.diagnostics.cli_checkers",
+            defaults.cli_checkers,
+        ),
+        custom_checkers=tuple(custom_checkers),
+        severities=tuple(sevs),
+        max_diagnostics=_verifier_int(
+            raw.get("max_diagnostics"),
+            "coding.diagnostics.max_diagnostics",
+            defaults.max_diagnostics,
+            min_value=1,
+        ),
+        timeout_s=timeout_s,
+        total_timeout_s=total_timeout_s,
+    )
+
+
 def coding_config_from_section(section: dict[str, Any]) -> CodingConfig:
     """Parse a ``coding:`` mapping into :class:`CodingConfig`.
 
-    ``coding.verification_gate.enabled`` defaults to off even when coding mode is on:
-    the gate holds back final answers, so it is an explicit opt-in.
+    ``coding.verification_gate.enabled`` and ``coding.diagnostics.enabled`` default
+    to off even when coding mode is on: both are explicit opt-ins.
     """
     defaults = _DEFAULT_CODING_CONFIG
     gate_raw = section.get("verification_gate")
@@ -1453,6 +1641,7 @@ def coding_config_from_section(section: dict[str, Any]) -> CodingConfig:
             "coding.project_instructions_files",
             defaults.project_instructions_files,
         ),
+        diagnostics=_diagnostics_config_from_section(section.get("diagnostics")),
     )
 
 

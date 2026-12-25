@@ -26,6 +26,7 @@ from monkeybot.computer import build_computer_tools, should_enable_computer_tool
 from monkeybot.computer.permissions import build_computer_permission_inspector, build_persist_hook
 from monkeybot.core.attachments.config import attachments_enabled_from_env
 from monkeybot.core.attachments.store import AttachmentStore, FilesystemAttachmentStore
+from monkeybot.core.coding.diagnostics import DiagnosticsService
 from monkeybot.core.coding.git_context_hook import GitContextHook
 from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.coding.verification_gate import VerificationGate
@@ -125,7 +126,6 @@ from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, scripted
 from monkeybot.core.tools.background_jobs import jobs_killed_at_turn_end_error
 from monkeybot.core.tools.change_recorder import UndoNoteHook
 from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
-from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.grant_store import build_grants_persist_hook
 from monkeybot.core.tools.inspector import CommandTierInspector, RulesInspector, ToolInspector
 from monkeybot.core.tools.loop_inspector import LoopStartInspector
@@ -133,6 +133,7 @@ from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import seed_turn_grants, try_load_permission_inspector
 from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
+from monkeybot.core.tools.scope import ALL_TOOLS
 from monkeybot.core.tools.writable_paths_inspector import WritablePathsInspector
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 from monkeybot.core.verifier.actuator import NudgeActuator
@@ -262,6 +263,7 @@ class GatewayRuntime:
     hook_manager: HookManager | None = None
     memory: MemorySubsystem | None = None
     web_search_tool: WebSearchTool | None = None
+    diagnostics_service: DiagnosticsService | None = None
     run_command_allowed_commands: list[str] | None = None
     run_command_allowed_path_prefixes: list[str] | None = None
     subagent_registry: dict[str, SubagentConfig] = field(default_factory=dict)
@@ -564,6 +566,15 @@ class GatewayRuntime:
         ReadLedgerCompactionHook().register(mgr)
         if cfg is not None and cfg.coding.verification_gate.enabled:
             VerificationGate(cfg.coding.verification_gate).register(mgr)
+        if cfg is not None and cfg.coding.diagnostics.enabled:
+            from monkeybot.core.tools.sandbox_executor import SandboxConfig
+
+            self.diagnostics_service = DiagnosticsService(
+                cfg.coding.diagnostics,
+                sandbox_enabled=SandboxConfig.from_env(cfg).enabled,
+            )
+        else:
+            self.diagnostics_service = None
         if cfg is not None and cfg.plans.enabled:
             PlanContextHook(cfg.plans).register(mgr)
         self.hook_manager = mgr
@@ -1757,6 +1768,7 @@ class GatewayLoopPort:
                 completion_verifier=gateway_runtime.completion_verifier,
                 session_jobs=session_jobs,
                 sandbox_session=sandbox_session,
+                diagnostics=gateway_runtime.diagnostics_service,
             )
             if _schedule_sandbox_prewarm(bus, cfg, sandbox_session):
                 # Let prewarm acquire the create lock before the model call.

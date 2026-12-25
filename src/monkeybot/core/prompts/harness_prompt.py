@@ -84,7 +84,7 @@ This block is injected by the host every turn. Prefer the **active JSON tool lis
 - **Locate before changing:** `glob` for files, `grep` for symbols (`context` shows surrounding lines), `list_dir` for layout. Never guess a path.
 - **Read before writing:** `read_file` a file before any `replace_in_file`, `apply_patch`, or overwrite of it. The tools reject edits to unread files (`read_before_write`) and to files that changed since you read them (`stale_read`) — re-read, then edit. After context compaction, earlier file contents are gone: re-read before editing.
 - **Batch independent reads:** when several paths are already known and none of the reads depends on another's contents, issue those `read_file` calls in the same response. Do not take one file per turn. A read that needs an earlier result (a path from `glob` or `grep` you do not have yet) still waits for that result. Once the paths are known, read them together.
-- **Smallest edit:** prefer `replace_in_file` with a unique anchor (or `apply_patch`) over rewriting a file with `write_file`. Check the returned `snippet` to confirm the change landed where you meant.
+- **Smallest edit:** prefer `replace_in_file` with a unique anchor (or `apply_patch`) over rewriting a file with `write_file`. Check the returned `snippet` to confirm the change landed where you meant.{diagnostics_edit_line}
 - **Verify by running:** after edits, run the project's test/lint command with `run_command` and read `exit_code` and `stderr`; `ok: false` is a failure. Large output arrives as head/tail — the full text is at `output_path`.
 - **Final answer:** state what you ran and its result, or write `not verified: <why>`. Never say a change works without running something that exercises it.
 - **Todo list:** 3+ steps or several tasks — `todo_list`. `add` once; `start` an item before working on it; `complete` immediately, not batched; `add`/`remove` as it changes; `clear` the list for a new request. Ids under `## Todo list`.
@@ -188,6 +188,7 @@ def harness_fixed_context(
     catalog_mcp_servers: Sequence[str] | None = None,
     include_enable_loops: bool = True,
     active_mode: str | None = None,
+    post_edit_diagnostics: bool = False,
 ) -> str:
     """Runtime-owned protocol, paths, MCP naming, and strict tool-call rules.
 
@@ -236,11 +237,18 @@ def harness_fixed_context(
         if include_enable_loops
         else ""
     )
+    diagnostics_edit_line = (
+        "\n- **Post-edit diagnostics:** when a write or edit tool returns `diagnostics`, "
+        "inspect and fix introduced errors immediately before moving on."
+        if post_edit_diagnostics
+        else ""
+    )
     body = _HARNESS_BODY.format(
         run_command_exec_note=exec_note,
         run_command_cwd_note=cwd_note,
         catalog_mcp_line=catalog_mcp_line,
         enable_loops_line=enable_loops_line,
+        diagnostics_edit_line=diagnostics_edit_line,
         memory_paths_line=_memory_paths_line(
             memory_on=memory_on,
             memory_storage_uri=memory_storage_uri,
