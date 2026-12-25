@@ -346,6 +346,14 @@ Coding mode is always on (read-before-edit, project instructions, git notes). Th
 | `coding.verification_gate.verify_commands` | non-empty list of regex strings | `pytest`, `npm`/`pnpm`/`yarn test`, `cargo test`, `go test`, `make test` or `make check`, `ruff`, `mypy`, `tsc` | Replaces the built-in list. An invalid regex is an error. A background start, or a command that masks the exit (`pytest \|\| true`), does not count. |
 | `coding.verification_gate.max_rejections` | integer `>= 0` | `1` | How many times the gate may reject one message. |
 | `coding.project_instructions_files` | non-empty list of strings | `AGENTS.md`, `CLAUDE.md`, `.monkeybot/AGENTS.md` | First file found under `workspace_root` is injected into the prompt. |
+| `coding.diagnostics.enabled` | bool | `false` | Run fast file-scoped post-edit diagnostics after `write_file`, `replace_in_file`, and `apply_patch`, attaching compact `diagnostics` inline when non-empty. Fail-open; never fails an edit and never clears `verification_gate`. |
+| `coding.diagnostics.builtin_syntax` | bool | `true` | In-process syntax checks (<5ms) for Python (`ast.parse`), JSON, and YAML. |
+| `coding.diagnostics.cli_checkers` | bool | `true` | Auto-detect fast local linters on `PATH` (`ruff` for Python; `biome` or `eslint` for JS/TS when project config exists; `go vet` for Go when `go.mod` exists). Automatically skipped when `sandbox.enabled` is `true`. |
+| `coding.diagnostics.custom_checkers` | list of mappings | `[]` | Extra per-file CLI checkers (`name`, `extensions`, `command` with `{file}`/`{abs_file}`/`{dir}`, `parser` in `ruff_json`/`tsc`/`eslint_json`/`biome_json`/`go_vet`/`generic_line`, optional `timeout_s`). |
+| `coding.diagnostics.severities` | non-empty list of `error`, `warning`, `info` | `["error", "warning"]` | Diagnostic severities included in tool responses. |
+| `coding.diagnostics.max_diagnostics` | integer `>= 1` | `20` | Cap on diagnostics returned per edit call. |
+| `coding.diagnostics.timeout_s` | number `> 0` | `3.0` | Per-file CLI checker timeout in seconds. |
+| `coding.diagnostics.total_timeout_s` | number `> 0` | `5.0` | Shared deadline across all touched files in one edit or `apply_patch` call. |
 
 ### `wsp`
 

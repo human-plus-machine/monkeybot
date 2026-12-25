@@ -503,6 +503,7 @@ def test_coding_defaults_and_included_in_snapshot_and_diff(
     apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
     off = get_config_store().current()
     assert off.coding.verification_gate.enabled is False
+    assert off.coding.diagnostics.enabled is False
     assert off.coding.project_instructions_files == (
         "AGENTS.md",
         "CLAUDE.md",
@@ -514,6 +515,17 @@ def test_coding_defaults_and_included_in_snapshot_and_diff(
         "coding:\n"
         "  verification_gate:\n    enabled: true\n    max_rejections: 2\n"
         "    verify_commands: ['\\bmake verify\\b']\n"
+        "  diagnostics:\n"
+        "    enabled: true\n"
+        "    severities: [error]\n"
+        "    max_diagnostics: 10\n"
+        "    timeout_s: 2.5\n"
+        "    total_timeout_s: 4.0\n"
+        "    custom_checkers:\n"
+        "      - name: py-check\n"
+        "        extensions: ['.py']\n"
+        "        command: ['ruff', 'check', '{file}']\n"
+        "        parser: ruff_json\n"
         "  project_instructions_files: [AGENTS.md]\n",
         encoding="utf-8",
     )
@@ -524,9 +536,17 @@ def test_coding_defaults_and_included_in_snapshot_and_diff(
     assert reloaded.coding.verification_gate.enabled is True
     assert reloaded.coding.verification_gate.max_rejections == 2
     assert reloaded.coding.verification_gate.verify_commands == ("\\bmake verify\\b",)
+    assert reloaded.coding.diagnostics.enabled is True
+    assert reloaded.coding.diagnostics.severities == ("error",)
+    assert reloaded.coding.diagnostics.max_diagnostics == 10
+    assert reloaded.coding.diagnostics.timeout_s == 2.5
+    assert reloaded.coding.diagnostics.total_timeout_s == 4.0
+    assert len(reloaded.coding.diagnostics.custom_checkers) == 1
+    assert reloaded.coding.diagnostics.custom_checkers[0].name == "py-check"
     assert reloaded.coding.project_instructions_files == ("AGENTS.md",)
     assert get_coding_config(config=off).verification_gate.enabled is False
     assert get_coding_config(config=reloaded).verification_gate.enabled is True
+    assert get_coding_config(config=reloaded).diagnostics.enabled is True
 
 
 @pytest.mark.parametrize(
@@ -536,6 +556,11 @@ def test_coding_defaults_and_included_in_snapshot_and_diff(
         "coding:\n  verification_gate:\n    max_rejections: -1\n",
         "coding:\n  verification_gate:\n    verify_commands: ['(']\n",
         "coding:\n  project_instructions_files: []\n",
+        "coding:\n  diagnostics: yes\n",
+        "coding:\n  diagnostics:\n    bogus_key: true\n",
+        "coding:\n  diagnostics:\n    timeout_s: 0\n",
+        "coding:\n  diagnostics:\n    severities: [fatal]\n",
+        "coding:\n  diagnostics:\n    custom_checkers:\n      - name: x\n        extensions: ['.py']\n        command: ['echo']\n        parser: nope\n",
     ],
 )
 def test_invalid_coding_section_falls_back_to_defaults(

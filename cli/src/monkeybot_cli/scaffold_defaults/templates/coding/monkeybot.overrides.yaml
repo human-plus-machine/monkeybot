@@ -10,6 +10,9 @@ coding:
   # Reject a final answer that follows unverified edits, once per message.
   verification_gate:
     enabled: true
+  # Inline post-edit syntax + fast linter diagnostics on write_file / replace_in_file / apply_patch.
+  diagnostics:
+    enabled: true
 
 # Deterministic in-loop drift signals (no extra model calls except the goal ledger).
 verifier:

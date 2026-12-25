@@ -277,6 +277,12 @@ def _validate_commands(doc: dict[str, Any], modes: Any) -> None:
     commands_config_from_section(_commands_section(doc), modes=modes)
 
 
+def _validate_coding(doc: dict[str, Any]) -> None:
+    from monkeybot.core.config.settings import _coding_section, coding_config_from_section
+
+    coding_config_from_section(_coding_section(doc))
+
+
 def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | None = None) -> None:
     """Validate a parsed monkeybot.yaml document (new schema).
 
@@ -306,6 +312,7 @@ def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | No
     modes = _validate_modes(doc, subagents)
     _validate_plans(doc)
     _validate_commands(doc, modes)
+    _validate_coding(doc)
 
     flat: dict[str, str] = {}
     if isinstance(model, dict) and model.get("provider"):
