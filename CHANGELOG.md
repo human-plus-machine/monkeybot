@@ -6,17 +6,17 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Browser MCP
-
-#### Changed
-
-- Upgrade `mcp` dependency to `>=2.4.0,<3` (`MCPServer`, `input_schema`, and `RequestParamsMeta` support).
-
 ### CLI
 
 #### Changed
 
 - The coding scaffold enables `coding.diagnostics.enabled` so new coding agents get inline post-edit diagnostics.
+
+## [browser v0.8.3] - 2026-12-25
+
+#### Changed
+
+- Upgrade `mcp` dependency to `>=2.4.0,<3` (`MCPServer`, `input_schema`, and `RequestParamsMeta` support).
 
 ## [core v3.20.0] - 2026-12-25
 
