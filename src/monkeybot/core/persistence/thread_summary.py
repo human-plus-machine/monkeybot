@@ -68,9 +68,12 @@ SUBAGENT_THREAD_ID_PREFIX = "subagent:"
 # subagent transcripts: the session's own row already represents them.
 BRANCH_THREAD_ID_PREFIX = "branch:"
 
+SWARM_WORKER_THREAD_ID_PREFIX = "swarm:"
+
 _RESERVED_THREAD_PREFIXES: tuple[tuple[str, str], ...] = (
     (SUBAGENT_THREAD_ID_PREFIX, "subagent transcripts"),
     (BRANCH_THREAD_ID_PREFIX, "conversation branches"),
+    (SWARM_WORKER_THREAD_ID_PREFIX, "swarm worker sessions"),
 )
 
 # Compaction writes this at the start of its summary assistant row.

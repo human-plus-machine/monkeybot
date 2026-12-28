@@ -229,6 +229,7 @@ class ToolBatchState:
     pre_tool_extra_next: str | None
     aborted: bool = False
     preempted: bool = False
+    parked: bool = False
     needs_followup_after_tools: bool = True
     tools_dirty_reason: str | None = None
     started_at: dict[str, float] = dataclasses.field(default_factory=dict)
@@ -252,6 +253,7 @@ class _ExecuteChunkResult:
     loops_mutated: bool = False
     aborted: bool = False
     preempted: bool = False
+    parked: bool = False
 
 
 async def _emit_rejected_batch(
@@ -797,6 +799,8 @@ async def _execute_serial_chunk(
     )
     result.mcp_mutated = mcp_mutated
     result.loops_mutated = loops_mutated
+    if tool_result.park_turn:
+        result.parked = True
     result.aborted = False
 
 
@@ -910,6 +914,8 @@ async def _execute_parallel_chunk(
             mcp_mutated=mcp_mutated,
             loops_mutated=loops_mutated,
         )
+        if tool_result.park_turn:
+            result.parked = True
 
     result.mcp_mutated = mcp_mutated
     result.loops_mutated = loops_mutated
@@ -1406,6 +1412,9 @@ async def dispatch_tool_batch(
 
         mcp_registry_mutated = exec_result.mcp_mutated
         loops_registry_mutated = exec_result.loops_mutated
+        if exec_result.parked:
+            state.parked = True
+            state.needs_followup_after_tools = False
         if exec_result.aborted:
             state.aborted = True
             state.needs_followup_after_tools = False

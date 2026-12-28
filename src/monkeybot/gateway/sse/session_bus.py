@@ -85,12 +85,20 @@ class SessionBus:
         provider: Any | None = None,
         model_name: str | None = None,
         active_mode: str | None = None,
+        workspace_root: Path | None = None,
+        swarm_id: str | None = None,
+        swarm_member: str | None = None,
+        swarm_role: str | None = None,
     ) -> None:
         self.created_at_ms = created_at_ms
         self.agent_md = agent_md
         self.provider = provider
         self.model_name = model_name
         self.active_mode: str | None = active_mode
+        self.workspace_root: Path | None = workspace_root
+        self.swarm_id: str | None = swarm_id
+        self.swarm_member: str | None = swarm_member
+        self.swarm_role: str | None = swarm_role
         self.active_plan_path: str | None = None
         self.current_request_id: str | None = None
         self._cancel_requested_for: str | None = None
@@ -336,6 +344,10 @@ class SessionRegistry:
         provider: Any | None = None,
         model_name: str | None = None,
         active_mode: str | None = None,
+        workspace_root: Path | None = None,
+        swarm_id: str | None = None,
+        swarm_member: str | None = None,
+        swarm_role: str | None = None,
     ) -> SessionBus:
         """Create a new session bus or raise SessionAlreadyExistsError."""
         if session_id in self._sessions:
@@ -346,6 +358,10 @@ class SessionRegistry:
             provider=provider,
             model_name=model_name,
             active_mode=active_mode,
+            workspace_root=workspace_root,
+            swarm_id=swarm_id,
+            swarm_member=swarm_member,
+            swarm_role=swarm_role,
         )
         bus.attachment_catalog = SessionAttachmentCatalog(session_id=session_id)
         self._sessions[session_id] = bus

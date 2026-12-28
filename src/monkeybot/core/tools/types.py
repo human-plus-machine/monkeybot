@@ -17,10 +17,15 @@ class ToolExecutionResult:
     error: str | None = None
     file_changes: tuple[FileChangeRecord, ...] = ()
     mcp_registry_mutated: bool = False
+    park_turn: bool = False
 
     @staticmethod
     def ok_text(text: str) -> ToolExecutionResult:
         return ToolExecutionResult(blocks=[Text(text=text)])
+
+    @staticmethod
+    def park_text(text: str) -> ToolExecutionResult:
+        return ToolExecutionResult(blocks=[Text(text=text)], park_turn=True)
 
     @staticmethod
     def ok_blocks(blocks: list[ContentBlock]) -> ToolExecutionResult:

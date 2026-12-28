@@ -213,6 +213,7 @@ class TurnContext:
     """Tools kept across ``read_only`` scoping (e.g. read-only-only ``task``)."""
     active_plan_path: str | None = None
     """Session-selected workspace-relative plan path (used by ``PlanContextHook``)."""
+    swarm_prompt_block: str | None = None
 
     @property
     def session_id(self) -> str:
@@ -1416,9 +1417,7 @@ def resolve_mode_overrides(
     restrict_subagents = (mode.allowed_subagents is not None) or (
         mode.tool_scope.mode == "read_only"
     )
-    if not mode.allow_task:
-        include_task_tool = False
-    elif mode.tool_scope.mode == "read_only" and not filtered_registry:
+    if not mode.allow_task or mode.tool_scope.mode == "read_only" and not filtered_registry:
         include_task_tool = False
     else:
         include_task_tool = True
@@ -1483,6 +1482,7 @@ async def build_context(
     restrict_subagents: bool = False,
     preserved_scope_tools: Collection[str] = (),
     active_plan_path: str | None = None,
+    swarm_prompt_block: str | None = None,
 ) -> TurnContext:
     """Assemble a TurnContext from filesystem paths and the MCP client snapshot.
 
@@ -1651,6 +1651,7 @@ async def build_context(
         restrict_subagents=restrict_subagents,
         preserved_scope_tools=preserved_set,
         active_plan_path=active_plan_path,
+        swarm_prompt_block=swarm_prompt_block,
     )
 
 

@@ -189,6 +189,7 @@ def harness_fixed_context(
     include_enable_loops: bool = True,
     active_mode: str | None = None,
     post_edit_diagnostics: bool = False,
+    swarm_prompt_block: str | None = None,
 ) -> str:
     """Runtime-owned protocol, paths, MCP naming, and strict tool-call rules.
 
@@ -261,4 +262,12 @@ def harness_fixed_context(
         include_task_tool=include_task_tool,
     )
     mode_block = _session_mode_block(active_mode)
-    return body + personas_block + emission_block + mode_block + HARNESS_TOOL_CALL_PROTOCOL
+    swarm_block = swarm_prompt_block or ""
+    return (
+        body
+        + personas_block
+        + emission_block
+        + mode_block
+        + swarm_block
+        + HARNESS_TOOL_CALL_PROTOCOL
+    )
