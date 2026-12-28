@@ -6,6 +6,13 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Core
+
+#### Fixed
+
+- Skip ingesting and rendering synthetic delegated-task wake messages in memory (`ingest.py`, `palace.py`) so wake prompts do not pollute memory recall or wake-up summaries.
+- Request Gemini thought summaries (`include_thoughts=True`) when thinking is enabled via effort or token budget, and remember/retry cleanly if a model rejects `include_thoughts`.
+
 ## [cli v0.16.2] - 2026-12-25
 
 #### Changed
