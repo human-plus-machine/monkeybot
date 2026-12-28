@@ -16,6 +16,12 @@ from monkeybot.core.types.content_blocks import Text
 
 logger = logging.getLogger(__name__)
 
+DELEGATED_TASK_WAKE_SENTINEL = "⟦delegated-task⟧"
+
+
+def is_synthetic_wake_text(text: str) -> bool:
+    return text.lstrip().startswith(DELEGATED_TASK_WAKE_SENTINEL)
+
 
 def visible_text(message: Message) -> str:
     """User-visible text only (skip thinking and tool-request blocks)."""
@@ -85,7 +91,9 @@ async def persist_message(
     """
     mid = message_id or new_message_id()
     text = visible_text(message) if ingest else ""
-    should_ingest = bool(ingest and _ingest_enabled(memory) and text)
+    should_ingest = bool(
+        ingest and _ingest_enabled(memory) and text and not is_synthetic_wake_text(text)
+    )
     append_with = getattr(history, "append_with_outbox", None)
     if should_ingest and callable(append_with):
         assert memory is not None
