@@ -2083,6 +2083,9 @@ class FirestoreStorageBackend:
     def goal_ledger(self) -> None:
         return None
 
+    def swarms(self) -> None:
+        return None
+
     def session_turns(self) -> FirestoreSessionTurnLockStore:
         if self._session_turn_lock_store is None:
             raise RuntimeError("FirestoreStorageBackend.open() has not been called")

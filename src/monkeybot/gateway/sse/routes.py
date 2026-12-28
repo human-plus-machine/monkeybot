@@ -98,6 +98,7 @@ from .reply_body import ReplyBodyError, normalize_reply_to_user_content
 from .scheduler_routes import build_scheduler_router
 from .session_bus import SessionAlreadyExistsError, SessionBus, SessionRegistry
 from .sse import format_active_requests, format_ping
+from .swarm_routes import SwitchModelRequest, build_swarms_router
 from .workspace_layout import resolve_agent_workspace_root
 
 logger = logging.getLogger(__name__)
@@ -444,6 +445,11 @@ def _schedule_turn(
     async def _turn() -> None:
         try:
             await loop_ref.start_turn(session_id, request_id, user_content, provenance=provenance)
+        except Exception:
+            logger.exception(
+                "scheduled turn failed %s",
+                kv(session_id=session_id, request_id=request_id),
+            )
         finally:
             if storage is not None:
                 await storage.session_turns().release(session_id, request_id)
@@ -486,6 +492,13 @@ def _harness_wake_still_needed(item: FollowUpItem, supervisor: Any, session_jobs
     runs = item.harness_run_ids
     jobs = item.harness_job_ids
     if not runs and not jobs:
+        from monkeybot.core.context.slash_skills import SWARM_WAKE_PREFIX
+
+        if any(
+            isinstance(block, Text) and block.text.startswith(SWARM_WAKE_PREFIX)
+            for block in item.content
+        ):
+            return True
         if supervisor is None:
             return True
         return bool(supervisor.runs_still_need_wake(runs))
@@ -1083,6 +1096,58 @@ def create_app(
                         )
                     )
                 return _mode_response(bus, modes_cfg)
+            finally:
+                if storage is not None:
+                    await storage.session_turns().release(session_id, lock_id)
+        finally:
+            _unblock_voice_calls(request, session_id)
+
+    @api.put("/sessions/{session_id}/model")
+    async def put_session_model(
+        session_id: str,
+        body: SwitchModelRequest,
+        request: Request,
+        reg_dep: SessionRegistry = Depends(get_registry),
+    ) -> dict[str, Any]:
+        bus = _require_bus(reg_dep, session_id)
+        from monkeybot.core.config.settings import get_provider_config
+
+        try:
+            provider_cfg = get_provider_config(
+                provider=body.provider,
+                model_name=body.model_name,
+                config=get_config_store().current_or_none(),
+            )
+        except Exception as exc:
+            raise APIError(
+                400,
+                "MODEL_UNAVAILABLE",
+                f"Model '{body.model_name}' unavailable: {exc}",
+                uuid.uuid4().hex,
+            ) from exc
+        storage = getattr(request.app.state, "storage", None)
+        lock_id = f"model:{uuid.uuid4().hex}"
+        _block_voice_calls(request, session_id)
+        try:
+            await _try_acquire_turn(
+                bus=bus,
+                storage=storage,
+                session_id=session_id,
+                request_id=lock_id,
+                busy_is_error=True,
+            )
+            try:
+                if bus.current_request_id is not None:
+                    raise APIError(
+                        409,
+                        "SESSION_BUSY",
+                        "Session already processing a request",
+                        uuid.uuid4().hex,
+                    )
+                bus.provider = provider_cfg.provider
+                bus.model_name = provider_cfg.model
+                provider_name = getattr(provider_cfg.provider, "name", None) or body.provider or ""
+                return {"provider": str(provider_name), "model_name": bus.model_name}
             finally:
                 if storage is not None:
                     await storage.session_turns().release(session_id, lock_id)
@@ -2104,6 +2169,7 @@ def create_app(
     app.include_router(api)
     app.include_router(build_scheduler_router(loop_port=loop, registry=reg))
     app.include_router(build_goals_router())
+    app.include_router(build_swarms_router())
     app.include_router(build_admin_router())
 
     @app.get("/health", response_model=HealthResponse)

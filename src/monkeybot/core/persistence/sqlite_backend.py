@@ -26,6 +26,7 @@ from monkeybot.core.persistence.sqlite import (
     warn_if_legacy_unscoped_history,
 )
 from monkeybot.core.persistence.usage import SQLiteUsageStore
+from monkeybot.core.swarm.store import SQLiteSwarmStore
 
 
 class SQLiteStorageBackend:
@@ -47,6 +48,7 @@ class SQLiteStorageBackend:
         self._session_turn_lock_store: SQLiteSessionTurnLockStore | None = None
         self._branch_store: SQLiteBranchStore | None = None
         self._outbox_store: Any | None = None
+        self._swarm_store: SQLiteSwarmStore | None = None
 
     async def open(self, *, run_schema: bool = True) -> None:
         self._conn = await open_connection(self._db_url)
@@ -73,6 +75,7 @@ class SQLiteStorageBackend:
         self._outbox_store = SqliteOutboxStore(
             self._conn, owns_connection=False, lock=self._tx_lock
         )
+        self._swarm_store = SQLiteSwarmStore(self._conn, lock=self._tx_lock)
 
     async def close(self) -> None:
         if self._conn is not None:
@@ -86,6 +89,7 @@ class SQLiteStorageBackend:
             self._session_turn_lock_store = None
             self._branch_store = None
             self._outbox_store = None
+            self._swarm_store = None
 
     def history(self) -> SQLiteHistoryStore:
         if self._history_store is None:
@@ -111,6 +115,11 @@ class SQLiteStorageBackend:
         if self._goal_ledger_store is None:
             raise RuntimeError("SQLiteStorageBackend.open() has not been called")
         return self._goal_ledger_store
+
+    def swarms(self) -> SQLiteSwarmStore:
+        if self._swarm_store is None:
+            raise RuntimeError("SQLiteStorageBackend.open() has not been called")
+        return self._swarm_store
 
     def session_turns(self) -> SQLiteSessionTurnLockStore:
         if self._session_turn_lock_store is None:

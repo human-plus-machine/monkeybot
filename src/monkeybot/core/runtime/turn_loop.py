@@ -2772,6 +2772,9 @@ async def _append_tool_requests_and_dispatch(
     if batch_state.aborted:
         state.needs_followup_after_tools = batch_state.needs_followup_after_tools
         state.action = "return"
+    elif batch_state.parked:
+        state.needs_followup_after_tools = False
+        state.action = "return"
     elif batch_state.preempted:
         state.action = "preempt"
 

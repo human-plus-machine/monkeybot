@@ -193,6 +193,7 @@ _RESTART_ONLY_ATTRS = frozenset(
         "mcp",
         "memory",
         "loops_registry",
+        "swarm_runtime",
         "_prefix_warm_task",
         "_prefix_warm_key",
         "_provider_warm_task",
@@ -278,6 +279,7 @@ class GatewayRuntime:
     nudge_actuator: NudgeActuator | None = None
     judge_worker: JudgeWorker | None = None
     completion_verifier: Any | None = None
+    swarm_runtime: Any | None = None
     evidence_guard: EvidencePathGuard = field(default_factory=EvidencePathGuard)
     todo_reminder: TodoListReminder = field(default_factory=TodoListReminder)
     _prefix_warm_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -1481,6 +1483,31 @@ def _schedule_sandbox_prewarm(bus: Any, cfg: Any, session: Any | None) -> bool:
     return True
 
 
+def _resolve_swarm_bus_provider(
+    provider_name: str | None,
+    model_name: str | None,
+    cfg: RuntimeConfig | None,
+) -> Provider | None:
+    if not provider_name:
+        return None
+    normalized = provider_name.strip().lower()
+    if not normalized:
+        return None
+    runtime_provider = gateway_runtime.provider
+    if runtime_provider is not None:
+        aliases = {
+            str(getattr(runtime_provider, "name", "") or "").strip().lower(),
+            _canonical_usage_provider(runtime_provider).strip().lower(),
+        }
+        aliases.discard("")
+        if normalized in aliases:
+            return None
+        with contextlib.suppress(Exception):
+            if normalize_model_provider(normalized) in aliases:
+                return None
+    return get_provider_config(provider=provider_name, model_name=model_name, config=cfg).provider
+
+
 class GatewayLoopPort:
     """Schedules :func:`~monkeybot.core.runtime.loop.run` and forwards events to the session bus."""
 
@@ -1521,12 +1548,23 @@ class GatewayLoopPort:
 
         executor: CoreToolExecutor | None = None
         in_flight = False
+        swarm_rt = getattr(serving.state, "swarm_runtime", None) or gateway_runtime.swarm_runtime
+        active_swarm: Any = None
+        active_swarm_member: Any = None
+        swarm_turn_error: str | None = None
+        transcript_writer: TranscriptWriter | None = None
         try:
             async with get_reload_lock():
                 mcp = gateway_runtime.mcp
                 inspectors = list(gateway_runtime.inspectors)
-                provider = bus.provider or gateway_runtime.provider
                 cfg = get_config_store().current_or_none()
+                if isinstance(bus.provider, str):
+                    provider = (
+                        _resolve_swarm_bus_provider(bus.provider, bus.model_name, cfg)
+                        or gateway_runtime.provider
+                    )
+                else:
+                    provider = bus.provider or gateway_runtime.provider
                 model_name = bus.model_name or (
                     env_value(cfg, "MODEL_NAME", "gemini-2.5-flash") or "gemini-2.5-flash"
                 )
@@ -1547,6 +1585,7 @@ class GatewayLoopPort:
 
             if mcp is None or provider is None:
                 logger.error("gateway deps not initialized")
+                swarm_turn_error = "gateway_not_ready"
                 await bus.publish_data(
                     event_to_json(AgentError(request_id=request_id, error="gateway_not_ready"))
                 )
@@ -1601,8 +1640,9 @@ class GatewayLoopPort:
                 active_mode_name = None
 
             workspace_root, skills_resolved, artifacts_resolved = _resolved_workspace_paths(cfg)
+            if bus.workspace_root is not None:
+                workspace_root = bus.workspace_root
 
-            transcript_writer: TranscriptWriter | None = None
             if transcript_enabled_from_config():
                 if bus.transcript_writer is None:
                     bus.transcript_writer = TranscriptWriter(
@@ -1626,6 +1666,111 @@ class GatewayLoopPort:
             )
             extra_tools: list[Any] = [web_search_tool] if web_search_tool is not None else []
             extra_tools.extend(computer_tools)
+            user_plain_text = text_from_blocks(user_content)
+            swarm_prompt_block: str | None = None
+            effective_include_ask_user = True
+            if swarm_rt is not None:
+                from monkeybot.core.context.slash_skills import is_swarm_invoked
+                from monkeybot.core.swarm.prompts import (
+                    swarm_coordinator_prompt,
+                    swarm_monitor_prompt,
+                    swarm_narrator_prompt,
+                    swarm_worker_prompt,
+                )
+                from monkeybot.core.swarm.tools import build_swarm_tools
+
+                if bus.swarm_id is not None:
+                    active_swarm_member = await swarm_rt.get_member_by_session(session_id)
+                    if active_swarm_member is not None:
+                        active_swarm = await swarm_rt.get_swarm_for_session(session_id)
+                else:
+                    active_swarm = await swarm_rt.get_swarm_for_session(session_id)
+                    if active_swarm is None and is_swarm_invoked(user_plain_text):
+                        active_swarm = await swarm_rt.ensure_swarm(
+                            coordinator_session_id=session_id,
+                            workspace_root=workspace_root,
+                            coordinator_provider=provider.name,
+                            coordinator_model=model_name,
+                        )
+                    if active_swarm is not None:
+                        active_swarm_member = await swarm_rt.get_member_by_session(session_id)
+                if active_swarm is not None and active_swarm_member is not None:
+                    extra_tools.extend(
+                        build_swarm_tools(
+                            swarm_rt,
+                            swarm_id=active_swarm.swarm_id,
+                            member_name=active_swarm_member.name,
+                            role=active_swarm_member.role,
+                        )
+                    )
+                    effective_include_task = False
+                    snapshot = await swarm_rt.get_swarm_snapshot(active_swarm.swarm_id)
+                    ch_names = [c["name"] for c in (snapshot or {}).get("channels", [])]
+                    swarm_dir = swarm_rt.swarm_dir_for(active_swarm.swarm_id)
+                    if active_swarm_member.role == "coordinator":
+                        swarm_prompt_block = swarm_coordinator_prompt(
+                            swarm_id=active_swarm.swarm_id,
+                            swarm_dir=swarm_dir,
+                            channels=ch_names,
+                            members=await swarm_rt._store.list_members(active_swarm.swarm_id),
+                            llm_narrator_enabled=active_swarm.llm_narrator_enabled,
+                            llm_monitor_enabled=active_swarm.llm_monitor_enabled,
+                        )
+                    elif active_swarm_member.role == "narrator":
+                        effective_include_ask_user = False
+                        from monkeybot.core.tools.scope import ToolScope
+
+                        try:
+                            rel_swarm_dir = (
+                                swarm_dir.resolve().relative_to(workspace_root.resolve()).as_posix()
+                            )
+                        except ValueError:
+                            rel_swarm_dir = f".monkeybot/swarms/{active_swarm.swarm_id}"
+                        defaults_dir = swarm_dir.parent / "_defaults"
+                        try:
+                            rel_defaults_dir = (
+                                defaults_dir.resolve()
+                                .relative_to(workspace_root.resolve())
+                                .as_posix()
+                            )
+                        except ValueError:
+                            rel_defaults_dir = ".monkeybot/swarms/_defaults"
+                        effective_tool_scope = ToolScope(
+                            mode="read_only",
+                            writable_paths=(f"{rel_swarm_dir}/**", f"{rel_defaults_dir}/**"),
+                        )
+                        effective_preserved_tools = effective_preserved_tools | frozenset(
+                            {"read_board", "swarm_wait", "swarm"}
+                        )
+                        swarm_prompt_block = swarm_narrator_prompt(
+                            swarm_dir=rel_swarm_dir,
+                            default_dir=rel_defaults_dir,
+                        )
+                    elif active_swarm_member.role == "monitor":
+                        effective_include_ask_user = False
+                        from monkeybot.core.tools.scope import ToolScope
+
+                        effective_tool_scope = ToolScope(mode="read_only")
+                        effective_preserved_tools = effective_preserved_tools | frozenset(
+                            {"read_board", "swarm_wait", "post_message", "swarm"}
+                        )
+                        swarm_prompt_block = swarm_monitor_prompt()
+                    else:
+                        effective_include_ask_user = False
+                        coord_reg = getattr(serving.state, "registry", None) or _registry
+                        coord_bus = coord_reg.get(active_swarm.coordinator_session_id)
+                        if coord_bus is not None:
+                            bus.path_grants |= coord_bus.path_grants
+                            bus.write_path_grants |= coord_bus.write_path_grants
+                            bus.command_grants |= coord_bus.command_grants
+                        swarm_prompt_block = swarm_worker_prompt(
+                            member=active_swarm_member,
+                            swarm_title=active_swarm.title,
+                            channels=ch_names,
+                        )
+                    await swarm_rt.on_member_turn_started(
+                        active_swarm.swarm_id, active_swarm_member.name
+                    )
             todo_store = None
             if resolve_todo_list_enabled(cfg):
                 if bus.todo_store is None:
@@ -1682,6 +1827,7 @@ class GatewayLoopPort:
                     mcp_client=mcp,
                     model=model_name,
                     include_task_tool=effective_include_task,
+                    include_ask_user=effective_include_ask_user,
                     cancelled=cancel_event,
                     context_window_tokens=context_window_tokens(cfg),
                     workspace_root=workspace_root,
@@ -1712,10 +1858,12 @@ class GatewayLoopPort:
                     verification_gate_override=effective_gate_override,
                     restrict_subagents=effective_restrict_subagents,
                     preserved_scope_tools=effective_preserved_tools,
+                    swarm_prompt_block=swarm_prompt_block,
                 )
                 seed_turn_grants(ctx, bus)
             except Exception as exc:
                 logger.exception("build_context failed")
+                swarm_turn_error = client_error_text(exc, request_id=request_id)
                 # run_loop never starts, so it will not persist the prompt. Keep
                 # it so a client that missed the error still finds its message.
                 if thread_id is not None:
@@ -1794,6 +1942,8 @@ class GatewayLoopPort:
                 input_admission=bus.admission,
                 input_provenance=provenance,
             ):
+                if isinstance(evt, AgentError):
+                    swarm_turn_error = evt.error
                 if isinstance(evt, TurnComplete):
                     u = evt.usage
                     await usage_store.record(
@@ -1817,6 +1967,24 @@ class GatewayLoopPort:
                 # Guard hits stay in the transcript. Clients keep the existing wire.
                 if not isinstance(evt, HarnessIntervention):
                     await bus.publish_data(event_to_json(evt))
+        except Exception as exc:
+            logger.exception(
+                "start_turn failed %s",
+                kv(session_id=session_id, request_id=request_id),
+            )
+            swarm_turn_error = client_error_text(exc, request_id=request_id)
+            if active_swarm is None and swarm_rt is not None:
+                with contextlib.suppress(Exception):
+                    active_swarm_member = await swarm_rt.get_member_by_session(session_id)
+                    if active_swarm_member is not None:
+                        active_swarm = await swarm_rt.get_swarm_for_session(session_id)
+            with contextlib.suppress(Exception):
+                await bus.publish_data(
+                    event_to_json(AgentError(request_id=request_id, error=swarm_turn_error))
+                )
+                await bus.publish_data(
+                    event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
+                )
         finally:
             if in_flight:
                 end_in_flight_turn()
@@ -1832,6 +2000,16 @@ class GatewayLoopPort:
                     await bus.publish_data(event_to_json(killed_event))
             bus.cancel_requested_for = None
             bus.turn_cancel_event = None
+            if (
+                swarm_rt is not None
+                and active_swarm is not None
+                and active_swarm_member is not None
+            ):
+                await swarm_rt.on_member_turn_finished(
+                    active_swarm.swarm_id,
+                    active_swarm_member.name,
+                    error=swarm_turn_error,
+                )
 
 
 def bind_goal_tick_port(fastapi_app: FastAPI) -> tuple[GatewayLoopPort, SessionRegistry]:
@@ -2015,6 +2193,181 @@ async def _startup(fastapi_app: FastAPI) -> None:
     except Exception:
         logger.warning("orphaned turn lock sweep failed", exc_info=True)
 
+    swarm_store = backend.swarms() if hasattr(backend, "swarms") else None
+    if swarm_store is not None:
+        from monkeybot.core.runtime.history_rewrite import fork_session as _fork_session_fn
+        from monkeybot.core.swarm.runtime import SwarmRuntime
+        from monkeybot.core.swarm.worktrees import SwarmWorktreeManager
+
+        reg_for_swarm = getattr(fastapi_app.state, "registry", None) or _registry
+        existing_loop = getattr(fastapi_app.state, "loop", None)
+        if existing_loop is not None:
+            loop_port_for_swarm = existing_loop
+        else:
+            loop_port_for_swarm = GatewayLoopPort(reg_for_swarm)
+        if (
+            isinstance(loop_port_for_swarm, GatewayLoopPort)
+            and loop_port_for_swarm._fastapi_app is None
+        ):
+            loop_port_for_swarm.bind_app(fastapi_app)
+
+        async def _wake_swarm_member(swarm: Any, member: Any, message: str) -> None:
+            target_sid = member.session_id if member is not None else swarm.coordinator_session_id
+            target_bus = reg_for_swarm.get(target_sid)
+            if target_bus is None and member is not None:
+                ws = Path(member.workspace_path) if member.workspace_path else None
+                live_cfg = get_config_store().current_or_none()
+                bus_provider = _resolve_swarm_bus_provider(
+                    member.model_provider, member.model_name, live_cfg
+                )
+                worker_mode = (
+                    "agent"
+                    if (live_cfg is not None and live_cfg.modes.get("agent") is not None)
+                    else None
+                )
+                target_bus = reg_for_swarm.create(
+                    target_sid,
+                    agent_md=None,
+                    created_at_ms=int(time.time() * 1000),
+                    provider=bus_provider,
+                    model_name=member.model_name,
+                    active_mode=worker_mode,
+                    workspace_root=ws,
+                    swarm_id=swarm.swarm_id,
+                    swarm_member=member.name,
+                    swarm_role=member.role,
+                )
+            if target_bus is None:
+                return
+            req_id = uuid.uuid4().hex
+            blocks: list[ContentBlock] = [Text(text=message)]
+            from monkeybot.gateway.sse.routes import (
+                _drain_follow_up,
+                _schedule_turn,
+                _try_acquire_turn,
+            )
+
+            acquired = await _try_acquire_turn(
+                bus=target_bus,
+                storage=backend,
+                session_id=target_sid,
+                request_id=req_id,
+                busy_is_error=False,
+            )
+            if acquired:
+                target_bus.current_request_id = req_id
+                _schedule_turn(
+                    bus=target_bus,
+                    loop_ref=loop_port_for_swarm,
+                    storage=backend,
+                    session_id=target_sid,
+                    request_id=req_id,
+                    user_content=blocks,
+                    provenance="harness",
+                )
+                if member is not None:
+                    await rt.on_member_turn_started(swarm.swarm_id, member.name)
+            else:
+                target_bus.admission.enqueue_follow_up(req_id, blocks, provenance="harness")
+                if target_bus.current_request_id is None:
+                    await _drain_follow_up(
+                        bus=target_bus,
+                        loop_ref=loop_port_for_swarm,
+                        storage=backend,
+                        session_id=target_sid,
+                    )
+
+        async def _cancel_swarm_member(target_sid: str) -> None:
+            target_bus = reg_for_swarm.get(target_sid)
+            if target_bus is not None and target_bus.current_request_id is not None:
+                target_bus.request_cancel(target_bus.current_request_id)
+
+        def _update_swarm_bus_model(
+            target_sid: str, provider_name: str | None, model_name: str | None
+        ) -> None:
+            target_bus = reg_for_swarm.get(target_sid)
+            if target_bus is not None:
+                target_bus.provider = _resolve_swarm_bus_provider(
+                    provider_name, model_name, get_config_store().current_or_none()
+                )
+                target_bus.model_name = model_name
+
+        async def _remove_swarm_bus(target_sid: str) -> None:
+            await reg_for_swarm.remove_async(target_sid)
+
+        async def _fork_swarm_session(source_sid: str, target_sid: str) -> None:
+            rows = await backend.history().load(source_sid)
+            if not rows:
+                return
+            anchor = rows[-1].row_id
+            if not anchor:
+                return
+            result = await _fork_session_fn(
+                history=backend.history(),
+                branches=backend.branches(),
+                attachments=getattr(fastapi_app.state, "attachment_store", None),
+                session_id=source_sid,
+                anchor_row_id=anchor,
+                effects=None,
+            )
+            forked_rows = await backend.history().load(result.session_id)
+            await backend.history().reset(target_sid, forked_rows)
+
+        async def _publish_swarm_event(swarm_id: str, event: dict[str, Any]) -> None:
+            swarm_row = await swarm_store.get_swarm(swarm_id)
+            if swarm_row is None:
+                return
+            coord_bus = reg_for_swarm.get(swarm_row.coordinator_session_id)
+            if coord_bus is not None:
+                await coord_bus.publish_data(json.dumps(event, ensure_ascii=False))
+
+        def _resolve_swarm_model(spec: str) -> tuple[str, str]:
+            from monkeybot.core.config.settings import get_provider_config
+
+            provider_arg: str | None = None
+            model_arg = spec
+            if "/" in spec:
+                provider_arg, model_arg = spec.split("/", 1)
+            pcfg = get_provider_config(
+                provider=provider_arg,
+                model_name=model_arg,
+                config=get_config_store().current_or_none(),
+            )
+            provider_str = (
+                _canonical_usage_provider(pcfg.provider)
+                or getattr(pcfg.provider, "name", "")
+                or (provider_arg or "")
+            )
+            return str(provider_str), pcfg.model
+
+        def _list_swarm_models() -> list[dict[str, Any]]:
+            live_cfg = get_config_store().current_or_none()
+            active_provider = gateway_runtime.provider.name if gateway_runtime.provider else None
+            active_model = env_value(live_cfg, "MODEL_NAME", "")
+            items: list[dict[str, Any]] = []
+            if active_provider and active_model:
+                items.append(
+                    {"provider": active_provider, "model_name": active_model, "default": True}
+                )
+            return items
+
+        rt = SwarmRuntime(
+            store=swarm_store,
+            worktrees=SwarmWorktreeManager(),
+            default_workspace_root=_resolved_workspace_paths(cfg)[0],
+            wake_session=_wake_swarm_member,
+            cancel_member=_cancel_swarm_member,
+            update_bus_model=_update_swarm_bus_model,
+            fork_session=_fork_swarm_session,
+            resolve_model=_resolve_swarm_model,
+            list_models=_list_swarm_models,
+            publish_event=_publish_swarm_event,
+            remove_bus=_remove_swarm_bus,
+        )
+        await rt.recover_on_startup()
+        gateway_runtime.swarm_runtime = rt
+        fastapi_app.state.swarm_runtime = rt
+
     from monkeybot.gateway.sse.scheduler_wiring import (
         GatewaySessionEnsurer,
         GatewayTickInvoker,
@@ -2074,6 +2427,14 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
     # Analyze any remaining session transcripts before the process exits.
     gateway_runtime.cancel_provider_warm()
     gateway_runtime.cancel_prefix_warm()
+    if gateway_runtime.swarm_runtime is not None:
+        try:
+            await gateway_runtime.swarm_runtime.shutdown()
+        except Exception as exc:
+            logger.warning("swarm runtime shutdown failed: %s", exc)
+        gateway_runtime.swarm_runtime = None
+        with contextlib.suppress(Exception):
+            fastapi_app.state.swarm_runtime = None
     try:
         await _registry.remove_all_async()
     except Exception:

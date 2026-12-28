@@ -260,6 +260,63 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
     """CREATE UNIQUE INDEX IF NOT EXISTS idx_goal_ledger_thread_seq
     ON goal_ledger(thread_id, seq)""",
     SESSION_BRANCHES_DDL,
+    """CREATE TABLE IF NOT EXISTS swarms (
+    swarm_id TEXT PRIMARY KEY,
+    coordinator_session_id TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    llm_narrator_enabled INTEGER NOT NULL DEFAULT 0,
+    llm_monitor_enabled INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL
+)""",
+    """CREATE TABLE IF NOT EXISTS swarm_channels (
+    swarm_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    topic TEXT NOT NULL DEFAULT '',
+    creator TEXT NOT NULL DEFAULT 'coordinator',
+    archived INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (swarm_id, name)
+)""",
+    """CREATE TABLE IF NOT EXISTS swarm_members (
+    swarm_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    session_id TEXT NOT NULL UNIQUE,
+    role TEXT NOT NULL DEFAULT 'worker',
+    added_by TEXT NOT NULL DEFAULT 'coordinator',
+    model_provider TEXT,
+    model_name TEXT,
+    workspace_mode TEXT NOT NULL DEFAULT 'inherit',
+    workspace_path TEXT,
+    worktree_branch TEXT,
+    state TEXT NOT NULL DEFAULT 'waiting',
+    channels_json TEXT NOT NULL DEFAULT '["main"]',
+    parked_since INTEGER NOT NULL DEFAULT 0,
+    parked_mentions_only INTEGER NOT NULL DEFAULT 1,
+    last_read_seq INTEGER NOT NULL DEFAULT 0,
+    last_post_seq INTEGER NOT NULL DEFAULT 0,
+    last_post_at_ms INTEGER,
+    quota_error TEXT,
+    created_at_ms INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (swarm_id, name)
+)""",
+    """CREATE TABLE IF NOT EXISTS swarm_messages (
+    swarm_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    channel TEXT NOT NULL DEFAULT 'main',
+    sender TEXT NOT NULL,
+    text TEXT NOT NULL,
+    mentions_json TEXT NOT NULL DEFAULT '[]',
+    channel_mentions_json TEXT NOT NULL DEFAULT '[]',
+    is_done INTEGER NOT NULL DEFAULT 0,
+    is_stall INTEGER NOT NULL DEFAULT 0,
+    created_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (swarm_id, seq)
+)""",
+    """CREATE INDEX IF NOT EXISTS idx_swarm_messages_channel
+    ON swarm_messages(swarm_id, channel, seq)""",
     OUTBOX_DDL,
     OUTBOX_INDEX_DDL,
 )

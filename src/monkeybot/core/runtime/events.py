@@ -543,6 +543,53 @@ class SessionModeChanged:
     reason: str = ""
 
 
+@dataclass(frozen=True)
+class SwarmUpdated:
+    kind: Literal["SwarmUpdated"] = "SwarmUpdated"
+    request_id: str = ""
+    swarm_id: str = ""
+    title: str = ""
+    status: str = "active"
+    member_count: int = 0
+    active_count: int = 0
+    head_seq: int = 0
+
+
+@dataclass(frozen=True)
+class SwarmMessage:
+    kind: Literal["SwarmMessage"] = "SwarmMessage"
+    request_id: str = ""
+    swarm_id: str = ""
+    seq: int = 0
+    channel: str = "main"
+    sender: str = ""
+    text: str = ""
+    mentions: list[str] = field(default_factory=list)
+    channel_mentions: list[str] = field(default_factory=list)
+    is_done: bool = False
+    is_stall: bool = False
+    created_at_ms: int = 0
+
+
+@dataclass(frozen=True)
+class SwarmMemberStateChanged:
+    kind: Literal["SwarmMemberStateChanged"] = "SwarmMemberStateChanged"
+    request_id: str = ""
+    swarm_id: str = ""
+    member: str = ""
+    state: str = "waiting"
+    model_name: str | None = None
+    workspace_mode: str = "inherit"
+
+
+@dataclass(frozen=True)
+class SwarmOverviewUpdated:
+    kind: Literal["SwarmOverviewUpdated"] = "SwarmOverviewUpdated"
+    request_id: str = ""
+    swarm_id: str = ""
+    updated_at_ms: int = 0
+
+
 AgentEvent: TypeAlias = (
     Thinking
     | AssistantDelta
@@ -584,6 +631,10 @@ AgentEvent: TypeAlias = (
     | VerifierVerdict
     | HistoryRewritten
     | SessionModeChanged
+    | SwarmUpdated
+    | SwarmMessage
+    | SwarmMemberStateChanged
+    | SwarmOverviewUpdated
 )
 
 # Durable vs live-only (OpenCode V2-style). Conversation history persists
@@ -957,6 +1008,45 @@ def _story5_event_dict(event: AgentEvent) -> dict[str, object]:
             "mode": event.mode,
             "reason": event.reason,
         }
+    if isinstance(event, SwarmUpdated):
+        return {
+            **base,
+            "swarm_id": event.swarm_id,
+            "title": event.title,
+            "status": event.status,
+            "member_count": event.member_count,
+            "active_count": event.active_count,
+            "head_seq": event.head_seq,
+        }
+    if isinstance(event, SwarmMessage):
+        return {
+            **base,
+            "swarm_id": event.swarm_id,
+            "seq": event.seq,
+            "channel": event.channel,
+            "sender": event.sender,
+            "text": event.text,
+            "mentions": list(event.mentions),
+            "channel_mentions": list(event.channel_mentions),
+            "is_done": event.is_done,
+            "is_stall": event.is_stall,
+            "created_at_ms": event.created_at_ms,
+        }
+    if isinstance(event, SwarmMemberStateChanged):
+        return {
+            **base,
+            "swarm_id": event.swarm_id,
+            "member": event.member,
+            "state": event.state,
+            "model_name": event.model_name,
+            "workspace_mode": event.workspace_mode,
+        }
+    if isinstance(event, SwarmOverviewUpdated):
+        return {
+            **base,
+            "swarm_id": event.swarm_id,
+            "updated_at_ms": event.updated_at_ms,
+        }
     raise AssertionError(f"_story5_event_dict: unsupported type {type(event)!r}")
 
 
@@ -1081,6 +1171,10 @@ def event_to_json(event: AgentEvent) -> str:
             CredentialEgressBlockedEvent,
             HistoryRewritten,
             SessionModeChanged,
+            SwarmUpdated,
+            SwarmMessage,
+            SwarmMemberStateChanged,
+            SwarmOverviewUpdated,
         ),
     ):
         payload = _story5_event_dict(event)
@@ -1606,5 +1700,50 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             previous_mode=previous_mode,
             mode=_str_payload(payload, "mode"),
             reason=_str_payload(payload, "reason"),
+        )
+    if t == "SwarmUpdated":
+        return SwarmUpdated(
+            request_id=rid,
+            swarm_id=_str_payload(payload, "swarm_id"),
+            title=_str_payload(payload, "title"),
+            status=_str_payload(payload, "status", default="active"),
+            member_count=_json_int(payload.get("member_count", 0)) or 0,
+            active_count=_json_int(payload.get("active_count", 0)) or 0,
+            head_seq=_json_int(payload.get("head_seq", 0)) or 0,
+        )
+    if t == "SwarmMessage":
+        mentions_raw = payload.get("mentions")
+        ch_mentions_raw = payload.get("channel_mentions")
+        return SwarmMessage(
+            request_id=rid,
+            swarm_id=_str_payload(payload, "swarm_id"),
+            seq=_json_int(payload.get("seq", 0)) or 0,
+            channel=_str_payload(payload, "channel", default="main"),
+            sender=_str_payload(payload, "sender"),
+            text=_str_payload(payload, "text"),
+            mentions=[str(m) for m in mentions_raw] if isinstance(mentions_raw, list) else [],
+            channel_mentions=(
+                [str(c) for c in ch_mentions_raw] if isinstance(ch_mentions_raw, list) else []
+            ),
+            is_done=bool(payload.get("is_done", False)),
+            is_stall=bool(payload.get("is_stall", False)),
+            created_at_ms=_json_int(payload.get("created_at_ms", 0)) or 0,
+        )
+    if t == "SwarmMemberStateChanged":
+        model_raw = payload.get("model_name")
+        model_name = model_raw if isinstance(model_raw, str) else None
+        return SwarmMemberStateChanged(
+            request_id=rid,
+            swarm_id=_str_payload(payload, "swarm_id"),
+            member=_str_payload(payload, "member"),
+            state=_str_payload(payload, "state", default="waiting"),
+            model_name=model_name,
+            workspace_mode=_str_payload(payload, "workspace_mode", default="inherit"),
+        )
+    if t == "SwarmOverviewUpdated":
+        return SwarmOverviewUpdated(
+            request_id=rid,
+            swarm_id=_str_payload(payload, "swarm_id"),
+            updated_at_ms=_json_int(payload.get("updated_at_ms", 0)) or 0,
         )
     raise EventDecodeError(f"unknown AgentEvent type: {t!r}")

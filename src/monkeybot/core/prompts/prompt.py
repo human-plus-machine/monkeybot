@@ -338,6 +338,7 @@ def _harness_text(ctx: TurnContext) -> str:
         catalog_mcp_servers=ctx.catalog_mcp_servers,
         active_mode=ctx.active_mode,
         post_edit_diagnostics=_post_edit_diagnostics_enabled(ctx.config),
+        swarm_prompt_block=ctx.swarm_prompt_block,
     )
 
 

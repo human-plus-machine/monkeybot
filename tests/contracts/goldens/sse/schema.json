@@ -121,6 +121,18 @@
           "$ref": "#/$defs/SessionModeChanged"
         },
         {
+          "$ref": "#/$defs/SwarmUpdated"
+        },
+        {
+          "$ref": "#/$defs/SwarmMessage"
+        },
+        {
+          "$ref": "#/$defs/SwarmMemberStateChanged"
+        },
+        {
+          "$ref": "#/$defs/SwarmOverviewUpdated"
+        },
+        {
           "$ref": "#/$defs/ActiveRequests"
         },
         {
@@ -1315,6 +1327,171 @@
         "previous_mode",
         "reason",
         "session_id"
+      ]
+    },
+    "SwarmUpdated": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "SwarmUpdated"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "active_count": {
+          "type": "integer"
+        },
+        "head_seq": {
+          "type": "integer"
+        },
+        "member_count": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "active_count",
+        "head_seq",
+        "member_count",
+        "status",
+        "swarm_id",
+        "title"
+      ]
+    },
+    "SwarmMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "SwarmMessage"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "channel": {
+          "type": "string"
+        },
+        "channel_mentions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "created_at_ms": {
+          "type": "integer"
+        },
+        "is_done": {
+          "type": "boolean"
+        },
+        "is_stall": {
+          "type": "boolean"
+        },
+        "mentions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "sender": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "channel",
+        "channel_mentions",
+        "created_at_ms",
+        "is_done",
+        "is_stall",
+        "mentions",
+        "sender",
+        "seq",
+        "swarm_id",
+        "text"
+      ]
+    },
+    "SwarmMemberStateChanged": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "SwarmMemberStateChanged"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "member": {
+          "type": "string"
+        },
+        "model_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "workspace_mode": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "member",
+        "model_name",
+        "state",
+        "swarm_id",
+        "workspace_mode"
+      ]
+    },
+    "SwarmOverviewUpdated": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "SwarmOverviewUpdated"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "swarm_id": {
+          "type": "string"
+        },
+        "updated_at_ms": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "swarm_id",
+        "updated_at_ms"
       ]
     },
     "ActiveRequests": {
