@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from monkeybot.core.memory.ids import utc_now_iso
+from monkeybot.core.memory.ingest import is_synthetic_wake_text
 from monkeybot.core.memory.observability import log_event
 from monkeybot.core.memory.uri import object_store_memory_scheme
 
@@ -324,9 +325,8 @@ class MemPalaceAdapter:
             palace_path=str(self.palace_path),
             identity_path=str(self.palace_path / "identity.txt"),
         )
-        if wing:
-            return stack.wake_up(wing=wing)
-        return stack.wake_up()
+        raw = stack.wake_up(wing=wing) if wing else stack.wake_up()
+        return _strip_synthetic_wake_bullets(raw)
 
     def recall(
         self,
@@ -453,6 +453,7 @@ def format_thread_wake_up(
         for drawer in drawers
         if (wing is None or drawer.wing == wing)
         and drawer_visible_to_thread(drawer.metadata, thread_id)
+        and not is_synthetic_wake_text(drawer.content)
     ]
     selected.sort(key=lambda drawer: drawer.filed_at, reverse=True)
     lines = [identity.strip(), "", "## L1 — ESSENTIAL STORY"]
@@ -521,11 +522,26 @@ def drawers_not_in_wake_up(
     return [drawer for drawer in drawers if not _wake_shows(drawer.content, snippets)]
 
 
+def _strip_synthetic_wake_bullets(wake_text: str) -> str:
+    kept: list[str] = []
+    for line in wake_text.splitlines():
+        thread = _THREAD_WAKE_BULLET.match(line)
+        if thread is not None and is_synthetic_wake_text(thread.group(1)):
+            continue
+        palace = _PALACE_WAKE_BULLET.match(line)
+        if palace is not None and is_synthetic_wake_text(palace.group(1)):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def format_recall_lines(drawers: list[DrawerRecord], *, max_chars: int = L2_MAX_CHARS) -> list[str]:
     """Bounded L2 lines, newest first. Caller already sorted."""
     lines: list[str] = []
     used = 0
     for drawer in drawers[:L2_MAX_DRAWERS]:
+        if is_synthetic_wake_text(drawer.content):
+            continue
         snippet = " ".join(drawer.content.split())
         if len(snippet) > 280:
             snippet = snippet[:277] + "..."
