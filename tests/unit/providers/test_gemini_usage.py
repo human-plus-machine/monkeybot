@@ -613,3 +613,152 @@ async def test_gemini_count_tokens_retries_rejected_off_effort(
     # A count rejection is not remembered, so the stream still tries the effort.
     _ = [ev async for ev in provider.stream([], [], model="gemini-2.5-pro")]
     assert captured["configs"][0]["thinking_config"] == {"thinking_budget": 0}
+
+
+class _IncludeThoughtsRejectedError(Exception):
+    status_code = 400
+
+    def __str__(self) -> str:
+        return "Error code: 400 - include_thoughts is not supported for this model"
+
+
+def _install_thinking_levels(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _Levels:
+        __members__ = {
+            "MINIMAL": "MINIMAL",
+            "LOW": "LOW",
+            "MEDIUM": "MEDIUM",
+            "HIGH": "HIGH",
+        }
+
+    sys.modules["google.genai.types"].ThinkingLevel = _Levels  # type: ignore[attr-defined]
+
+
+def test_apply_thinking_config_include_thoughts_rules() -> None:
+    from google.genai import types
+
+    from monkeybot.providers.gemini import _UNKNOWN_GEMINI_LEVELS, _apply_thinking_config
+
+    _UNKNOWN_GEMINI_LEVELS.clear()
+    cfg: dict[str, Any] = {}
+    sent = _apply_thinking_config(
+        types, cfg, effort="low", budget=-1, model="gemini-test-1", include_thoughts=True
+    )
+    assert cfg["thinking_config"].thinking_level == types.ThinkingLevel.LOW
+    assert cfg["thinking_config"].include_thoughts is True
+    assert sent == {"thinking_level": "low", "include_thoughts": True}
+
+    cfg = {}
+    sent = _apply_thinking_config(
+        types, cfg, effort=None, budget=1024, model="gemini-test-2", include_thoughts=True
+    )
+    assert cfg["thinking_config"].thinking_budget == 1024
+    assert cfg["thinking_config"].include_thoughts is True
+    assert sent == {"include_thoughts": True}
+
+    cfg = {}
+    sent = _apply_thinking_config(
+        types, cfg, effort="none", budget=1024, model="gemini-test-3", include_thoughts=True
+    )
+    assert cfg["thinking_config"].thinking_budget == 0
+    assert cfg["thinking_config"].include_thoughts is None
+    assert sent == {"thinking_budget": 0}
+
+    cfg = {}
+    sent = _apply_thinking_config(
+        types, cfg, effort=None, budget=-1, model="gemini-test-4", include_thoughts=True
+    )
+    assert "thinking_config" not in cfg
+    assert sent == {}
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_requests_thoughts_but_count_tokens_omits_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _install_fake_google_genai(monkeypatch, stream_chunks=[_hi_chunk()])
+    _install_thinking_levels(monkeypatch)
+    monkeypatch.delenv("MODEL_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("MODEL_THINKING_BUDGET", raising=False)
+
+    provider = GeminiProvider(reasoning_effort="low")
+    await provider.count_input_tokens([Message.text("user", "hi")], [], model="gemini-3-flash-test")
+    assert captured["config"]["generation_config"]["thinking_config"] == {"thinking_level": "LOW"}
+
+    _ = [ev async for ev in provider.stream([], [], model="gemini-3-flash-test")]
+    assert captured["configs"][0]["thinking_config"] == {
+        "thinking_level": "LOW",
+        "include_thoughts": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_gemini_stream_requests_thoughts_with_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _install_fake_google_genai(monkeypatch, stream_chunks=[_hi_chunk()])
+    monkeypatch.delenv("MODEL_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("MODEL_THINKING_BUDGET", raising=False)
+
+    provider = GeminiProvider(thinking_budget=1024)
+    _ = [ev async for ev in provider.stream([], [], model="gemini-budget-thoughts-test")]
+    assert captured["configs"][0]["thinking_config"] == {
+        "thinking_budget": 1024,
+        "include_thoughts": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_gemini_retries_without_rejected_include_thoughts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = _install_fake_google_genai(
+        monkeypatch,
+        stream_chunks=[_hi_chunk()],
+        stream_errors=[_IncludeThoughtsRejectedError()],
+    )
+    _install_thinking_levels(monkeypatch)
+    monkeypatch.delenv("MODEL_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("MODEL_THINKING_BUDGET", raising=False)
+
+    provider = GeminiProvider(reasoning_effort="low")
+    events = [ev async for ev in provider.stream([], [], model="gemini-no-thoughts-test")]
+    assert len(captured["configs"]) == 2
+    assert captured["configs"][0]["thinking_config"] == {
+        "thinking_level": "LOW",
+        "include_thoughts": True,
+    }
+    assert captured["configs"][1]["thinking_config"] == {"thinking_level": "LOW"}
+    assert any(getattr(ev, "text", None) == "hi" for ev in events)
+
+    captured["configs"].clear()
+    _ = [ev async for ev in provider.stream([], [], model="gemini-no-thoughts-test")]
+    assert len(captured["configs"]) == 1
+    assert captured["configs"][0]["thinking_config"] == {"thinking_level": "LOW"}
+
+
+@pytest.mark.asyncio
+async def test_gemini_rejecting_thinking_level_does_not_poison_include_thoughts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from monkeybot.providers.rejected_sampling import was_rejected
+
+    captured = _install_fake_google_genai(
+        monkeypatch,
+        stream_chunks=[_hi_chunk()],
+        stream_errors=[_ThinkingRejectedError()],
+    )
+    _install_thinking_levels(monkeypatch)
+    monkeypatch.delenv("MODEL_REASONING_EFFORT", raising=False)
+    monkeypatch.delenv("MODEL_THINKING_BUDGET", raising=False)
+
+    provider = GeminiProvider(reasoning_effort="low")
+    _ = [ev async for ev in provider.stream([], [], model="gemini-level-only-reject-test")]
+    assert len(captured["configs"]) == 2
+    assert captured["configs"][0]["thinking_config"] == {
+        "thinking_level": "LOW",
+        "include_thoughts": True,
+    }
+    assert "thinking_config" not in captured["configs"][1]
+    assert was_rejected("gemini", "gemini-level-only-reject-test", "thinking_level", "low")
+    assert not was_rejected("gemini", "gemini-level-only-reject-test", "include_thoughts", True)
