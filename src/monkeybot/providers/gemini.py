@@ -192,6 +192,14 @@ def _warn_unknown_gemini_level(effort: str) -> None:
     )
 
 
+def _gemini_blames_include_thoughts(exc: BaseException) -> bool:
+    """True when a 400 names Gemini's ``include_thoughts`` field."""
+    if not is_status_400(exc):
+        return False
+    compact = str(exc).lower().replace("_", "")
+    return "includethoughts" in compact
+
+
 def _gemini_blames_thinking(exc: BaseException) -> bool:
     """True when a 400 names Gemini's thinking config as the rejected field."""
     if not is_status_400(exc):
@@ -201,7 +209,13 @@ def _gemini_blames_thinking(exc: BaseException) -> bool:
     # only works in thinking mode." without naming the field.
     return any(
         token in compact
-        for token in ("thinkinglevel", "thinkingconfig", "thinkingbudget", "thinking mode")
+        for token in (
+            "thinkinglevel",
+            "thinkingconfig",
+            "thinkingbudget",
+            "thinking mode",
+            "includethoughts",
+        )
     )
 
 
@@ -212,18 +226,24 @@ def _apply_thinking_config(
     effort: str | None,
     budget: int,
     model: str = "",
+    include_thoughts: bool = False,
 ) -> dict[str, object]:
     """Set ``thinking_config``. Effort wins over a token budget; they must not both be sent.
 
     ``off`` / ``none`` / ``disabled`` disable thinking with budget 0. A level the
     installed SDK lists is sent as ``thinking_level``. Anything else, including any
     level on an SDK without ``ThinkingLevel``, falls back to the token budget so an
-    unsupported string cannot fail the request. A level or budget 0 that ``model``
-    already rejected is not sent again.
+    unsupported string cannot fail the request. A level, budget 0, or
+    ``include_thoughts`` that ``model`` already rejected is not sent again.
 
-    Returns the level or budget 0 that was sent, so a 400 against it can be
-    remembered and retried without it. Empty otherwise.
+    When ``include_thoughts`` is True and thinking is enabled (by effort or a
+    positive budget), ``include_thoughts=True`` is added so Vertex returns thought
+    summaries instead of omitting them.
+
+    Returns the level, budget 0, or ``include_thoughts`` flag that was sent, so a
+    400 against it can be remembered and retried without it. Empty otherwise.
     """
+    want_thoughts = include_thoughts and not was_rejected("gemini", model, "include_thoughts", True)
     effort = normalize_reasoning_effort(effort)
     if effort == REASONING_EFFORT_NONE:
         if not was_rejected("gemini", model, "thinking_budget", _THINKING_DISABLED):
@@ -233,17 +253,27 @@ def _apply_thinking_config(
         if level is None:
             _warn_unknown_gemini_level(effort)
         else:
-            cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level=level)
-            return {"thinking_level": effort}
+            thinking_kwargs: dict[str, Any] = {"thinking_level": level}
+            sent: dict[str, object] = {"thinking_level": effort}
+            if want_thoughts:
+                thinking_kwargs["include_thoughts"] = True
+                sent["include_thoughts"] = True
+            cfg_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+            return sent
     if budget == _THINKING_DISABLED and was_rejected(
         "gemini", model, "thinking_budget", _THINKING_DISABLED
     ):
         # This model only works in thinking mode, so use its default.
         budget = -1
-    if budget != -1:
-        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
     if budget == _THINKING_DISABLED:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
         return {"thinking_budget": _THINKING_DISABLED}
+    if budget != -1:
+        thinking_kwargs = {"thinking_budget": budget}
+        if want_thoughts:
+            thinking_kwargs["include_thoughts"] = True
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(**thinking_kwargs)
+        return {"include_thoughts": True} if want_thoughts else {}
     return {}
 
 
@@ -254,12 +284,25 @@ def _remember_rejected_thinking(
 ) -> bool:
     """Remember ``sent`` when a 400 blames the thinking config. True when worth retrying.
 
-    Only True once the memory holds ``sent``, so the retry cannot resend it.
+    Only True once the memory holds what is being remembered, so the retry cannot
+    resend it.
     """
     if not sent or not _gemini_blames_thinking(exc):
         return False
-    remember_rejected_sampling("gemini", model, sent)
-    return all(was_rejected("gemini", model, name, value) for name, value in sent.items())
+    blames_include = _gemini_blames_include_thoughts(exc)
+    other_sent = {k: v for k, v in sent.items() if k != "include_thoughts"}
+    if blames_include and "include_thoughts" in sent:
+        compact = str(exc).lower().replace("_", "")
+        blames_other = any(
+            token in compact for token in ("thinkinglevel", "thinkingbudget", "thinking mode")
+        )
+        to_remember: Mapping[str, object] = sent if blames_other else {"include_thoughts": True}
+    elif other_sent:
+        to_remember = other_sent
+    else:
+        return False
+    remember_rejected_sampling("gemini", model, to_remember)
+    return all(was_rejected("gemini", model, name, value) for name, value in to_remember.items())
 
 
 def _split_system_and_rest(messages: Sequence[Message]) -> tuple[str, list[Message]]:
@@ -953,6 +996,7 @@ class GeminiProvider:
                 effort=effort,
                 budget=thinking_budget,
                 model=model_param,
+                include_thoughts=True,
             )
             if stream_tools:
                 cfg_kwargs["tools"] = stream_tools
