@@ -6,6 +6,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.21.1] - 2026-12-29
+
+#### Fixed
+
+- Read `MONKEYBOT_HOST_AGENT_ID` for swarm bridge host exclusion in the SSE gateway (`gateway/sse/app.py`) before falling back to `MONKEYBOT_AGENT_ID`, avoiding overriding `agent_scope` in multi-session host runtimes.
+
 ## [core v3.21.0] - 2026-12-29
 
 #### Added

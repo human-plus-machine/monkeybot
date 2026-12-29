@@ -2379,7 +2379,11 @@ async def _startup(fastapi_app: FastAPI) -> None:
         bridge_token = os.environ.get("MONKEYBOT_SWARM_BRIDGE_TOKEN", "").strip()
         gateway_base_url = os.environ.get("MONKEYBOT_GATEWAY_BASE_URL", "").strip()
         host_workspace_id = os.environ.get("MONKEYBOT_WORKSPACE_ID", "").strip() or None
-        host_agent_id = current_env("MONKEYBOT_AGENT_ID", "").strip() or None
+        host_agent_id = (
+            os.environ.get("MONKEYBOT_HOST_AGENT_ID", "").strip()
+            or current_env("MONKEYBOT_AGENT_ID", "").strip()
+            or None
+        )
         swarm_bridge_client = (
             SwarmBridgeClient(bridge_url, bridge_token) if bridge_url and bridge_token else None
         )
