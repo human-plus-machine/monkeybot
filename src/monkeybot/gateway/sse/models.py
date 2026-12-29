@@ -65,6 +65,10 @@ class CreateSessionRequest(BaseModel):
         max_length=64,
         description="Initial session operating mode from monkeybot.yaml modes.definitions.",
     )
+    workspace_root: str | None = Field(
+        default=None,
+        max_length=2048,
+    )
 
     @field_validator("session_id")
     @classmethod
@@ -119,6 +123,7 @@ class ReplyRequest(ReplyBodyFields):
         max_length=64,
         description="Optional mode switch applied when idle before starting this turn.",
     )
+    swarm_allowed_agents: list[str] | None = Field(default=None)
 
 
 class SteerRequest(ReplyBodyFields):

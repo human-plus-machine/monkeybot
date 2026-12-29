@@ -21,8 +21,8 @@ class SwarmControlTool:
         self.tool_def = ToolDef(
             "swarm",
             (
-                "Manage the swarm roster, models, channels, title, and Overview plan. "
-                "Actions: status, models, add, model, kill, title, channel, plan."
+                "Manage the swarm roster, available agents, models, channels, title, and Overview plan. "
+                "Actions: status, agents, models, add, model, kill, title, channel, plan."
             ),
             {
                 "type": "object",
@@ -31,6 +31,7 @@ class SwarmControlTool:
                         "type": "string",
                         "enum": [
                             "status",
+                            "agents",
                             "models",
                             "add",
                             "model",
@@ -42,7 +43,13 @@ class SwarmControlTool:
                     },
                     "name": {"type": "string"},
                     "brief": {"type": "string"},
+                    "agent": {"type": "string"},
                     "model": {"type": "string"},
+                    "thinking_level": {
+                        "type": "string",
+                        "enum": ["none", "low", "medium", "high", "xhigh", "max"],
+                    },
+                    "cwd": {"type": "string"},
                     "workspace": {"type": "string", "enum": ["inherit", "share", "branch"]},
                     "fork": {"type": "string"},
                     "channels": {"type": "array", "items": {"type": "string"}},
@@ -67,6 +74,8 @@ class SwarmControlTool:
         try:
             if action == "status":
                 return _json_ok(await self._runtime.status_table(self._swarm_id))
+            if action == "agents":
+                return _json_ok(await self._runtime.list_agents(self._swarm_id))
             if action == "models":
                 return _json_ok({"models": self._runtime.list_models()})
             if action == "title":
@@ -112,7 +121,12 @@ class SwarmControlTool:
                     caller=self._member_name,
                     name=name,
                     brief=brief,
+                    agent=str(args["agent"]).strip() if args.get("agent") else None,
                     model=str(args["model"]).strip() if args.get("model") else None,
+                    thinking_level=(
+                        str(args["thinking_level"]).strip() if args.get("thinking_level") else None
+                    ),
+                    cwd=str(args["cwd"]).strip() if args.get("cwd") else None,
                     workspace=workspace,
                     fork=str(args["fork"]).strip() if args.get("fork") else None,
                     channels=channels,
@@ -131,11 +145,15 @@ class SwarmControlTool:
             if action == "model":
                 target = str(args.get("name") or self._member_name).strip()
                 model_spec = str(args["model"]).strip() if args.get("model") else None
+                thinking_level = (
+                    str(args["thinking_level"]).strip() if args.get("thinking_level") else None
+                )
                 updated = await self._runtime.switch_model(
                     self._swarm_id,
                     caller=self._member_name,
                     target_name=target,
                     model_spec=model_spec,
+                    thinking_level=thinking_level,
                 )
                 return _json_ok({"updated": [m.to_dict() for m in updated]})
             if action == "channel":

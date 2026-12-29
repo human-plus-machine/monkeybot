@@ -77,3 +77,31 @@ async def test_worktrees_non_git_error_and_share_branch_roundtrip(tmp_path: Path
         is False
     )
     assert outside.exists()
+
+
+@pytest.mark.asyncio
+async def test_worktree_cleanup_across_different_repos(tmp_path: Path) -> None:
+    mgr = SwarmWorktreeManager()
+    base_repo = tmp_path / "base-repo"
+    other_repo = tmp_path / "other-repo"
+    for repo in (base_repo, other_repo):
+        repo.mkdir()
+        await _git(repo, "init")
+        await _git(repo, "config", "user.email", "test@example.com")
+        await _git(repo, "config", "user.name", "Test")
+        (repo / "README.md").write_text("ok\n", encoding="utf-8")
+        await _git(repo, "add", "README.md")
+        await _git(repo, "commit", "-m", "init")
+
+    wt_path, wt_branch = await mgr.prepare_workspace(
+        base_root=other_repo, swarm_id="sw_cross123", member_name="coder", mode="share"
+    )
+    assert wt_path.exists()
+    cleaned = await mgr.cleanup_workspace(
+        base_root=base_repo,
+        mode="share",
+        workspace_path=str(wt_path),
+        branch=wt_branch,
+    )
+    assert cleaned is True
+    assert not wt_path.exists()

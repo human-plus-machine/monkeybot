@@ -10,6 +10,7 @@ import aiosqlite
 from monkeybot.core.persistence.sqlite import ConnLock, with_conn_lock
 from monkeybot.core.swarm.models import (
     BoardMessage,
+    MemberAgentKind,
     MemberRole,
     MemberState,
     SwarmChannel,
@@ -26,19 +27,36 @@ def _now_ms() -> int:
 
 _SWARM_COLS = (
     "swarm_id, coordinator_session_id, title, status, "
-    "llm_narrator_enabled, llm_monitor_enabled, created_at_ms, updated_at_ms"
+    "llm_narrator_enabled, llm_monitor_enabled, created_at_ms, updated_at_ms, allowed_agents_json"
 )
 _CHANNEL_COLS = "swarm_id, name, topic, creator, archived, created_at_ms"
 _MEMBER_COLS = (
     "swarm_id, name, session_id, role, added_by, model_provider, model_name, "
     "workspace_mode, workspace_path, worktree_branch, state, channels_json, "
     "parked_since, parked_mentions_only, last_read_seq, last_post_seq, "
-    "last_post_at_ms, quota_error, created_at_ms, updated_at_ms"
+    "last_post_at_ms, quota_error, created_at_ms, updated_at_ms, "
+    "agent_kind, agent_id, agent_label, thinking_level"
 )
 _MESSAGE_COLS = (
     "swarm_id, seq, channel, sender, text, mentions_json, "
     "channel_mentions_json, is_done, is_stall, created_at_ms"
 )
+
+
+def _parse_allowed_agents(raw: Any) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    loaded = json.loads(str(raw))
+    if not isinstance(loaded, list):
+        return None
+    return tuple(str(item) for item in loaded if isinstance(item, str) and item.strip())
+
+
+def _normalize_allowed_agents(raw: Collection[str] | None) -> tuple[str, ...] | None:
+    if raw is None:
+        return None
+    deduped = list(dict.fromkeys(str(item).strip() for item in raw if str(item).strip()))
+    return tuple(deduped)
 
 
 def _row_to_swarm(row: Any) -> SwarmRecord:
@@ -51,6 +69,7 @@ def _row_to_swarm(row: Any) -> SwarmRecord:
         llm_monitor_enabled=bool(row[5]),
         created_at_ms=int(row[6]),
         updated_at_ms=int(row[7]),
+        allowed_agents=_parse_allowed_agents(row[8]),
     )
 
 
@@ -91,6 +110,10 @@ def _row_to_member(row: Any) -> SwarmMember:
         quota_error=str(row[17]) if row[17] is not None else None,
         created_at_ms=int(row[18]),
         updated_at_ms=int(row[19]),
+        agent_kind=str(row[20] or "native"),  # type: ignore[arg-type]
+        agent_id=str(row[21]) if row[21] is not None else None,
+        agent_label=str(row[22]) if row[22] is not None else None,
+        thinking_level=str(row[23]) if row[23] is not None else None,
     )
 
 
@@ -123,15 +146,21 @@ class SQLiteSwarmStore:
         swarm_id: str,
         coordinator_session_id: str,
         title: str = "",
+        allowed_agents: Collection[str] | None = None,
         now_ms: int | None = None,
     ) -> SwarmRecord:
         ts = _now_ms() if now_ms is None else now_ms
+        normalized_allowed = _normalize_allowed_agents(allowed_agents)
+        allowed_json = (
+            json.dumps(list(normalized_allowed)) if normalized_allowed is not None else None
+        )
         await self._conn.execute(
             """INSERT INTO swarms (
                 swarm_id, coordinator_session_id, title, status,
-                llm_narrator_enabled, llm_monitor_enabled, created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, 'active', 0, 0, ?, ?)""",
-            (swarm_id, coordinator_session_id, title, ts, ts),
+                llm_narrator_enabled, llm_monitor_enabled, created_at_ms, updated_at_ms,
+                allowed_agents_json
+            ) VALUES (?, ?, ?, 'active', 0, 0, ?, ?, ?)""",
+            (swarm_id, coordinator_session_id, title, ts, ts, allowed_json),
         )
         await self._conn.execute(
             """INSERT OR IGNORE INTO swarm_channels (
@@ -149,6 +178,7 @@ class SQLiteSwarmStore:
             llm_monitor_enabled=False,
             created_at_ms=ts,
             updated_at_ms=ts,
+            allowed_agents=normalized_allowed,
         )
 
     @with_conn_lock
@@ -189,6 +219,8 @@ class SQLiteSwarmStore:
         status: SwarmStatus | None = None,
         llm_narrator_enabled: bool | None = None,
         llm_monitor_enabled: bool | None = None,
+        allowed_agents: Collection[str] | None = None,
+        update_allowed_agents: bool = False,
         now_ms: int | None = None,
     ) -> SwarmRecord | None:
         existing = await self.get_swarm(swarm_id)
@@ -203,12 +235,26 @@ class SQLiteSwarmStore:
         new_monitor = (
             existing.llm_monitor_enabled if llm_monitor_enabled is None else llm_monitor_enabled
         )
+        new_allowed = (
+            _normalize_allowed_agents(allowed_agents)
+            if update_allowed_agents
+            else existing.allowed_agents
+        )
+        allowed_json = json.dumps(list(new_allowed)) if new_allowed is not None else None
         await self._conn.execute(
             """UPDATE swarms
             SET title = ?, status = ?, llm_narrator_enabled = ?,
-                llm_monitor_enabled = ?, updated_at_ms = ?
+                llm_monitor_enabled = ?, allowed_agents_json = ?, updated_at_ms = ?
             WHERE swarm_id = ?""",
-            (new_title, new_status, int(new_narrator), int(new_monitor), ts, swarm_id),
+            (
+                new_title,
+                new_status,
+                int(new_narrator),
+                int(new_monitor),
+                allowed_json,
+                ts,
+                swarm_id,
+            ),
         )
         await self._conn.commit()
         return SwarmRecord(
@@ -220,6 +266,7 @@ class SQLiteSwarmStore:
             llm_monitor_enabled=new_monitor,
             created_at_ms=existing.created_at_ms,
             updated_at_ms=ts,
+            allowed_agents=new_allowed,
         )
 
     @with_conn_lock
@@ -287,8 +334,12 @@ class SQLiteSwarmStore:
         session_id: str,
         role: MemberRole = "worker",
         added_by: str = "coordinator",
+        agent_kind: MemberAgentKind = "native",
+        agent_id: str | None = None,
+        agent_label: str | None = None,
         model_provider: str | None = None,
         model_name: str | None = None,
+        thinking_level: str | None = None,
         workspace_mode: WorkspaceMode = "inherit",
         workspace_path: str | None = None,
         worktree_branch: str | None = None,
@@ -304,8 +355,9 @@ class SQLiteSwarmStore:
                 swarm_id, name, session_id, role, added_by, model_provider, model_name,
                 workspace_mode, workspace_path, worktree_branch, state, channels_json,
                 parked_since, parked_mentions_only, last_read_seq, last_post_seq,
-                last_post_at_ms, quota_error, created_at_ms, updated_at_ms
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, NULL, NULL, ?, ?)""",
+                last_post_at_ms, quota_error, created_at_ms, updated_at_ms,
+                agent_kind, agent_id, agent_label, thinking_level
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, NULL, NULL, ?, ?, ?, ?, ?, ?)""",
             (
                 swarm_id,
                 name,
@@ -323,6 +375,10 @@ class SQLiteSwarmStore:
                 last_read_seq,
                 ts,
                 ts,
+                agent_kind,
+                agent_id,
+                agent_label,
+                thinking_level,
             ),
         )
         await self._conn.commit()
@@ -400,24 +456,24 @@ class SQLiteSwarmStore:
         *,
         model_provider: str | None,
         model_name: str | None,
+        thinking_level: str | None = None,
+        update_thinking_level: bool = False,
         clear_quota_error: bool = True,
         now_ms: int | None = None,
     ) -> SwarmMember | None:
         ts = _now_ms() if now_ms is None else now_ms
+        sets = ["model_provider = ?", "model_name = ?", "updated_at_ms = ?"]
+        params: list[Any] = [model_provider, model_name, ts]
+        if update_thinking_level:
+            sets.append("thinking_level = ?")
+            params.append(thinking_level)
         if clear_quota_error:
-            await self._conn.execute(
-                """UPDATE swarm_members
-                SET model_provider = ?, model_name = ?, quota_error = NULL, updated_at_ms = ?
-                WHERE swarm_id = ? AND name = ?""",
-                (model_provider, model_name, ts, swarm_id, name),
-            )
-        else:
-            await self._conn.execute(
-                """UPDATE swarm_members
-                SET model_provider = ?, model_name = ?, updated_at_ms = ?
-                WHERE swarm_id = ? AND name = ?""",
-                (model_provider, model_name, ts, swarm_id, name),
-            )
+            sets.append("quota_error = NULL")
+        params.extend([swarm_id, name])
+        await self._conn.execute(
+            f"UPDATE swarm_members SET {', '.join(sets)} WHERE swarm_id = ? AND name = ?",
+            tuple(params),
+        )
         await self._conn.commit()
         return await self.get_member(swarm_id, name)
 

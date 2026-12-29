@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
+import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -20,16 +22,47 @@ from monkeybot.gateway.sse.request_storage import require_storage_backend
 class SwitchModelRequest(BaseModel):
     provider: str | None = None
     model_name: str
+    thinking_level: str | None = None
 
 
 class SwarmSettingsRequest(BaseModel):
     llm_narrator_enabled: bool | None = None
     llm_monitor_enabled: bool | None = None
+    allowed_agents: list[str] | None = None
 
 
 class SwarmFeedbackRequest(BaseModel):
     text: str
     apply_default: bool = False
+
+
+class ExternalPostRequest(BaseModel):
+    text: str
+    channel: str | None = None
+
+
+class ExternalTurnEventRequest(BaseModel):
+    event: str
+    error: str | None = None
+    model_name: str | None = None
+    delta: str | None = None
+    call_id: str | None = None
+    tool_name: str | None = None
+    args: dict[str, Any] | None = None
+    result: str | None = None
+    is_error: bool = False
+    text: str | None = None
+
+
+def _require_bridge_auth(request: Request) -> None:
+    expected = os.environ.get("MONKEYBOT_SWARM_BRIDGE_TOKEN", "").strip()
+    if not expected:
+        return
+    header = request.headers.get("authorization", "")
+    prefix = "Bearer "
+    presented = header[len(prefix) :] if header.startswith(prefix) else ""
+    if not presented or not hmac.compare_digest(presented, expected):
+        raise APIError(401, "UNAUTHORIZED", "Invalid swarm bridge token", uuid.uuid4().hex)
 
 
 def _runtime(request: Request) -> SwarmRuntime:
@@ -70,6 +103,14 @@ def build_swarms_router() -> APIRouter:
         if snapshot is None:
             raise APIError(404, "SWARM_NOT_FOUND", f"Unknown swarm {swarm_id}", uuid.uuid4().hex)
         return snapshot
+
+    @router.get("/swarms/{swarm_id}/agents")
+    async def get_swarm_agents(swarm_id: str, request: Request) -> dict[str, Any]:
+        rt = _runtime(request)
+        try:
+            return await rt.list_agents(swarm_id)
+        except Exception as exc:
+            raise _map_swarm_error(exc) from exc
 
     @router.get("/swarms/{swarm_id}/board")
     async def get_swarm_board(
@@ -139,6 +180,24 @@ def build_swarms_router() -> APIRouter:
             raise APIError(
                 404, "MEMBER_NOT_FOUND", f"Unknown member {member_name}", uuid.uuid4().hex
             )
+        if member.get("agent_kind") != "native":
+            reg = getattr(request.app.state, "registry", None)
+            if reg is not None and reg.get(member["session_id"]) is None:
+                from pathlib import Path
+
+                ws_raw = member.get("workspace_path")
+                reg.create(
+                    member["session_id"],
+                    agent_md=None,
+                    created_at_ms=int(member.get("created_at_ms") or 0),
+                    provider=None,
+                    model_name=member.get("model_name"),
+                    active_mode=None,
+                    workspace_root=Path(ws_raw) if isinstance(ws_raw, str) and ws_raw else None,
+                    swarm_id=swarm_id,
+                    swarm_member=member_name,
+                    swarm_role=member.get("role"),
+                )
         storage = require_storage_backend(request)
         rows = await storage.history().load(member["session_id"])
         wire = messages_to_wire(rows)
@@ -155,6 +214,31 @@ def build_swarms_router() -> APIRouter:
             raise _map_swarm_error(exc) from exc
         return {"killed": killed}
 
+    @router.post("/swarms/{swarm_id}/members/{member_name}/post")
+    async def post_external_swarm_message(
+        swarm_id: str, member_name: str, body: ExternalPostRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_bridge_auth(request)
+        rt = _runtime(request)
+        try:
+            msg = await rt.post_message(
+                swarm_id, sender=member_name, text=body.text, channel=body.channel
+            )
+        except Exception as exc:
+            raise _map_swarm_error(exc) from exc
+        return {"message": msg.to_dict()}
+
+    @router.post("/swarms/{swarm_id}/members/{member_name}/turn-event")
+    async def post_external_swarm_turn_event(
+        swarm_id: str, member_name: str, body: ExternalTurnEventRequest, request: Request
+    ) -> dict[str, Any]:
+        _require_bridge_auth(request)
+        rt = _runtime(request)
+        try:
+            return await rt.handle_external_turn_event(swarm_id, member_name, body.model_dump())
+        except Exception as exc:
+            raise _map_swarm_error(exc) from exc
+
     @router.put("/swarms/{swarm_id}/members/{member_name}/model")
     async def switch_swarm_member_model(
         swarm_id: str, member_name: str, body: SwitchModelRequest, request: Request
@@ -163,7 +247,11 @@ def build_swarms_router() -> APIRouter:
         spec = f"{body.provider}/{body.model_name}" if body.provider else body.model_name
         try:
             updated = await rt.switch_model(
-                swarm_id, caller="coordinator", target_name=member_name, model_spec=spec
+                swarm_id,
+                caller="coordinator",
+                target_name=member_name,
+                model_spec=spec,
+                thinking_level=body.thinking_level,
             )
         except Exception as exc:
             raise _map_swarm_error(exc) from exc
@@ -179,6 +267,8 @@ def build_swarms_router() -> APIRouter:
                 swarm_id,
                 llm_narrator_enabled=body.llm_narrator_enabled,
                 llm_monitor_enabled=body.llm_monitor_enabled,
+                allowed_agents=body.allowed_agents,
+                update_allowed_agents="allowed_agents" in body.model_fields_set,
             )
         except Exception as exc:
             raise _map_swarm_error(exc) from exc

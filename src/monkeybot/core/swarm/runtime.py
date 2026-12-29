@@ -11,6 +11,7 @@ from typing import Any
 
 from monkeybot.core.swarm.models import (
     BoardMessage,
+    MemberAgentKind,
     MemberRole,
     SwarmMember,
     SwarmPermissionError,
@@ -51,6 +52,15 @@ ResolveModelFn = Callable[[str], tuple[str, str]]
 ListModelsFn = Callable[[], list[dict[str, Any]]]
 PublishEventFn = Callable[[str, dict[str, Any]], Awaitable[None]]
 RemoveBusFn = Callable[[str], Awaitable[None]]
+ListExternalAgentsFn = Callable[[], Awaitable[list[dict[str, Any]]]]
+ResolveExternalAgentFn = Callable[
+    [str, str | None, str | None, str | None], Awaitable[dict[str, Any]]
+]
+WakeExternalMemberFn = Callable[
+    [SwarmRecord, SwarmMember, str, list[SwarmMember], int], Awaitable[None]
+]
+CancelExternalMemberFn = Callable[[str, str, bool], Awaitable[None]]
+RecordExternalTranscriptFn = Callable[[str, SwarmMember, dict[str, Any]], Awaitable[None]]
 
 
 def _now_ms() -> int:
@@ -122,6 +132,11 @@ class SwarmRuntime:
         list_models: ListModelsFn | None = None,
         publish_event: PublishEventFn | None = None,
         remove_bus: RemoveBusFn | None = None,
+        list_external_agents: ListExternalAgentsFn | None = None,
+        resolve_external_agent: ResolveExternalAgentFn | None = None,
+        wake_external_member: WakeExternalMemberFn | None = None,
+        cancel_external_member: CancelExternalMemberFn | None = None,
+        record_external_transcript: RecordExternalTranscriptFn | None = None,
         stall_tick_s: float | None = None,
     ) -> None:
         self._store = store
@@ -135,6 +150,11 @@ class SwarmRuntime:
         self._list_models = list_models
         self._publish_event = publish_event
         self._remove_bus = remove_bus
+        self._list_external_agents = list_external_agents
+        self._resolve_external_agent = resolve_external_agent
+        self._wake_external_member = wake_external_member
+        self._cancel_external_member = cancel_external_member
+        self._record_external_transcript = record_external_transcript
         self._stall_tick_s = stall_tick_s
         self._workspace_roots: dict[str, Path] = {}
         self._stall_tasks: dict[str, asyncio.Task[None]] = {}
@@ -221,6 +241,10 @@ class SwarmRuntime:
                 "state": member.state,
                 "model_name": member.model_name,
                 "workspace_mode": member.workspace_mode,
+                "agent_kind": member.agent_kind,
+                "agent_id": member.agent_id,
+                "agent_label": member.agent_label,
+                "thinking_level": member.thinking_level,
             },
         )
 
@@ -242,10 +266,20 @@ class SwarmRuntime:
         title: str = "",
         coordinator_provider: str | None = None,
         coordinator_model: str | None = None,
+        allowed_agents: list[str] | None = None,
     ) -> SwarmRecord:
         existing = await self._store.get_swarm_by_coordinator(coordinator_session_id)
         if existing is not None:
             self.register_workspace_root(existing.swarm_id, workspace_root)
+            if allowed_agents is not None:
+                updated = await self._store.update_swarm(
+                    existing.swarm_id,
+                    allowed_agents=allowed_agents,
+                    update_allowed_agents=True,
+                )
+                if updated is not None:
+                    existing = updated
+                    await self._emit_swarm_updated(existing.swarm_id)
             self._ensure_stall_monitor(existing.swarm_id)
             return existing
         swarm_id = f"sw_{uuid.uuid4().hex[:12]}"
@@ -253,6 +287,7 @@ class SwarmRuntime:
             swarm_id=swarm_id,
             coordinator_session_id=coordinator_session_id,
             title=title,
+            allowed_agents=allowed_agents,
         )
         self.register_workspace_root(swarm_id, workspace_root)
         await self._store.add_member(
@@ -353,6 +388,49 @@ class SwarmRuntime:
             return []
         return self._list_models()
 
+    async def list_agents(self, swarm_id: str) -> dict[str, Any]:
+        swarm = await self._store.get_swarm(swarm_id)
+        if swarm is None:
+            raise SwarmValidationError(f"Unknown swarm {swarm_id!r}.")
+        models = self.list_models()
+        default_model = models[0] if models else {}
+        native_entry: dict[str, Any] = {
+            "id": "native",
+            "kind": "native",
+            "name": "Monkeybot",
+            "provider": default_model.get("provider"),
+            "default_model": default_model.get("model_name"),
+        }
+        external_entries: list[dict[str, Any]] = []
+        if self._list_external_agents is not None:
+            external_entries = await self._list_external_agents()
+        all_entries = [native_entry, *external_entries]
+        if swarm.allowed_agents is not None:
+            allowed_set = set(swarm.allowed_agents)
+            visible_entries = [
+                entry for entry in all_entries if str(entry.get("id") or "") in allowed_set
+            ]
+        else:
+            visible_entries = all_entries
+        return {
+            "agents": visible_entries,
+            "allowed_agents": list(swarm.allowed_agents)
+            if swarm.allowed_agents is not None
+            else None,
+        }
+
+    async def _dispatch_wake(self, swarm: SwarmRecord, member: SwarmMember, wake_text: str) -> None:
+        if member.agent_kind == "native":
+            if self._wake_session is not None:
+                await self._wake_session(swarm, member, wake_text)
+            return
+        if self._wake_external_member is None:
+            return
+        members = await self._store.list_members(swarm.swarm_id)
+        live_members = [m for m in members if m.state != "killed"]
+        head = await self._store.head_seq(swarm.swarm_id)
+        await self._wake_external_member(swarm, member, wake_text, live_members, head)
+
     async def status_table(self, swarm_id: str) -> dict[str, Any]:
         members = await self._store.list_members(swarm_id)
         head = await self._store.head_seq(swarm_id)
@@ -368,8 +446,12 @@ class SwarmRuntime:
                     "role": m.role,
                     "state": m.state,
                     "added_by": m.added_by,
+                    "agent_kind": m.agent_kind,
+                    "agent_id": m.agent_id,
+                    "agent_label": m.agent_label,
                     "model": m.model_name,
                     "provider": m.model_provider,
+                    "thinking_level": m.thinking_level,
                     "workspace_mode": m.workspace_mode,
                     "worktree_branch": m.worktree_branch,
                     "channels": list(m.channels),
@@ -403,6 +485,9 @@ class SwarmRuntime:
         name: str,
         brief: str,
         model: str | None = None,
+        agent: str | None = None,
+        thinking_level: str | None = None,
+        cwd: str | None = None,
         workspace: WorkspaceMode = "inherit",
         fork: str | None = None,
         channels: list[str] | None = None,
@@ -427,13 +512,74 @@ class SwarmRuntime:
         if role in {"narrator", "monitor"} and workspace != "inherit":
             raise SwarmValidationError(f"{role} must use workspace 'inherit'.")
 
+        raw_agent = (agent or "").strip()
+        external_agent_id = raw_agent if raw_agent and raw_agent != "native" else None
+        cleaned_thinking = (thinking_level or "").strip() or None
+        cleaned_cwd = (cwd or "").strip() or None
+
+        if role == "worker" and swarm.allowed_agents is not None:
+            requested_key = external_agent_id or "native"
+            if requested_key not in swarm.allowed_agents:
+                allowed_list = ", ".join(swarm.allowed_agents)
+                raise SwarmValidationError(
+                    f"Agent {requested_key!r} is not enabled for this swarm. Allowed agents: {allowed_list}."
+                )
+
+        agent_kind: MemberAgentKind = "native"
+        resolved_agent_id: str | None = None
+        resolved_agent_label: str | None = None
         resolved_provider: str | None = caller_member.model_provider
         resolved_model: str | None = caller_member.model_name
-        if model is not None and model.strip():
-            if self._resolve_model is None:
-                resolved_model = model.strip()
-            else:
-                resolved_provider, resolved_model = self._resolve_model(model.strip())
+        resolved_thinking: str | None = None
+        worktree_base_root = self.workspace_root_for(swarm_id)
+
+        if external_agent_id is None:
+            if cleaned_thinking is not None:
+                raise SwarmValidationError("thinking_level is only supported for coding agents.")
+            if model is not None and model.strip():
+                if self._resolve_model is None:
+                    resolved_model = model.strip()
+                else:
+                    resolved_provider, resolved_model = self._resolve_model(model.strip())
+        else:
+            if role in {"narrator", "monitor"}:
+                raise SwarmValidationError(f"{role} must use the native Monkeybot runtime.")
+            if fork:
+                raise SwarmValidationError("fork is only supported for native Monkeybot workers.")
+            if self._resolve_external_agent is None:
+                raise SwarmValidationError("External agents require Monkeyapp's swarm host bridge.")
+            resolved = await self._resolve_external_agent(
+                external_agent_id,
+                model.strip() if model and model.strip() else None,
+                cleaned_thinking,
+                cleaned_cwd,
+            )
+            raw_kind = str(resolved.get("agent_kind") or "configured")
+            if raw_kind not in {"coding-agent", "configured"}:
+                raise SwarmValidationError(f"Unsupported external agent kind {raw_kind!r}.")
+            agent_kind = raw_kind  # type: ignore[assignment]
+            resolved_agent_id = str(resolved.get("agent_id") or external_agent_id)
+            if (
+                role == "worker"
+                and swarm.allowed_agents is not None
+                and resolved_agent_id not in swarm.allowed_agents
+            ):
+                allowed_list = ", ".join(swarm.allowed_agents)
+                raise SwarmValidationError(
+                    f"Agent {resolved_agent_id!r} is not enabled for this swarm. Allowed agents: {allowed_list}."
+                )
+            resolved_agent_label = (
+                str(resolved["agent_label"]) if resolved.get("agent_label") else resolved_agent_id
+            )
+            resolved_provider = (
+                str(resolved["model_provider"]) if resolved.get("model_provider") else None
+            )
+            resolved_model = str(resolved["model_name"]) if resolved.get("model_name") else None
+            resolved_thinking = (
+                str(resolved["thinking_level"]) if resolved.get("thinking_level") else None
+            )
+            if resolved.get("resolved_cwd"):
+                worktree_base_root = Path(str(resolved["resolved_cwd"])).resolve()
 
         channel_list: list[str]
         if channels:
@@ -469,7 +615,7 @@ class SwarmRuntime:
         else:
             specs = [(validate_member_name(name), brief.strip())]
 
-        base_root = self.workspace_root_for(swarm_id)
+        base_root = worktree_base_root
         head_before = await self._store.head_seq(swarm_id)
         created: list[SwarmMember] = []
         source_session_id: str | None = None
@@ -500,8 +646,12 @@ class SwarmRuntime:
                 session_id=session_id,
                 role=role,
                 added_by=caller,
+                agent_kind=agent_kind,
+                agent_id=resolved_agent_id,
+                agent_label=resolved_agent_label,
                 model_provider=resolved_provider,
                 model_name=resolved_model,
+                thinking_level=resolved_thinking,
                 workspace_mode=workspace,
                 workspace_path=str(ws_path),
                 worktree_branch=branch,
@@ -529,13 +679,12 @@ class SwarmRuntime:
             )
             created.append(member)
             await self._emit_member_state(member)
-            if self._wake_session is not None:
-                wake_text = (
-                    f"{SWARM_WAKE_PREFIX}\n"
-                    f"You are `{member.name}` ({member.role}) in swarm `{swarm.title or swarm_id}`.\n"
-                    f"Board brief (#{brief_msg.seq}, #{primary_channel}):\n{member_brief}"
-                )
-                await self._wake_session(swarm, member, wake_text)
+            wake_text = (
+                f"{SWARM_WAKE_PREFIX}\n"
+                f"You are `{member.name}` ({member.role}) in swarm `{swarm.title or swarm_id}`.\n"
+                f"Board brief (#{brief_msg.seq}, #{primary_channel}):\n{member_brief}"
+            )
+            await self._dispatch_wake(swarm, member, wake_text)
 
         if swarm.status != "active":
             await self._store.update_swarm(swarm_id, status="active")
@@ -562,7 +711,10 @@ class SwarmRuntime:
                 raise SwarmPermissionError("Cannot kill the coordinator.")
             if caller != "coordinator" and target.added_by != caller:
                 raise SwarmPermissionError(f"Member {caller!r} may only kill helpers it added.")
-            if self._cancel_member is not None:
+            if target.agent_kind != "native":
+                if self._cancel_external_member is not None:
+                    await self._cancel_external_member(swarm_id, target.name, True)
+            elif self._cancel_member is not None:
                 await self._cancel_member(target.session_id)
             if self._remove_bus is not None:
                 await self._remove_bus(target.session_id)
@@ -588,6 +740,7 @@ class SwarmRuntime:
         caller: str,
         target_name: str,
         model_spec: str | None,
+        thinking_level: str | None = None,
     ) -> list[SwarmMember]:
         swarm = await self._store.get_swarm(swarm_id)
         if swarm is None:
@@ -614,39 +767,102 @@ class SwarmRuntime:
                     f"Member {target.name!r} is currently working; wait until it is waiting or stopped."
                 )
 
-        new_provider: str | None
-        new_model: str | None
-        if model_spec and model_spec.strip():
-            if self._resolve_model is None:
-                new_provider, new_model = None, model_spec.strip()
-            else:
-                new_provider, new_model = self._resolve_model(model_spec.strip())
-        else:
-            caller_m = await self._store.get_member(swarm_id, caller)
-            new_provider = caller_m.model_provider if caller_m else None
-            new_model = caller_m.model_name if caller_m else None
-
+        cleaned_thinking = (thinking_level or "").strip() or None
         updated_list: list[SwarmMember] = []
         for target in targets:
             had_error = bool(target.quota_error)
-            updated = await self._store.set_member_model(
-                swarm_id,
-                target.name,
-                model_provider=new_provider,
-                model_name=new_model,
-                clear_quota_error=True,
-            )
+            if target.agent_kind == "coding-agent":
+                if self._resolve_external_agent is not None and target.agent_id:
+                    resolved = await self._resolve_external_agent(
+                        target.agent_id,
+                        model_spec.strip()
+                        if model_spec and model_spec.strip()
+                        else target.model_name,
+                        cleaned_thinking,
+                        None,
+                    )
+                    new_provider = (
+                        str(resolved["model_provider"])
+                        if resolved.get("model_provider")
+                        else target.model_provider
+                    )
+                    new_model = (
+                        str(resolved["model_name"])
+                        if resolved.get("model_name")
+                        else (model_spec.strip() if model_spec and model_spec.strip() else None)
+                    )
+                    next_thinking = (
+                        str(resolved["thinking_level"]) if resolved.get("thinking_level") else None
+                    )
+                else:
+                    new_provider = target.model_provider
+                    new_model = (
+                        model_spec.strip()
+                        if model_spec and model_spec.strip()
+                        else target.model_name
+                    )
+                    next_thinking = cleaned_thinking
+                updated = await self._store.set_member_model(
+                    swarm_id,
+                    target.name,
+                    model_provider=new_provider,
+                    model_name=new_model,
+                    thinking_level=next_thinking,
+                    update_thinking_level=True,
+                    clear_quota_error=True,
+                )
+            elif target.agent_kind == "configured":
+                if cleaned_thinking is not None:
+                    raise SwarmValidationError(
+                        "thinking_level is only supported for coding agents."
+                    )
+                if model_spec and model_spec.strip():
+                    raw_spec = model_spec.strip()
+                    if "/" in raw_spec:
+                        new_provider, new_model = raw_spec.split("/", 1)
+                    else:
+                        new_provider, new_model = target.model_provider, raw_spec
+                else:
+                    new_provider, new_model = target.model_provider, target.model_name
+                updated = await self._store.set_member_model(
+                    swarm_id,
+                    target.name,
+                    model_provider=new_provider,
+                    model_name=new_model,
+                    clear_quota_error=True,
+                )
+            else:
+                if cleaned_thinking is not None:
+                    raise SwarmValidationError(
+                        "thinking_level is only supported for coding agents."
+                    )
+                if model_spec and model_spec.strip():
+                    if self._resolve_model is None:
+                        new_provider, new_model = None, model_spec.strip()
+                    else:
+                        new_provider, new_model = self._resolve_model(model_spec.strip())
+                else:
+                    caller_m = await self._store.get_member(swarm_id, caller)
+                    new_provider = caller_m.model_provider if caller_m else None
+                    new_model = caller_m.model_name if caller_m else None
+                updated = await self._store.set_member_model(
+                    swarm_id,
+                    target.name,
+                    model_provider=new_provider,
+                    model_name=new_model,
+                    clear_quota_error=True,
+                )
+                if updated is not None and self._update_bus_model is not None:
+                    self._update_bus_model(updated.session_id, new_provider, new_model)
             if updated is None:
                 continue
-            if self._update_bus_model is not None:
-                self._update_bus_model(updated.session_id, new_provider, new_model)
             await self._emit_member_state(updated)
             updated_list.append(updated)
-            if had_error and self._wake_session is not None:
-                await self._wake_session(
+            if had_error:
+                await self._dispatch_wake(
                     swarm,
                     updated,
-                    f"{SWARM_WAKE_PREFIX}\nYour model was switched to `{new_model}`. Continue your unfinished work.",
+                    f"{SWARM_WAKE_PREFIX}\nYour model was switched to `{updated.model_name}`. Continue your unfinished work.",
                 )
         await self._emit_overview_updated(swarm_id)
         return updated_list
@@ -780,8 +996,6 @@ class SwarmRuntime:
         return msg
 
     async def _route_wakeups(self, swarm: SwarmRecord, msg: BoardMessage) -> None:
-        if self._wake_session is None:
-            return
         members = await self._store.list_members(swarm.swarm_id)
         for member in members:
             if member.state == "killed" or member.name == msg.sender:
@@ -799,7 +1013,7 @@ class SwarmRuntime:
                 f"{SWARM_WAKE_PREFIX}\n"
                 f"New board post #{msg.seq} in #{msg.channel} from `{msg.sender}`:\n{msg.text}"
             )
-            await self._wake_session(swarm, member, wake_text)
+            await self._dispatch_wake(swarm, member, wake_text)
 
     async def read_board(
         self,
@@ -929,7 +1143,7 @@ class SwarmRuntime:
             await self._emit_overview_updated(swarm_id)
 
         swarm = await self._store.get_swarm(swarm_id)
-        if swarm is None or self._wake_session is None:
+        if swarm is None:
             return
         unseen = await self._store.read_messages(
             swarm_id,
@@ -950,7 +1164,63 @@ class SwarmRuntime:
                 f"{SWARM_WAKE_PREFIX}\n"
                 f"You received {len(matching)} new board post(s) while working (latest #{latest.seq} in #{latest.channel}). Call `read_board(since={member.last_read_seq})`."
             )
-            await self._wake_session(swarm, updated or member, wake_text)
+            await self._dispatch_wake(swarm, updated or member, wake_text)
+
+    async def handle_external_turn_event(
+        self,
+        swarm_id: str,
+        member_name: str,
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        member = await self._store.get_member(swarm_id, member_name)
+        if member is None or member.state == "killed":
+            raise SwarmValidationError(f"Unknown live member {member_name!r}.")
+        event_kind = str(payload.get("event") or "").strip()
+        if event_kind == "started":
+            await self.on_member_turn_started(swarm_id, member_name)
+            return {"ok": True}
+        if event_kind == "model_reported":
+            model_name = str(payload.get("model_name") or "").strip()
+            if model_name:
+                updated = await self._store.set_member_model(
+                    swarm_id,
+                    member_name,
+                    model_provider=member.model_provider,
+                    model_name=model_name,
+                    clear_quota_error=False,
+                )
+                if updated is not None:
+                    await self._emit_member_state(updated)
+            return {"ok": True}
+        if event_kind in {
+            "delta",
+            "tool_call",
+            "tool_result",
+            "assistant_message",
+            "user_message",
+        }:
+            if self._record_external_transcript is not None:
+                await self._record_external_transcript(swarm_id, member, payload)
+            return {"ok": True}
+        if event_kind == "finished":
+            model_name = str(payload.get("model_name") or "").strip()
+            if model_name:
+                await self._store.set_member_model(
+                    swarm_id,
+                    member_name,
+                    model_provider=member.model_provider,
+                    model_name=model_name,
+                    clear_quota_error=False,
+                )
+            if self._record_external_transcript is not None:
+                await self._record_external_transcript(swarm_id, member, payload)
+            error_raw = payload.get("error")
+            error_str = (
+                str(error_raw).strip() if isinstance(error_raw, str) and error_raw.strip() else None
+            )
+            await self.on_member_turn_finished(swarm_id, member_name, error=error_str)
+            return {"ok": True}
+        raise SwarmValidationError(f"Unsupported external turn event {event_kind!r}.")
 
     async def update_settings(
         self,
@@ -958,11 +1228,15 @@ class SwarmRuntime:
         *,
         llm_narrator_enabled: bool | None = None,
         llm_monitor_enabled: bool | None = None,
+        allowed_agents: list[str] | None = None,
+        update_allowed_agents: bool = False,
     ) -> SwarmRecord:
         swarm = await self._store.update_swarm(
             swarm_id,
             llm_narrator_enabled=llm_narrator_enabled,
             llm_monitor_enabled=llm_monitor_enabled,
+            allowed_agents=allowed_agents,
+            update_allowed_agents=update_allowed_agents,
         )
         if swarm is None:
             raise SwarmValidationError(f"Unknown swarm {swarm_id!r}.")
@@ -1028,7 +1302,10 @@ class SwarmRuntime:
         for m in members:
             if m.role == "coordinator" or m.state == "killed":
                 continue
-            if self._cancel_member is not None and m.state == "working":
+            if m.agent_kind != "native":
+                if self._cancel_external_member is not None:
+                    await self._cancel_external_member(swarm_id, m.name, False)
+            elif self._cancel_member is not None and m.state == "working":
                 await self._cancel_member(m.session_id)
             updated = await self._store.set_member_state(swarm_id, m.name, "stopped")
             if updated is not None:

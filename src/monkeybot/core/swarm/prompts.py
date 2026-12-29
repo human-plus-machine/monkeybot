@@ -1,8 +1,16 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from monkeybot.core.swarm.models import SwarmMember
+
+
+def _format_member_entry(member: SwarmMember) -> str:
+    if member.agent_kind != "native":
+        label = member.agent_label or member.agent_id or member.agent_kind
+        return f"{member.name} [{label}] ({member.state})"
+    return f"{member.name} ({member.state})"
 
 
 def swarm_coordinator_prompt(
@@ -13,9 +21,29 @@ def swarm_coordinator_prompt(
     members: list[SwarmMember],
     llm_narrator_enabled: bool,
     llm_monitor_enabled: bool,
+    allowed_agents: tuple[str, ...] | None = None,
+    available_agents: list[dict[str, Any]] | None = None,
 ) -> str:
-    roster = ", ".join(f"{m.name} ({m.state})" for m in members) if members else "none yet"
+    roster = ", ".join(_format_member_entry(m) for m in members) if members else "none yet"
     chans = ", ".join(f"#{c}" for c in channels) if channels else "#main"
+    agent_lines: list[str] = []
+    if allowed_agents is not None:
+        agent_lines.append(
+            f"- Allowed worker agents: {', '.join(f'`{a}`' for a in allowed_agents)}."
+        )
+        if "native" not in allowed_agents:
+            agent_lines.append(
+                '- Native Monkeybot workers are disabled for this swarm; pass `agent=...` on every `swarm(action="add")` call.'
+            )
+    if available_agents:
+        summary = ", ".join(
+            f"`{item.get('id')}` ({item.get('name')}, {item.get('kind')})"
+            for item in available_agents
+            if item.get("id")
+        )
+        if summary:
+            agent_lines.append(f"- Available agents: {summary}.")
+    agent_note = ("\n" + "\n".join(agent_lines)) if agent_lines else ""
     narrator_note = (
         "LLM narrator is ON; relay user Overview feedback with `@narrator user feedback: <verbatim>`."
         if llm_narrator_enabled
@@ -32,6 +60,9 @@ def swarm_coordinator_prompt(
         f"- Channels: {chans}\n"
         f"- Members: {roster}\n"
         "- Tools: `swarm`, `post_message`, `read_board`, `swarm_wait`.\n"
+        '- Call `swarm(action="agents")` to inspect enabled native, coding, and configured specialist agents.\n'
+        '- Pass `agent="<id>"` (with optional `model`, `thinking_level`, `cwd`) on `swarm(action="add", ...)` to spawn a coding agent or configured specialist agent.'
+        f"{agent_note}\n"
         "- Split independent work into non-overlapping pieces, one worker per file/slice, named by role.\n"
         "- Add a `verifier` worker when changes span multiple slices or need independent testing.\n"
         "- Briefs are public and are the only context a fresh worker receives: state what it owns, must not touch, and what done looks like.\n"

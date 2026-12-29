@@ -126,3 +126,97 @@ async def test_sqlite_swarm_store_roundtrip() -> None:
         assert member is not None and member.state == "stopped"
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_swarm_additive_migration_and_agent_fields() -> None:
+    conn = await open_connection("sqlite:///:memory:")
+    try:
+        await conn.execute(
+            """CREATE TABLE swarms (
+                swarm_id TEXT PRIMARY KEY,
+                coordinator_session_id TEXT NOT NULL UNIQUE,
+                title TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'active',
+                llm_narrator_enabled INTEGER NOT NULL DEFAULT 0,
+                llm_monitor_enabled INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            )"""
+        )
+        await conn.execute(
+            """CREATE TABLE swarm_members (
+                swarm_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                session_id TEXT NOT NULL UNIQUE,
+                role TEXT NOT NULL DEFAULT 'worker',
+                added_by TEXT NOT NULL DEFAULT 'coordinator',
+                model_provider TEXT,
+                model_name TEXT,
+                workspace_mode TEXT NOT NULL DEFAULT 'inherit',
+                workspace_path TEXT,
+                worktree_branch TEXT,
+                state TEXT NOT NULL DEFAULT 'waiting',
+                channels_json TEXT NOT NULL DEFAULT '["main"]',
+                parked_since INTEGER NOT NULL DEFAULT 0,
+                parked_mentions_only INTEGER NOT NULL DEFAULT 1,
+                last_read_seq INTEGER NOT NULL DEFAULT 0,
+                last_post_seq INTEGER NOT NULL DEFAULT 0,
+                last_post_at_ms INTEGER,
+                quota_error TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY (swarm_id, name)
+            )"""
+        )
+        await conn.commit()
+        await apply_schema(conn)
+        store = SQLiteSwarmStore(conn, lock=TaskReentrantLock())
+        swarm = await store.create_swarm(
+            swarm_id="sw_mig",
+            coordinator_session_id="coord-mig",
+            title="Migrated",
+            allowed_agents=["coding-agent:codex", "reviewer"],
+        )
+        assert swarm.allowed_agents == ("coding-agent:codex", "reviewer")
+        fetched_swarm = await store.get_swarm("sw_mig")
+        assert fetched_swarm is not None
+        assert fetched_swarm.allowed_agents == ("coding-agent:codex", "reviewer")
+
+        member = await store.add_member(
+            swarm_id="sw_mig",
+            name="coder",
+            session_id="swarm:sw_mig:coder",
+            agent_kind="coding-agent",
+            agent_id="coding-agent:codex",
+            agent_label="Codex",
+            model_provider="codex",
+            model_name="gpt-5-codex",
+            thinking_level="high",
+        )
+        assert member.agent_kind == "coding-agent"
+        assert member.agent_id == "coding-agent:codex"
+        assert member.agent_label == "Codex"
+        assert member.thinking_level == "high"
+
+        updated = await store.set_member_model(
+            "sw_mig",
+            "coder",
+            model_provider="codex",
+            model_name="gpt-5.1-codex",
+            thinking_level="medium",
+            update_thinking_level=True,
+        )
+        assert updated is not None
+        assert updated.model_name == "gpt-5.1-codex"
+        assert updated.thinking_level == "medium"
+
+        updated_swarm = await store.update_swarm(
+            "sw_mig",
+            allowed_agents=None,
+            update_allowed_agents=True,
+        )
+        assert updated_swarm is not None
+        assert updated_swarm.allowed_agents is None
+    finally:
+        await conn.close()

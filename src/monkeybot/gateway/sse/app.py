@@ -194,6 +194,7 @@ _RESTART_ONLY_ATTRS = frozenset(
         "memory",
         "loops_registry",
         "swarm_runtime",
+        "swarm_bridge",
         "_prefix_warm_task",
         "_prefix_warm_key",
         "_provider_warm_task",
@@ -280,6 +281,7 @@ class GatewayRuntime:
     judge_worker: JudgeWorker | None = None
     completion_verifier: Any | None = None
     swarm_runtime: Any | None = None
+    swarm_bridge: Any | None = None
     evidence_guard: EvidencePathGuard = field(default_factory=EvidencePathGuard)
     todo_reminder: TodoListReminder = field(default_factory=TodoListReminder)
     _prefix_warm_task: asyncio.Task[None] | None = field(default=None, repr=False)
@@ -1679,6 +1681,8 @@ class GatewayLoopPort:
                 )
                 from monkeybot.core.swarm.tools import build_swarm_tools
 
+                pending_allowed = bus.pending_swarm_allowed_agents
+                bus.pending_swarm_allowed_agents = None
                 if bus.swarm_id is not None:
                     active_swarm_member = await swarm_rt.get_member_by_session(session_id)
                     if active_swarm_member is not None:
@@ -1691,7 +1695,17 @@ class GatewayLoopPort:
                             workspace_root=workspace_root,
                             coordinator_provider=provider.name,
                             coordinator_model=model_name,
+                            allowed_agents=(
+                                list(pending_allowed) if pending_allowed is not None else None
+                            ),
                         )
+                    elif active_swarm is not None and pending_allowed is not None:
+                        updated_swarm = await swarm_rt.update_settings(
+                            active_swarm.swarm_id,
+                            allowed_agents=list(pending_allowed),
+                            update_allowed_agents=True,
+                        )
+                        active_swarm = updated_swarm
                     if active_swarm is not None:
                         active_swarm_member = await swarm_rt.get_member_by_session(session_id)
                 if active_swarm is not None and active_swarm_member is not None:
@@ -1708,6 +1722,12 @@ class GatewayLoopPort:
                     ch_names = [c["name"] for c in (snapshot or {}).get("channels", [])]
                     swarm_dir = swarm_rt.swarm_dir_for(active_swarm.swarm_id)
                     if active_swarm_member.role == "coordinator":
+                        available_agents: list[dict[str, Any]] | None = None
+                        with contextlib.suppress(Exception):
+                            agents_payload = await swarm_rt.list_agents(active_swarm.swarm_id)
+                            raw_agents = agents_payload.get("agents")
+                            if isinstance(raw_agents, list):
+                                available_agents = raw_agents
                         swarm_prompt_block = swarm_coordinator_prompt(
                             swarm_id=active_swarm.swarm_id,
                             swarm_dir=swarm_dir,
@@ -1715,6 +1735,8 @@ class GatewayLoopPort:
                             members=await swarm_rt._store.list_members(active_swarm.swarm_id),
                             llm_narrator_enabled=active_swarm.llm_narrator_enabled,
                             llm_monitor_enabled=active_swarm.llm_monitor_enabled,
+                            allowed_agents=active_swarm.allowed_agents,
+                            available_agents=available_agents,
                         )
                     elif active_swarm_member.role == "narrator":
                         effective_include_ask_user = False
@@ -2351,6 +2373,205 @@ async def _startup(fastapi_app: FastAPI) -> None:
                 )
             return items
 
+        from monkeybot.core.swarm.bridge import SwarmBridgeClient
+
+        bridge_url = os.environ.get("MONKEYBOT_SWARM_BRIDGE_URL", "").strip()
+        bridge_token = os.environ.get("MONKEYBOT_SWARM_BRIDGE_TOKEN", "").strip()
+        gateway_base_url = os.environ.get("MONKEYBOT_GATEWAY_BASE_URL", "").strip()
+        host_workspace_id = os.environ.get("MONKEYBOT_WORKSPACE_ID", "").strip() or None
+        host_agent_id = current_env("MONKEYBOT_AGENT_ID", "").strip() or None
+        swarm_bridge_client = (
+            SwarmBridgeClient(bridge_url, bridge_token) if bridge_url and bridge_token else None
+        )
+
+        def _ensure_external_member_bus(swarm_id: str, member: Any) -> SessionBus:
+            existing_bus = reg_for_swarm.get(member.session_id)
+            if existing_bus is not None:
+                return existing_bus
+            ws = Path(member.workspace_path) if member.workspace_path else None
+            return reg_for_swarm.create(
+                member.session_id,
+                agent_md=None,
+                created_at_ms=int(time.time() * 1000),
+                provider=None,
+                model_name=member.model_name,
+                active_mode=None,
+                workspace_root=ws,
+                swarm_id=swarm_id,
+                swarm_member=member.name,
+                swarm_role=member.role,
+            )
+
+        async def _list_external_agents() -> list[dict[str, Any]]:
+            if swarm_bridge_client is None:
+                return []
+            return await swarm_bridge_client.list_agents(
+                workspace_id=host_workspace_id,
+                exclude_agent_id=host_agent_id,
+            )
+
+        async def _resolve_external_agent(
+            agent_id: str,
+            model: str | None,
+            thinking_level: str | None,
+            cwd: str | None,
+        ) -> dict[str, Any]:
+            if swarm_bridge_client is None:
+                from monkeybot.core.swarm.models import SwarmValidationError
+
+                raise SwarmValidationError("External agents require Monkeyapp's swarm host bridge.")
+            return await swarm_bridge_client.resolve_agent(
+                agent_id=agent_id,
+                workspace_id=host_workspace_id,
+                model=model,
+                thinking_level=thinking_level,
+                cwd=cwd,
+            )
+
+        async def _wake_external_member(
+            swarm: Any,
+            member: Any,
+            message: str,
+            peers: list[Any],
+            head_seq: int,
+        ) -> None:
+            if swarm_bridge_client is None:
+                return
+            _ensure_external_member_bus(swarm.swarm_id, member)
+            await swarm_bridge_client.wake_member(
+                {
+                    "swarm_id": swarm.swarm_id,
+                    "swarm_title": swarm.title,
+                    "member_name": member.name,
+                    "session_id": member.session_id,
+                    "agent_kind": member.agent_kind,
+                    "agent_id": member.agent_id,
+                    "agent_label": member.agent_label,
+                    "workspace_id": host_workspace_id,
+                    "workspace_path": member.workspace_path,
+                    "worktree_branch": member.worktree_branch,
+                    "workspace_mode": member.workspace_mode,
+                    "model_provider": member.model_provider,
+                    "model_name": member.model_name,
+                    "thinking_level": member.thinking_level,
+                    "message": message,
+                    "gateway_base_url": gateway_base_url,
+                    "channels": list(member.channels),
+                    "peers": [
+                        {
+                            "name": p.name,
+                            "role": p.role,
+                            "agent_kind": p.agent_kind,
+                            "agent_label": p.agent_label,
+                            "state": p.state,
+                        }
+                        for p in peers
+                    ],
+                    "head_seq": head_seq,
+                }
+            )
+
+        async def _cancel_external_member(swarm_id: str, member_name: str, kill: bool) -> None:
+            if swarm_bridge_client is None:
+                return
+            with contextlib.suppress(Exception):
+                await swarm_bridge_client.cancel_member(
+                    swarm_id=swarm_id,
+                    member_name=member_name,
+                    kill=kill,
+                )
+
+        async def _record_external_transcript(
+            swarm_id: str, member: Any, payload: dict[str, Any]
+        ) -> None:
+            from monkeybot.core.runtime.events import (
+                AssistantDelta,
+                ToolCallResult,
+                ToolCallStarted,
+            )
+            from monkeybot.core.types.content_blocks import ToolRequest, ToolResponse
+
+            target_bus = _ensure_external_member_bus(swarm_id, member)
+            kind = str(payload.get("event") or "")
+            if kind == "delta":
+                delta = str(payload.get("delta") or "")
+                if delta:
+                    await target_bus.publish_data(
+                        event_to_json(AssistantDelta(request_id="", delta=delta))
+                    )
+            elif kind == "tool_call":
+                call_id = str(payload.get("call_id") or uuid.uuid4().hex)
+                tool_name = str(payload.get("tool_name") or "tool")
+                raw_args = payload.get("args")
+                args: dict[str, object] = (
+                    {str(k): v for k, v in raw_args.items()} if isinstance(raw_args, dict) else {}
+                )
+                await target_bus.publish_data(
+                    event_to_json(
+                        ToolCallStarted(
+                            request_id="",
+                            tool=tool_name,
+                            call_id=call_id,
+                            args=args,
+                        )
+                    )
+                )
+                await backend.history().append(
+                    member.session_id,
+                    Message(
+                        role="assistant",
+                        content=[ToolRequest(id=call_id, name=tool_name, args=args)],
+                    ),
+                )
+            elif kind == "tool_result":
+                call_id = str(payload.get("call_id") or "")
+                tool_name = str(payload.get("tool_name") or "tool")
+                result_text = str(payload.get("result") or "")
+                is_error = bool(payload.get("is_error"))
+                await target_bus.publish_data(
+                    event_to_json(
+                        ToolCallResult(
+                            request_id="",
+                            tool=tool_name,
+                            call_id=call_id,
+                            result="" if is_error else result_text,
+                            error=result_text if is_error else None,
+                        )
+                    )
+                )
+                await backend.history().append(
+                    member.session_id,
+                    Message(
+                        role="user",
+                        content=[
+                            ToolResponse(
+                                id=call_id,
+                                tool_name=tool_name,
+                                result=[Text(text=result_text)],
+                                is_error=is_error,
+                            )
+                        ],
+                    ),
+                )
+            elif kind == "user_message":
+                text = str(payload.get("text") or "").strip()
+                if text:
+                    await backend.history().append(
+                        member.session_id,
+                        Message(role="user", content=[Text(text=text)]),
+                    )
+            elif kind == "assistant_message":
+                text = str(payload.get("text") or "").strip()
+                if text:
+                    await backend.history().append(
+                        member.session_id,
+                        Message(role="assistant", content=[Text(text=text)]),
+                    )
+            elif kind == "finished":
+                await target_bus.publish_data(
+                    event_to_json(TurnComplete(request_id="", usage=UsageTotals()))
+                )
+
         rt = SwarmRuntime(
             store=swarm_store,
             worktrees=SwarmWorktreeManager(),
@@ -2363,9 +2584,19 @@ async def _startup(fastapi_app: FastAPI) -> None:
             list_models=_list_swarm_models,
             publish_event=_publish_swarm_event,
             remove_bus=_remove_swarm_bus,
+            list_external_agents=_list_external_agents if swarm_bridge_client is not None else None,
+            resolve_external_agent=(
+                _resolve_external_agent if swarm_bridge_client is not None else None
+            ),
+            wake_external_member=_wake_external_member if swarm_bridge_client is not None else None,
+            cancel_external_member=(
+                _cancel_external_member if swarm_bridge_client is not None else None
+            ),
+            record_external_transcript=_record_external_transcript,
         )
         await rt.recover_on_startup()
         gateway_runtime.swarm_runtime = rt
+        gateway_runtime.swarm_bridge = swarm_bridge_client
         fastapi_app.state.swarm_runtime = rt
 
     from monkeybot.gateway.sse.scheduler_wiring import (
@@ -2435,6 +2666,12 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
         gateway_runtime.swarm_runtime = None
         with contextlib.suppress(Exception):
             fastapi_app.state.swarm_runtime = None
+    if gateway_runtime.swarm_bridge is not None:
+        try:
+            await gateway_runtime.swarm_bridge.close()
+        except Exception as exc:
+            logger.warning("swarm bridge close failed: %s", exc)
+        gateway_runtime.swarm_bridge = None
     try:
         await _registry.remove_all_async()
     except Exception:
