@@ -10,7 +10,14 @@ from monkeybot.core.context import GOAL_TOOL_DEFS, GOAL_TOOL_NAMES, SkillRef, Tu
 from monkeybot.core.persistence.scheduled_loops import GOAL_CONTINUATION_PREFIX
 from monkeybot.core.types.types_tools import ToolDef
 
+SWARM_WAKE_PREFIX = "⟦swarm-wake⟧"
 _SLASH_TOKEN = re.compile(r"(?:^|\s)/([^\s]+)")
+
+
+def is_swarm_invoked(user_text: str) -> bool:
+    if user_text.startswith(SWARM_WAKE_PREFIX):
+        return True
+    return any(match.group(1).lower() == "swarm" for match in _SLASH_TOKEN.finditer(user_text))
 
 
 def resolve_invoked_skill(text: str, skills: Sequence[SkillRef]) -> SkillRef | None:

@@ -6,6 +6,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.20.2] - 2026-12-29
+
+#### Added
+
+- Add native `/swarm` skill runtime (`SwarmRuntime`), durable SQLite board/channel/member/message store, git worktree isolation (`inherit`/`share`/`branch`), deterministic overview and stall monitor, native swarm tools (`swarm`, `post_message`, `read_board`, `swarm_wait`), and gateway REST/SSE swarm endpoints (`/sessions/{id}/swarm`, `/swarms/{id}/*`, `PUT /sessions/{id}/model`).
+
 ## [core v3.20.1] - 2026-12-28
 
 #### Fixed

@@ -81,6 +81,10 @@ _KIND_ORDER = (
     "VerifierVerdict",
     "HistoryRewritten",
     "SessionModeChanged",
+    "SwarmUpdated",
+    "SwarmMessage",
+    "SwarmMemberStateChanged",
+    "SwarmOverviewUpdated",
     "ActiveRequests",
 )
 _BASIC_SCRIPT = """
