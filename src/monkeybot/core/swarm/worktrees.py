@@ -114,6 +114,23 @@ class SwarmWorktreeManager:
 
         raise WorktreeUnsupportedError(f"Unsupported workspace mode: {mode!r}")
 
+    async def _resolve_cleanup_repo_root(
+        self,
+        *,
+        base_root: Path,
+        mode: WorkspaceMode,
+        target: Path,
+    ) -> Path | None:
+        folder = "swarm-worktrees" if mode == "share" else "swarm-clones"
+        for parent in target.parents:
+            if parent.name == folder and parent.parent.name == ".monkeybot":
+                candidate = parent.parent.parent
+                detected = await detect_repo_root(candidate)
+                if detected is not None:
+                    return detected
+                break
+        return await detect_repo_root(base_root.resolve())
+
     async def cleanup_workspace(
         self,
         *,
@@ -125,10 +142,14 @@ class SwarmWorktreeManager:
         del branch
         if mode == "inherit" or not workspace_path:
             return False
-        repo_root = await detect_repo_root(base_root.resolve())
+        target = Path(workspace_path).resolve()
+        repo_root = await self._resolve_cleanup_repo_root(
+            base_root=base_root,
+            mode=mode,
+            target=target,
+        )
         if repo_root is None:
             return False
-        target = Path(workspace_path).resolve()
         if mode == "share":
             container = repo_root / ".monkeybot" / "swarm-worktrees"
             if not _is_inside(container, target):

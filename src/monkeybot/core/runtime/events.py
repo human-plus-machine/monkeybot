@@ -580,6 +580,10 @@ class SwarmMemberStateChanged:
     state: str = "waiting"
     model_name: str | None = None
     workspace_mode: str = "inherit"
+    agent_kind: str | None = None
+    agent_id: str | None = None
+    agent_label: str | None = None
+    thinking_level: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1040,6 +1044,10 @@ def _story5_event_dict(event: AgentEvent) -> dict[str, object]:
             "state": event.state,
             "model_name": event.model_name,
             "workspace_mode": event.workspace_mode,
+            "agent_kind": event.agent_kind,
+            "agent_id": event.agent_id,
+            "agent_label": event.agent_label,
+            "thinking_level": event.thinking_level,
         }
     if isinstance(event, SwarmOverviewUpdated):
         return {
@@ -1732,6 +1740,10 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
     if t == "SwarmMemberStateChanged":
         model_raw = payload.get("model_name")
         model_name = model_raw if isinstance(model_raw, str) else None
+        agent_kind_raw = payload.get("agent_kind")
+        agent_id_raw = payload.get("agent_id")
+        agent_label_raw = payload.get("agent_label")
+        thinking_raw = payload.get("thinking_level")
         return SwarmMemberStateChanged(
             request_id=rid,
             swarm_id=_str_payload(payload, "swarm_id"),
@@ -1739,6 +1751,10 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             state=_str_payload(payload, "state", default="waiting"),
             model_name=model_name,
             workspace_mode=_str_payload(payload, "workspace_mode", default="inherit"),
+            agent_kind=agent_kind_raw if isinstance(agent_kind_raw, str) else None,
+            agent_id=agent_id_raw if isinstance(agent_id_raw, str) else None,
+            agent_label=agent_label_raw if isinstance(agent_label_raw, str) else None,
+            thinking_level=thinking_raw if isinstance(thinking_raw, str) else None,
         )
     if t == "SwarmOverviewUpdated":
         return SwarmOverviewUpdated(

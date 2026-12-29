@@ -99,6 +99,7 @@ class SessionBus:
         self.swarm_id: str | None = swarm_id
         self.swarm_member: str | None = swarm_member
         self.swarm_role: str | None = swarm_role
+        self.pending_swarm_allowed_agents: tuple[str, ...] | None = None
         self.active_plan_path: str | None = None
         self.current_request_id: str | None = None
         self._cancel_requested_for: str | None = None

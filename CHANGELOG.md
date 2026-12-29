@@ -6,6 +6,12 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.21.0] - 2026-12-29
+
+#### Added
+
+- Support external/bridged swarm worker agents (`SwarmBridgeClient`, `agent_kind` for `native`/`coding-agent`/`configured` members, `allowed_agents`, and `thinking_level`) with new gateway routes (`GET /swarms/{swarm_id}/agents`, `POST /swarms/{swarm_id}/members/{member_name}/post`, `POST /swarms/{swarm_id}/members/{member_name}/turn-event`) and updated SQLite persistence and SSE events.
+
 ## [core v3.20.2] - 2026-12-29
 
 #### Added

@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 MemberState = Literal["waiting", "working", "stopped", "killed"]
 MemberRole = Literal["coordinator", "worker", "narrator", "monitor"]
+MemberAgentKind = Literal["native", "coding-agent", "configured"]
 WorkspaceMode = Literal["inherit", "share", "branch"]
 SwarmStatus = Literal["active", "done", "stopped"]
 
@@ -141,6 +142,7 @@ class SwarmRecord:
     llm_monitor_enabled: bool
     created_at_ms: int
     updated_at_ms: int
+    allowed_agents: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -152,6 +154,9 @@ class SwarmRecord:
             "llm_monitor_enabled": self.llm_monitor_enabled,
             "created_at_ms": self.created_at_ms,
             "updated_at_ms": self.updated_at_ms,
+            "allowed_agents": list(self.allowed_agents)
+            if self.allowed_agents is not None
+            else None,
         }
 
 
@@ -197,6 +202,10 @@ class SwarmMember:
     quota_error: str | None
     created_at_ms: int
     updated_at_ms: int
+    agent_kind: MemberAgentKind = "native"
+    agent_id: str | None = None
+    agent_label: str | None = None
+    thinking_level: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -205,8 +214,12 @@ class SwarmMember:
             "session_id": self.session_id,
             "role": self.role,
             "added_by": self.added_by,
+            "agent_kind": self.agent_kind,
+            "agent_id": self.agent_id,
+            "agent_label": self.agent_label,
             "model_provider": self.model_provider,
             "model_name": self.model_name,
+            "thinking_level": self.thinking_level,
             "workspace_mode": self.workspace_mode,
             "workspace_path": self.workspace_path,
             "worktree_branch": self.worktree_branch,

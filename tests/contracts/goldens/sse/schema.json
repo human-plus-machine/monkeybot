@@ -1441,6 +1441,24 @@
         "request_id": {
           "type": "string"
         },
+        "agent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "member": {
           "type": "string"
         },
@@ -1456,6 +1474,12 @@
         "swarm_id": {
           "type": "string"
         },
+        "thinking_level": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "workspace_mode": {
           "type": "string"
         }
@@ -1463,10 +1487,14 @@
       "required": [
         "type",
         "request_id",
+        "agent_id",
+        "agent_kind",
+        "agent_label",
         "member",
         "model_name",
         "state",
         "swarm_id",
+        "thinking_level",
         "workspace_mode"
       ]
     },

@@ -268,7 +268,8 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
     llm_narrator_enabled INTEGER NOT NULL DEFAULT 0,
     llm_monitor_enabled INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL,
-    updated_at_ms INTEGER NOT NULL
+    updated_at_ms INTEGER NOT NULL,
+    allowed_agents_json TEXT
 )""",
     """CREATE TABLE IF NOT EXISTS swarm_channels (
     swarm_id TEXT NOT NULL,
@@ -300,6 +301,10 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
     quota_error TEXT,
     created_at_ms INTEGER NOT NULL,
     updated_at_ms INTEGER NOT NULL,
+    agent_kind TEXT NOT NULL DEFAULT 'native',
+    agent_id TEXT,
+    agent_label TEXT,
+    thinking_level TEXT,
     PRIMARY KEY (swarm_id, name)
 )""",
     """CREATE TABLE IF NOT EXISTS swarm_messages (
@@ -435,6 +440,8 @@ async def apply_schema(conn: aiosqlite.Connection) -> None:
     await _ensure_outbox_agent_id_column(conn)
     await _ensure_outbox_palace_id_column(conn)
     await _ensure_scheduled_loop_kind_columns(conn)
+    await _ensure_swarm_allowed_agents_column(conn)
+    await _ensure_swarm_member_agent_columns(conn)
     col_names = await _column_names(conn, "conversation_history")
     if "tool_name" in col_names or "tool_call_id" in col_names:
         await _log_legacy_schema_error(conn)
@@ -781,6 +788,41 @@ async def _ensure_scheduled_loop_kind_columns(conn: aiosqlite.Connection) -> Non
         "WHERE kind = 'goal' AND status IN ('active', 'paused', 'waiting')"
     )
     await conn.commit()
+
+
+async def _ensure_swarm_allowed_agents_column(conn: aiosqlite.Connection) -> None:
+    names = await _column_names(conn, "swarms")
+    if not names or "allowed_agents_json" in names:
+        return
+    try:
+        await conn.execute("ALTER TABLE swarms ADD COLUMN allowed_agents_json TEXT")
+        await conn.commit()
+    except aiosqlite.OperationalError as exc:
+        if "duplicate column name" not in str(exc):
+            raise
+
+
+async def _ensure_swarm_member_agent_columns(conn: aiosqlite.Connection) -> None:
+    names = await _column_names(conn, "swarm_members")
+    if not names:
+        return
+    changed = False
+    for column, ddl in (
+        ("agent_kind", "agent_kind TEXT NOT NULL DEFAULT 'native'"),
+        ("agent_id", "agent_id TEXT"),
+        ("agent_label", "agent_label TEXT"),
+        ("thinking_level", "thinking_level TEXT"),
+    ):
+        if column in names:
+            continue
+        try:
+            await conn.execute(f"ALTER TABLE swarm_members ADD COLUMN {ddl}")
+            changed = True
+        except aiosqlite.OperationalError as exc:
+            if "duplicate column name" not in str(exc):
+                raise
+    if changed:
+        await conn.commit()
 
 
 async def open_connection(db_url: str | None = None) -> aiosqlite.Connection:

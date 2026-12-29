@@ -965,6 +965,17 @@ def create_app(
             )
 
             await warm_provider_connection(session_provider)
+        session_workspace_root: Path | None = None
+        if body.workspace_root:
+            candidate_root = Path(body.workspace_root).expanduser().resolve()
+            if not candidate_root.is_dir():
+                raise APIError(
+                    400,
+                    "BAD_REQUEST",
+                    f"workspace_root is not a directory: {body.workspace_root}",
+                    uuid.uuid4().hex,
+                )
+            session_workspace_root = candidate_root
         try:
             reg_dep.create(
                 sid,
@@ -973,6 +984,7 @@ def create_app(
                 provider=session_provider,
                 model_name=session_model,
                 active_mode=initial_mode,
+                workspace_root=session_workspace_root,
             )
         except SessionAlreadyExistsError:
             raise APIError(
@@ -1315,6 +1327,12 @@ def create_app(
             busy_is_error=True,
         )
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
+        if body.swarm_allowed_agents is not None:
+            bus.pending_swarm_allowed_agents = tuple(
+                item.strip()
+                for item in body.swarm_allowed_agents
+                if isinstance(item, str) and item.strip()
+            )
         bus.current_request_id = body.request_id
         if target_mode is not None and bus.active_mode != target_mode:
             prev_mode = bus.active_mode
