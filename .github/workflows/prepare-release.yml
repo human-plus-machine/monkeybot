@@ -3,16 +3,23 @@ name: Prepare release
 on:
   workflow_dispatch:
     inputs:
+      targets:
+        description: "Multi-package or exact targets (e.g. core:minor,browser:patch or core=3.22.0,cli=0.17.0); overrides package/bump"
+        required: false
+        type: string
+        default: ""
       package:
-        description: "Which package to release"
-        required: true
+        description: "Which package to release (ignored if targets is set)"
+        required: false
         type: choice
         options: [core, browser, cli, all]
+        default: core
       bump:
-        description: "Version bump"
-        required: true
+        description: "Version bump (ignored if targets is set)"
+        required: false
         type: choice
         options: [patch, minor, major]
+        default: patch
 
 permissions:
   contents: write
@@ -31,6 +38,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - run: python3 scripts/release.py prepare ${{ inputs.package }} ${{ inputs.bump }}
+      - name: Prepare release PR
         env:
           GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ inputs.targets }}
+          PACKAGE: ${{ inputs.package }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          if [ -n "$TARGETS" ]; then
+            python3 scripts/release.py prepare --targets "$TARGETS"
+          else
+            python3 scripts/release.py prepare "$PACKAGE" "$BUMP"
+          fi

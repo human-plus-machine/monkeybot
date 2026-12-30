@@ -1,12 +1,4 @@
 #!/usr/bin/env bash
-# Clean-machine smoke for global CLI distribution (local wheel stand-in for PyPI).
-#
-# Builds core + CLI wheels, installs monkeybot-cli into an isolated UV_TOOL_* tree
-# (no editable clone), scaffolds an agent, uv syncs from the same wheel dir, then
-# runs validate / doctor / one fake chat turn.
-#
-# Usage (from repo root):
-#   bash scripts/smoke_global_cli.sh
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -20,16 +12,26 @@ trap cleanup EXIT
 
 echo "==> Building wheels into $WHEELS"
 uv build --out-dir "$WHEELS" "$ROOT"
+uv build --out-dir "$WHEELS" "$ROOT/integrations/browser-mcp"
 uv build --out-dir "$WHEELS" "$ROOT/cli"
 ls -1 "$WHEELS"
+
+CORE_RANGE="$(python3 - "$ROOT/cli/src/monkeybot_cli/compat.py" <<'PY'
+import re, sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+match = re.search(r'^COMPATIBLE_CORE_RANGE\s*=\s*"([^"]+)"', text, re.M)
+if not match:
+    raise SystemExit("missing COMPATIBLE_CORE_RANGE")
+print(match.group(1))
+PY
+)"
 
 export UV_TOOL_DIR="$TOOL/tools"
 export UV_TOOL_BIN_DIR="$TOOL/bin"
 export PATH="$UV_TOOL_BIN_DIR:$PATH"
-# Prefer local wheels over PyPI for monkeybot / monkeybot-cli.
 export UV_FIND_LINKS="$WHEELS"
 export UV_INDEX_STRATEGY="unsafe-best-match"
-# Don't inherit the harness checkout venv into the smoke agent project.
 unset VIRTUAL_ENV
 
 echo "==> uv tool install monkeybot-cli (isolated tool env)"
@@ -45,9 +47,7 @@ monkeybot new --dest "$BOT" --provider fake --model fake-model --yes
 
 test -f "$BOT/pyproject.toml"
 test -f "$BOT/monkeybot_config/monkeybot.yaml"
-grep -q 'monkeybot>=2.1.0,<3\|monkeybot\[.*\]>=2.1.0,<3' "$BOT/pyproject.toml"
-# fake has no provider extra — bare monkeybot range
-grep -q '"monkeybot>=2.1.0,<3"' "$BOT/pyproject.toml"
+grep -Fq "$CORE_RANGE" "$BOT/pyproject.toml"
 grep -q 'provider: fake' "$BOT/monkeybot_config/monkeybot.yaml"
 
 echo "==> uv sync (agent project, find-links=$WHEELS)"
@@ -66,21 +66,17 @@ python3 - <<'PY' "$SMOKE/doctor.json"
 import json, sys
 d = json.load(open(sys.argv[1]))
 assert d.get("ok") is True, d
-# Missing-extra remediation must not push uv sync --extra for MVP layout.
 blob = json.dumps(d)
 assert "uv sync --extra" not in blob, blob
-# Fake provider must not demand credentials.
 creds = next(c for c in d["checks"] if c["id"] == "provider.credentials.present")
 assert creds["status"] == "pass", creds
 print("doctor ok")
 PY
 
 echo "==> monkeybot chat (one fake turn)"
-# Pick a free port so we don't collide with a local gateway.
 PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')"
 export MONKEYBOT_CHAT_PLAIN=1
 export MONKEYBOT_CHAT_NO_ANIMATIONS=1
-# Ensure yaml/runtime use our port — doctor already checked env; override via env.
 export PORT
 printf 'hello\n/bye\n' | monkeybot chat --cwd "$BOT" --port "$PORT" || {
   echo "chat failed" >&2
@@ -88,4 +84,4 @@ printf 'hello\n/bye\n' | monkeybot chat --cwd "$BOT" --port "$PORT" || {
 }
 
 echo
-echo "OK: global CLI smoke passed (tool install → new → sync → validate → doctor → chat)"
+echo "OK: global CLI smoke passed (tool install -> new -> sync -> validate -> doctor -> chat)"

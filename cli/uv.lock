@@ -685,7 +685,7 @@ wheels = [
 
 [[package]]
 name = "monkeybot"
-version = "3.19.0"
+version = "3.21.1"
 source = { editable = "../" }
 dependencies = [
     { name = "aiosqlite" },
@@ -802,7 +802,7 @@ dev = [
 
 [[package]]
 name = "monkeybot-browser-mcp"
-version = "0.8.2"
+version = "0.8.3"
 source = { editable = "../integrations/browser-mcp" }
 dependencies = [
     { name = "browser-harness" },
