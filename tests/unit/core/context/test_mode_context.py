@@ -13,7 +13,6 @@ from monkeybot.core.coding.verification_gate import VerificationGate
 from monkeybot.core.config import reset_runtime_env_state_for_tests
 from monkeybot.core.config.settings import SessionModeConfig, SubagentConfig, VerificationGateConfig
 from monkeybot.core.context import (
-    TurnContext,
     build_context,
     refresh_tools_after_mcp_change,
     resolve_mode_overrides,
@@ -283,3 +282,57 @@ async def test_tool_task_anti_escalation_blocks_unrestricted_or_disallowed_subag
     payload2 = json.loads(err2)
     assert payload2["error_kind"] == "policy"
     assert "not read-only" in payload2["message"]
+
+
+@pytest.mark.case("T1-CTX-03")
+@pytest.mark.asyncio
+async def test_prompt_append_file_extends_agent_md_without_replacing(tmp_path: Path) -> None:
+    from monkeybot.core.config.settings import modes_config_from_section
+
+    workspace, agent_md, _plan_md, skills_dir = _setup_workspace(tmp_path)
+    append_md = tmp_path / "monkeybot_config" / "includes" / "plan-mode.md"
+    append_md.parent.mkdir(parents=True, exist_ok=True)
+    append_md.write_text("# Plan Mode Addendum\nReframe and sharpen first.\n", encoding="utf-8")
+
+    modes = modes_config_from_section(
+        {
+            "default": "agent",
+            "definitions": [
+                {"name": "agent"},
+                {
+                    "name": "plan",
+                    "tools": "read_only",
+                    "prompt_append_file": "./monkeybot_config/includes/plan-mode.md",
+                },
+            ],
+        },
+        subagents=None,
+    )
+    plan_mode = modes.get("plan")
+    assert plan_mode is not None
+    assert plan_mode.prompt_append_file == "./monkeybot_config/includes/plan-mode.md"
+
+    resolved = resolve_mode_overrides(
+        plan_mode,
+        default_agent_md_path=agent_md,
+        agent_root=tmp_path,
+        subagent_registry=None,
+    )
+    assert resolved.agent_md_path == agent_md
+    assert resolved.prompt_append_path == append_md.resolve()
+
+    ctx = await build_context(
+        "t-append",
+        "r-append",
+        agent_md_path=resolved.agent_md_path,
+        prompt_append_path=resolved.prompt_append_path,
+        memory=None,
+        skills_path=skills_dir,
+        mcp_client=_fake_mcp(),
+        workspace_root=workspace,
+        tool_scope=resolved.tool_scope,
+        active_mode="plan",
+    )
+    assert "# Default Agent" in ctx.agent_md
+    assert "# Plan Mode Addendum" in ctx.agent_md
+    assert ctx.agent_md.index("# Default Agent") < ctx.agent_md.index("# Plan Mode Addendum")

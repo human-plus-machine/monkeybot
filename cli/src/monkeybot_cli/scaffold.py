@@ -274,6 +274,22 @@ def install_goal_skill(dest: Path, *, force: bool) -> str:
     return _install_file(target, resources.files(_DEFAULTS_PKG) / "goal" / "SKILL.md", force=force)
 
 
+def install_reframe_skill(dest: Path, *, force: bool) -> str:
+    target = dest / "skills" / "reframe" / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return _install_file(
+        target, resources.files(_DEFAULTS_PKG) / "reframe" / "SKILL.md", force=force
+    )
+
+
+def install_sharpen_skill(dest: Path, *, force: bool) -> str:
+    target = dest / "skills" / "sharpen" / "SKILL.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    return _install_file(
+        target, resources.files(_DEFAULTS_PKG) / "sharpen" / "SKILL.md", force=force
+    )
+
+
 def install_env_example(dest: Path, *, force: bool) -> str:
     env_example = dest / ".env.example"
     if env_example.exists() and not force:
@@ -509,6 +525,8 @@ def run_refresh(*, dest: Path) -> list[str]:
     report.append(refresh_monkeybot_yaml(cfg_dir))
     report.extend(ensure_memory(dest, force=False))
     report.append(f"  skills/goal/SKILL.md: {install_goal_skill(dest, force=False)}")
+    report.append(f"  skills/reframe/SKILL.md: {install_reframe_skill(dest, force=False)}")
+    report.append(f"  skills/sharpen/SKILL.md: {install_sharpen_skill(dest, force=False)}")
     return report
 
 
@@ -546,6 +564,8 @@ def run_new(
     if template == "coding":
         report.extend(ensure_coding_plan_dir(dest))
     report.append(f"  skills/goal/SKILL.md: {install_goal_skill(dest, force=force)}")
+    report.append(f"  skills/reframe/SKILL.md: {install_reframe_skill(dest, force=force)}")
+    report.append(f"  skills/sharpen/SKILL.md: {install_sharpen_skill(dest, force=force)}")
     report.append(f"  .env.example: {install_env_example(dest, force=force)}")
     report.extend(install_container_files(dest, force=force))
     report.append(

@@ -239,6 +239,28 @@ def test_expired_tool_ref_becomes_a_stub_and_a_user_ref_still_raises() -> None:
         )
 
 
+def test_expired_historical_user_attachment_degrades_to_stub() -> None:
+    store = _MemoryStore()
+    expired_ref = AttachmentRef(
+        attachment_id="att_old",
+        mime_type="image/png",
+        metadata={"filename": "Screenshot.png"},
+    )
+    resolved = resolve_messages_for_provider(
+        [
+            Message(role="user", content=[Text(text="fix this"), expired_ref]),
+            Message(role="assistant", content=[Text(text="Fixed it.")]),
+            Message(role="user", content=[Text(text="next task")]),
+        ],
+        attachment_store=store,
+        session_id="s",
+    )
+    stub = resolved[0].content[1]
+    assert isinstance(stub, Text)
+    assert stub.text == "[Previously attached file `Screenshot.png` is no longer available.]"
+    assert resolved[2].content == [Text(text="next task")]
+
+
 def test_memo_skips_a_second_read() -> None:
     raw = b"%PDF-1.4 hello"
     store = _MemoryStore({("s", "att"): (raw, "application/pdf", "a.pdf")})

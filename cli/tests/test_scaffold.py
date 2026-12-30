@@ -36,6 +36,14 @@ def test_run_new_creates_bundle(tmp_path: Path) -> None:
     assert not (tmp_path / "skills" / "image-generator").exists()
     assert not (tmp_path / "skills" / "loop").exists()
     assert (tmp_path / "skills" / "goal" / "SKILL.md").is_file()
+    assert (tmp_path / "skills" / "reframe" / "SKILL.md").is_file()
+    assert (tmp_path / "skills" / "sharpen" / "SKILL.md").is_file()
+    assert "disable-model-invocation: true" in (
+        tmp_path / "skills" / "reframe" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "disable-model-invocation: true" in (
+        tmp_path / "skills" / "sharpen" / "SKILL.md"
+    ).read_text(encoding="utf-8")
     assert (tmp_path / "workspace" / ".gitkeep").is_file()
     assert (tmp_path / "workspace" / "browser" / "playbooks").is_dir()
     assert (tmp_path / "workspace" / "generated-media" / "images").is_dir()
@@ -338,7 +346,13 @@ def test_coding_template_installs_overlay_files(tmp_path: Path) -> None:
     assert _permission_effect(cfg / "permissions.yaml", "pytest -q") == "allow"
 
     expected_mode_markers = {
-        "plan.md": (".monkeybot/plans/<slug>.md", "/start"),
+        "plan.md": (
+            ".monkeybot/plans/<slug>.md",
+            "/start",
+            "Reframe",
+            "Sharpen",
+            "Technical Framing & Key Decisions",
+        ),
         "execute.md": ("- [x]", "reviewer"),
     }
     for name, markers in expected_mode_markers.items():
