@@ -252,18 +252,37 @@ def _resolve_tool_response(
     return replace(block, result=result)
 
 
+def _unavailable_user_media(ref: AttachmentRef) -> Text:
+    filename = ref.metadata.get("filename") if ref.metadata else None
+    if isinstance(filename, str) and filename.strip():
+        label = filename.strip()
+        return Text(text=f"[Previously attached file `{label}` is no longer available.]")
+    return Text(text=f"[Previously attached file `{ref.attachment_id}` is no longer available.]")
+
+
 def _resolve_content(
     msg: Message,
     store: AttachmentStore,
     session_id: str,
     memo: MediaMemo | None,
+    *,
+    allow_unavailable_user_media: bool = False,
 ) -> list[ContentBlock] | None:
-    """Resolved blocks, or None when this message has nothing to resolve."""
     changed = False
     out: list[ContentBlock] = []
     for block in msg.content:
         if isinstance(block, AttachmentRef) and msg.role == "user":
-            out.append(_ref_to_media(store, session_id, block, memo=memo))
+            if allow_unavailable_user_media:
+                try:
+                    out.append(_ref_to_media(store, session_id, block, memo=memo))
+                except AttachmentResolveError as exc:
+                    logger.warning(
+                        "historical user attachment ref unavailable %s",
+                        kv(attachment_id=block.attachment_id, error=str(exc)),
+                    )
+                    out.append(_unavailable_user_media(block))
+            else:
+                out.append(_ref_to_media(store, session_id, block, memo=memo))
             changed = True
             continue
         if isinstance(block, ToolResponse):
@@ -285,18 +304,25 @@ def resolve_messages_for_provider(
     session_id: str,
     media_memo: MediaMemo | None = None,
 ) -> list[Message]:
-    """Return a copy of messages with attachment refs resolved to Image/File.
-
-    A ref at the top of a user row still raises ``AttachmentResolveError`` when
-    the file is missing. A ref inside a tool result becomes a short stub
-    instead, so one expired ``load_file`` does not end the turn.
-    """
     if attachment_store is None:
         return list(messages)
 
+    last_user_idx = -1
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if msg.role == "user" and any(not isinstance(b, ToolResponse) for b in msg.content):
+            last_user_idx = idx
+            break
+
     resolved: list[Message] = []
-    for msg in messages:
-        new_content = _resolve_content(msg, attachment_store, session_id, media_memo)
+    for idx, msg in enumerate(messages):
+        new_content = _resolve_content(
+            msg,
+            attachment_store,
+            session_id,
+            media_memo,
+            allow_unavailable_user_media=idx < last_user_idx,
+        )
         if new_content is None:
             resolved.append(msg)
             continue

@@ -1189,7 +1189,8 @@ def create_app(
     ) -> SessionPlansResponse:
         """List workspace markdown plans and the session's active plan selection."""
         bus = _require_bus(reg_dep, session_id)
-        return _plans_response(bus, _current_plans_config(), _api_workspace_root())
+        ws_root = bus.workspace_root or _api_workspace_root()
+        return _plans_response(bus, _current_plans_config(), ws_root)
 
     @api.put("/sessions/{session_id}/plans/active", response_model=SessionPlansResponse)
     async def put_session_active_plan(
@@ -1200,7 +1201,7 @@ def create_app(
         """Pin or clear the active workspace plan file for a session."""
         bus = _require_bus(reg_dep, session_id)
         plans_cfg = _current_plans_config()
-        ws_root = _api_workspace_root()
+        ws_root = bus.workspace_root or _api_workspace_root()
         if body.path is None or not body.path.strip():
             bus.active_plan_path = None
             return _plans_response(bus, plans_cfg, ws_root)
@@ -1236,7 +1237,7 @@ def create_app(
                 uuid.uuid4().hex,
             )
         plans_cfg = _current_plans_config()
-        ws_root = _api_workspace_root()
+        ws_root = bus.workspace_root or _api_workspace_root()
         active_plan: PlanSummary | None = None
         if plans_cfg.enabled:
             try:

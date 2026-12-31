@@ -6,6 +6,23 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.21.2] - 2026-12-30
+
+#### Added
+
+- Support `prompt_append_file` on mode definitions (`core/config/settings.py`, `core/context/__init__.py`) so modes can append external prompt instructions to the system prompt.
+
+#### Fixed
+
+- Scope gateway session plan lookups (`GET /sessions/{id}/plans`) to the active session's `bus.workspace_root` rather than the agent's default workspace (`gateway/sse/app.py`, `gateway/sse/routes.py`).
+- Degrade expired historical user attachment references gracefully instead of failing subsequent turns with `AttachmentResolveError` (`core/attachments/resolve.py`).
+
+## [cli v0.16.3] - 2026-12-30
+
+#### Added
+
+- Add `/reframe` and `/sharpen` scaffold skills (`disable-model-invocation: true`) and upgrade the coding template's Plan mode prompt (`modes/plan.md`) with Ground, Reframe, Sharpen, and Plan phases.
+
 ## [core v3.21.1] - 2026-12-29
 
 #### Fixed

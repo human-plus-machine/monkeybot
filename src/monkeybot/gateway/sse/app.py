@@ -915,6 +915,7 @@ class GatewayRuntime:
                 subagent_registry=dict(self.subagent_registry),
             )
             ctx_agent_path = resolved_mode.agent_md_path
+            ctx_prompt_append_path = resolved_mode.prompt_append_path
             tool_scope = resolved_mode.tool_scope
             include_task_tool = resolved_mode.include_task_tool
             subagent_registry = resolved_mode.subagent_registry
@@ -922,6 +923,7 @@ class GatewayRuntime:
             preserved_tools = resolved_mode.preserved_scope_tools
         else:
             ctx_agent_path = eff_agent_path
+            ctx_prompt_append_path = None
             tool_scope = ALL_TOOLS
             include_task_tool = True
             subagent_registry = dict(self.subagent_registry)
@@ -945,6 +947,7 @@ class GatewayRuntime:
                     "__warm__",
                     "warm-prefix",
                     agent_md_path=ctx_agent_path,
+                    prompt_append_path=ctx_prompt_append_path,
                     memory=memory,
                     skills_path=skills_resolved,
                     mcp_client=mcp,
@@ -1622,6 +1625,7 @@ class GatewayLoopPort:
                     subagent_registry=subagent_registry,
                 )
                 effective_agent_path = resolved_mode.agent_md_path
+                effective_prompt_append_path = resolved_mode.prompt_append_path
                 effective_tool_scope = resolved_mode.tool_scope
                 effective_include_task = resolved_mode.include_task_tool
                 effective_subagents = resolved_mode.subagent_registry
@@ -1632,6 +1636,7 @@ class GatewayLoopPort:
                 active_mode_name: str | None = mode_cfg.name
             else:
                 effective_agent_path = agent_path
+                effective_prompt_append_path = None
                 effective_tool_scope = ALL_TOOLS
                 effective_include_task = True
                 effective_subagents = subagent_registry
@@ -1881,6 +1886,7 @@ class GatewayLoopPort:
                     restrict_subagents=effective_restrict_subagents,
                     preserved_scope_tools=effective_preserved_tools,
                     swarm_prompt_block=swarm_prompt_block,
+                    prompt_append_path=effective_prompt_append_path,
                 )
                 seed_turn_grants(ctx, bus)
             except Exception as exc:

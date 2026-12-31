@@ -2517,7 +2517,7 @@ wheels = [
 
 [[package]]
 name = "monkeybot"
-version = "3.21.0"
+version = "3.21.2"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -2784,7 +2784,7 @@ dev = [{ name = "pytest", specifier = ">=8.0.0" }]
 
 [[package]]
 name = "monkeybot-cli"
-version = "0.16.2"
+version = "0.16.3"
 source = { editable = "cli" }
 dependencies = [
     { name = "httpx" },
