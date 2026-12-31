@@ -162,6 +162,7 @@ class SessionModeConfig:
     name: str
     description: str = ""
     agent_md: str | None = None
+    prompt_append_file: str | None = None
     tool_scope: ToolScope = ALL_TOOLS
     skills: tuple[str, ...] | None = None
     allow_task: bool = True
@@ -985,6 +986,17 @@ def modes_config_from_section(
                 f"modes.definitions[{name!r}].agent_md must be a non-empty string, got {raw_agent_md!r}"
             )
 
+        raw_append = entry.get("prompt_append_file")
+        if raw_append is None:
+            prompt_append_file = None
+        elif isinstance(raw_append, str) and raw_append.strip():
+            prompt_append_file = raw_append.strip()
+        else:
+            raise ConfigError(
+                f"modes.definitions[{name!r}].prompt_append_file must be a non-empty string, "
+                f"got {raw_append!r}"
+            )
+
         tool_scope = parse_tool_scope(
             entry.get("tools"),
             field_path=f"modes.definitions[{name!r}].tools",
@@ -1048,6 +1060,7 @@ def modes_config_from_section(
                 name=name,
                 description=description,
                 agent_md=agent_md,
+                prompt_append_file=prompt_append_file,
                 tool_scope=tool_scope,
                 skills=skills,
                 allow_task=allow_task,

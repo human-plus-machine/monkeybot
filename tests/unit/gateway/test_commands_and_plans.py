@@ -276,3 +276,158 @@ async def test_workspace_plan_survives_gateway_restart_and_resumes_next_step(
         assert (
             user_msgs[-1]["text"] == "Resume .monkeybot/plans/resume.md next=Wire auth middleware"
         )
+
+
+@pytest.mark.case("T1-GW-09")
+async def test_session_plans_use_session_workspace_root_when_set(tmp_path: Path) -> None:
+    default_ws = tmp_path / "home_workspace"
+    (default_ws / ".monkeybot" / "plans").mkdir(parents=True)
+    (default_ws / ".monkeybot" / "plans" / "stale-home.md").write_text(
+        "# Stale Home Plan\n- [x] Done\n",
+        encoding="utf-8",
+    )
+    project_ws = tmp_path / "project_workspace"
+    (project_ws / ".monkeybot" / "plans").mkdir(parents=True)
+    (project_ws / ".monkeybot" / "plans" / "project-feature.md").write_text(
+        "# Project Feature\n- [ ] Build it\n",
+        encoding="utf-8",
+    )
+    config: dict[str, Any] = {
+        "modes": {
+            "default": "plan",
+            "definitions": [{"name": "plan", "tools": "read_only", "verification_gate": False}],
+        },
+        "plans": {"enabled": True, "directory": ".monkeybot/plans"},
+    }
+    env = {"MONKEYBOT_WORKSPACE_ROOT_OVERRIDE": str(default_ws)}
+
+    async with open_gateway(script=_SIMPLE_SCRIPT, config=config, env=env) as gateway:
+        created = await gateway.client.post(
+            "/sessions",
+            json={"session_id": "s-proj", "mode": "plan", "workspace_root": str(project_ws)},
+        )
+        assert created.status_code == 201
+        listed = await gateway.client.get("/sessions/s-proj/plans")
+        assert listed.status_code == 200
+        body = listed.json()
+        assert [p["path"] for p in body["plans"]] == [".monkeybot/plans/project-feature.md"]
+
+        pinned = await gateway.client.put(
+            "/sessions/s-proj/plans/active",
+            json={"path": ".monkeybot/plans/project-feature.md"},
+        )
+        assert pinned.status_code == 200
+        assert pinned.json()["active_plan_path"] == ".monkeybot/plans/project-feature.md"
+
+
+@pytest.mark.case("T1-GW-09")
+async def test_aged_session_with_expired_attachment_and_plan_append_completes_turn(
+    tmp_path: Path,
+) -> None:
+    import json
+    import time
+
+    default_ws = tmp_path / "home_ws"
+    (default_ws / ".monkeybot" / "plans").mkdir(parents=True)
+    (default_ws / ".monkeybot" / "plans" / "stale-home.md").write_text(
+        "# Stale Home Plan\n- [x] Done\n",
+        encoding="utf-8",
+    )
+    project_ws = tmp_path / "project_ws"
+    project_ws.mkdir(parents=True)
+    plan_addendum = tmp_path / "plan-mode.md"
+    plan_addendum.write_text("# Plan Mode Protocol\nReframe and sharpen.\n", encoding="utf-8")
+
+    two_turn_script = """\
+- - type: text
+    text: first turn ok
+  - type: done
+- - type: text
+    text: second turn plan ok
+  - type: done
+"""
+    config: dict[str, Any] = {
+        "modes": {
+            "default": "agent",
+            "definitions": [
+                {"name": "agent", "verification_gate": False},
+                {
+                    "name": "plan",
+                    "prompt_append_file": str(plan_addendum),
+                    "tools": "read_only",
+                    "writable_paths": [".monkeybot/plans/*.md"],
+                    "verification_gate": False,
+                },
+            ],
+        },
+        "plans": {"enabled": True, "directory": ".monkeybot/plans"},
+    }
+    env = {
+        "MONKEYBOT_WORKSPACE_ROOT_OVERRIDE": str(default_ws),
+        "ATTACHMENTS_ENABLED": "true",
+        "ATTACHMENT_TTL_HOURS": "1",
+    }
+
+    async with open_gateway(script=two_turn_script, config=config, env=env) as gateway:
+        created = await gateway.client.post(
+            "/sessions",
+            json={"session_id": "s-aged", "mode": "agent", "workspace_root": str(project_ws)},
+        )
+        assert created.status_code == 201
+
+        uploaded = await gateway.client.post(
+            "/sessions/s-aged/attachments",
+            files={"file": ("notes.txt", b"old screenshot notes", "text/plain")},
+        )
+        assert uploaded.status_code == 201
+        att_id = uploaded.json()["attachment_id"]
+
+        async with listening(gateway, "s-aged") as reader:
+            await reader.until("ActiveRequests")
+            r1 = await gateway.client.post(
+                "/sessions/s-aged/reply",
+                json={
+                    "request_id": "req-aged-1",
+                    "message": "check this file",
+                    "attachments": [
+                        {
+                            "attachment_id": att_id,
+                            "mime_type": "text/plain",
+                            "filename": "notes.txt",
+                        }
+                    ],
+                },
+            )
+            assert r1.status_code == 200
+            frames1 = await reader.until("TurnComplete")
+            assert not any(f.get("type") == "Error" for f in frames1)
+            await wait_turn(gateway, "s-aged")
+
+        meta_matches = list(default_ws.rglob(f"{att_id}.json"))
+        assert len(meta_matches) == 1
+        meta_path = meta_matches[0]
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        meta["created_at_ms"] = int(time.time() * 1000) - (72 * 3600 * 1000)
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+        switched = await gateway.client.put(
+            "/sessions/s-aged/mode",
+            json={"mode": "plan", "reason": "user"},
+        )
+        assert switched.status_code == 200
+
+        plans = await gateway.client.get("/sessions/s-aged/plans")
+        assert plans.status_code == 200
+        assert plans.json()["plans"] == []
+
+        async with listening(gateway, "s-aged") as reader:
+            await reader.until("ActiveRequests")
+            r2 = await gateway.post_reply("s-aged", "req-aged-2", "plan the next feature")
+            assert r2.status_code == 200
+            frames2 = await reader.until("TurnComplete")
+            assert not any(f.get("type") == "Error" for f in frames2)
+            assert any(
+                f.get("type") == "AssistantDelta" and "second turn plan ok" in str(f.get("delta"))
+                for f in frames2
+            )
+            await wait_turn(gateway, "s-aged")

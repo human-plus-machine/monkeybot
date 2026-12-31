@@ -1364,13 +1364,22 @@ def _load_agent_md(agent_md_path: Path) -> str:
     return content
 
 
-def _load_agent_and_skills(agent_md_path: Path, skills_path: Path) -> tuple[str, list[SkillRef]]:
+def _load_agent_and_skills(
+    agent_md_path: Path,
+    skills_path: Path,
+    prompt_append_path: Path | None = None,
+) -> tuple[str, list[SkillRef]]:
     """Read AGENT.md and the skill folders. Called from a worker thread.
 
     Both are disk reads, and a slow or network filesystem has no upper bound.
     One hop covers both, and an empty AGENT.md still raises before anything else.
     """
-    return _load_agent_md(agent_md_path), _discover_skills(skills_path)
+    content = _load_agent_md(agent_md_path)
+    if prompt_append_path is not None:
+        append_text = prompt_append_path.read_text(encoding="utf-8").strip()
+        if append_text:
+            content = f"{content}\n\n{append_text}"
+    return content, _discover_skills(skills_path)
 
 
 def _coding_project_context(workspace_root: Path, names: Sequence[str]) -> tuple[str, str]:
@@ -1389,6 +1398,7 @@ class ResolvedModeContext:
     verification_gate_override: bool | None
     restrict_subagents: bool
     preserved_scope_tools: frozenset[str]
+    prompt_append_path: Path | None = None
 
 
 def resolve_mode_overrides(
@@ -1401,6 +1411,9 @@ def resolve_mode_overrides(
     """Resolve effective prompt path, tool scope, subagent registry, and gate flags for ``mode``."""
     agent_md_path = (
         resolve_agent_path(mode.agent_md, agent_root) if mode.agent_md else default_agent_md_path
+    )
+    prompt_append_path = (
+        resolve_agent_path(mode.prompt_append_file, agent_root) if mode.prompt_append_file else None
     )
     filtered_registry: dict[str, SubagentConfig] | None
     if mode.allowed_subagents is None and mode.tool_scope.mode != "read_only":
@@ -1436,6 +1449,7 @@ def resolve_mode_overrides(
         verification_gate_override=mode.verification_gate,
         restrict_subagents=restrict_subagents,
         preserved_scope_tools=preserved,
+        prompt_append_path=prompt_append_path,
     )
 
 
@@ -1483,6 +1497,7 @@ async def build_context(
     preserved_scope_tools: Collection[str] = (),
     active_plan_path: str | None = None,
     swarm_prompt_block: str | None = None,
+    prompt_append_path: Path | None = None,
 ) -> TurnContext:
     """Assemble a TurnContext from filesystem paths and the MCP client snapshot.
 
@@ -1537,7 +1552,9 @@ async def build_context(
     Raises:
         ValueError: When AGENT.md is missing or empty after normalization.
     """
-    agent_md, skills = await asyncio.to_thread(_load_agent_and_skills, agent_md_path, skills_path)
+    agent_md, skills = await asyncio.to_thread(
+        _load_agent_and_skills, agent_md_path, skills_path, prompt_append_path
+    )
     memory_index = await memory.load_index(thread_id=thread_id) if memory is not None else []
     if skill_names is not None:
         allowed = {name for name in skill_names if name}
