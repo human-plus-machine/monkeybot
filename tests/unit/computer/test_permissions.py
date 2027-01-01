@@ -178,9 +178,7 @@ async def test_revoke_clears_session_cache(tmp_path: Path, home: Path) -> None:
     assert d1.kind == "allow"
     bus.session_approvals.remember("computer_open", str(target))
 
-    from monkeybot.computer.approvals import remove_approval
-
-    remove_approval(approvals_path, tool="computer_open", resource=str(target))
+    approvals_path.write_text(json.dumps({"version": 1, "approvals": []}), encoding="utf-8")
     d2 = await insp.check(
         InspectorToolCall("2", "computer_open", {"path": str(target)}), _ctx(bus=bus)
     )

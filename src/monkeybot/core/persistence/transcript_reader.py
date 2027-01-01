@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 
 SLOW_TOOL_MS = 10_000
 _TASK_TOOL = "task"
-_CHILD_ID_RE = re.compile(r'"child_thread_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _EXCERPT_USER = 500
 _EXCERPT_ARGS = 180
 _EXCERPT_FINAL = 400
@@ -561,30 +560,29 @@ def _task_child(
     started: dict[str, Any] | None, result: dict[str, Any]
 ) -> tuple[str, str | None] | None:
     name = started.get("tool") if started is not None else result.get("tool")
+    if name != _TASK_TOOL:
+        return None
+    top_child = result.get("child_thread_id")
+    if isinstance(top_child, str) and top_child:
+        top_sub_type = result.get("subagent_type")
+        return top_child, top_sub_type if isinstance(top_sub_type, str) else None
     raw = result.get("result") or result.get("error")
-    if name != _TASK_TOOL or not isinstance(raw, str) or not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     try:
         payload = json.loads(raw)
     except ValueError:
-        payload = None
-    if isinstance(payload, dict):
-        details = payload.get("details")
-        if "child_thread_id" not in payload and isinstance(details, dict):
-            payload = details
-        child = payload.get("child_thread_id")
-        sub_type = payload.get("subagent_type")
-        if not isinstance(child, str) or not child:
-            return None
-        return child, sub_type if isinstance(sub_type, str) else None
-    match = _CHILD_ID_RE.search(raw)
-    if match is None:
         return None
-    try:
-        child = json.loads(f'"{match.group(1)}"')
-    except ValueError:
+    if not isinstance(payload, dict):
         return None
-    return (child, None) if isinstance(child, str) and child else None
+    details = payload.get("details")
+    if "child_thread_id" not in payload and isinstance(details, dict):
+        payload = details
+    child = payload.get("child_thread_id")
+    sub_type = payload.get("subagent_type")
+    if not isinstance(child, str) or not child:
+        return None
+    return child, sub_type if isinstance(sub_type, str) else None
 
 
 def _add_subagent(

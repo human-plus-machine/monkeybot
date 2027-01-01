@@ -47,7 +47,7 @@ def _register_goal_ledger(manager: HookManager, ledger: GoalLedger) -> None:
                 "goal ledger classifier did not finish before the next provider call"
             ) from exc
 
-    manager.register(HookEvent.USER_MESSAGE, _on_user_message)
+    manager.register(HookEvent.USER_MESSAGE, _on_user_message, priority=20)
 
 
 def _install_verifier(
@@ -90,7 +90,11 @@ def _install_verifier(
 
         judge = JudgeWorker(
             runtime.mailbox,
-            ProviderJudge(_judge_provider, model=_judge_model),
+            ProviderJudge(
+                _judge_provider,
+                model=_judge_model,
+                prefer_injected_provider=True,
+            ),
             ledger_fn=lambda: runtime.ledger,
             config=cfg.verifier.judge,
             max_severity=cfg.verifier.escalation.max_severity,
@@ -102,8 +106,8 @@ def _install_verifier(
         config=cfg.verifier.tracker,
         judge=judge,
     )
-    runtime.tracker.register(manager)
-    NudgeActuator(runtime.mailbox).register(manager)
+    runtime.tracker.register(manager, priority=20)
+    NudgeActuator(runtime.mailbox).register(manager, priority=20)
     return runtime
 
 
@@ -189,7 +193,6 @@ async def _close_verifier(runtime: _VerifierRuntime | None) -> None:
 class _VerifierBundle(Bundle):
     order = 70
     hooks = ("verifier",)
-    after_eval = True
 
     async def prepare(self, ctx: RunCtx) -> None:
         if ctx.backend is None and _ledger_store_needed(ctx.hook_names, ctx.cfg):

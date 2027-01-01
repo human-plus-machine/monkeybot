@@ -54,7 +54,6 @@ from regression.drivers.support.env import _expand_scenario_env, _pushed_env
 from regression.drivers.support.executor import _ObservedExecutor
 from regression.drivers.support.paths import _SESSION_ID
 from regression.drivers.support.tokens import (
-    _JudgeScriptProvider,
     _message_text,
     _ResultTokenProvider,
     _script_turns,
@@ -191,21 +190,13 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
         ctx.record = EvalRecord()
         manager = HookManager()
         for bundle in discover():
-            if not bundle.after_eval:
-                bundle.register(manager, ctx)
+            bundle.register(manager, ctx)
         EvalHook(ctx.record).register(manager)
         if ctx.todo_store is not None:
-            TodoListReminder().register(manager)
-        for bundle in discover():
-            if bundle.after_eval:
-                bundle.register(manager, ctx)
+            TodoListReminder().register(manager, priority=10)
         turns = _script_turns(scenario, ctx.tokens)
         provider_name = _scripted_provider_name(scenario)
-        scripted_judge = None if ctx.verifier is None else ctx.verifier.scripted_judge
-        if scripted_judge is None:
-            provider: ScriptedProvider = _ResultTokenProvider(turns, name=provider_name)
-        else:
-            provider = _JudgeScriptProvider(turns, scripted_judge, name=provider_name)
+        provider: ScriptedProvider = _ResultTokenProvider(turns, name=provider_name)
         history = FakeHistory(list(scenario.history))
         clock = FakeClock()
         _expand_scenario_env(ctx.env, ctx.workspace)
@@ -465,6 +456,7 @@ async def _drive(
                 slices.append(
                     _SessionSlice(events=list(events[start:]), history=list(active_history.rows))
                 )
+    await manager.drain_settlement()
     if publisher.watch is not None:
         await publisher.watch
     leftover = schedule.pending()

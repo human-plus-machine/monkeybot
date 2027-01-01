@@ -30,8 +30,8 @@ from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
 from testkit.context import _ctx_with_task
 from testkit.history import FakeHistory
 from testkit.inspectors import AllowInspector
-from testkit.mcp import TraceNoMCP as _NoMCP
-from testkit.memory import trace_mem_sub as _mem_sub
+from testkit.mcp import NoMCP as _NoMCP
+from testkit.memory import make_memory_subsystem as _mem_sub
 from testkit.provider import FakeProvider
 
 

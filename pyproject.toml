@@ -131,6 +131,7 @@ known-first-party = ["monkeybot", "testkit", "regression"]
 
 [tool.mypy]
 files = ["src/monkeybot", "testkit"]
+mypy_path = "stubs"
 python_version = "3.11"
 strict = true
 warn_return_any = true

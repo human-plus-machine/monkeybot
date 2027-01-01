@@ -499,3 +499,17 @@ def test_patch_end_of_file_chunk_keeps_trailing_blank() -> None:
     chunk = parse_patch(text)[0].chunks[0]  # type: ignore[union-attr]
     out = derive_new_contents("a.txt", (chunk,), "x\nmid\nx\n\n")
     assert out.startswith("x\nmid\ny"), out
+
+
+def test_normalize_update_hunk_lines_explicit_leniency() -> None:
+    from monkeybot.core.tools.patch import _normalize_update_hunk_lines
+
+    lines = ["", "-old", "", "+new", "", "*** End Patch"]
+    normalized, next_idx = _normalize_update_hunk_lines(lines, 0, "a.py")
+    assert normalized == ["@@", "-old", " ", "+new"]
+    assert next_idx == 5
+
+    eof_lines = ["@@", "-old", "", "+new", "", "*** End of File", "*** End Patch"]
+    normalized_eof, eof_next = _normalize_update_hunk_lines(eof_lines, 0, "a.py")
+    assert normalized_eof == ["@@", "-old", " ", "+new", " ", "*** End of File"]
+    assert eof_next == 6

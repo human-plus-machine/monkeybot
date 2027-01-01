@@ -60,7 +60,6 @@ class RunCtx:
 class Bundle:
     order: int = 0
     hooks: tuple[str, ...] = ()
-    after_eval: bool = False
 
     async def prepare(self, ctx: RunCtx) -> None:
         return None

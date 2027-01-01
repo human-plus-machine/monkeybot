@@ -13,6 +13,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
+from monkeybot.core.config.cache_registry import invalidate_config_caches
 from monkeybot.core.config.runtime_env import ENV_TIERS, ConfigTier
 from monkeybot.core.config.settings import ConfigError
 from monkeybot.core.config.snapshot import (
@@ -25,7 +26,6 @@ from monkeybot.core.config.snapshot import (
     pinned_env_names,
     restore_reload_pins,
 )
-from monkeybot.core.context.tool_output_policy import invalidate_config_caches
 from monkeybot.core.layout import AgentLayout, resolve_agent_path
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.mcp.ports_mcp import MCPCatalogApplyResult

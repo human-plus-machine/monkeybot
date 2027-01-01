@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import shutil
 from pathlib import Path
 
+from monkeybot.core.git_env import sanitized_git_env
 from monkeybot.core.swarm.models import WorkspaceMode, WorktreeUnsupportedError
 
 
@@ -17,20 +17,8 @@ def _is_inside(root: Path, candidate: Path) -> bool:
         return False
 
 
-_GIT_ENV_STRIP_KEYS = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    }
-)
-
-
 async def _run_git(cwd: Path, *args: str) -> tuple[int, str, str]:
-    clean_env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP_KEYS}
+    clean_env = sanitized_git_env(optional_locks=False, c_locale=False)
     proc = await asyncio.create_subprocess_exec(
         "git",
         *args,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import uuid
@@ -17,9 +18,11 @@ from monkeybot.core.llm.provider import (
     Done,
     Message,
     Provider,
+    ProviderCallHints,
     TextDelta,
     ThinkingDelta,
     UsageEvent,
+    provider_stream,
 )
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.messages.tool_integrity import interrupted_tool_result_text
@@ -378,6 +381,10 @@ def split_messages_for_compaction(
     )
 
 
+def _message_match_key(msg: Message) -> str | int:
+    return msg.row_id if msg.row_id else id(msg)
+
+
 def rebuild_compacted_history(
     original: Sequence[Message],
     *,
@@ -385,18 +392,19 @@ def rebuild_compacted_history(
     summary: Message,
     tail: Sequence[Message],
 ) -> list[Message]:
-    head_ids = {id(msg) for msg in head}
-    tail_ids = {id(msg) for msg in tail}
+    head_keys = {_message_match_key(msg) for msg in head}
+    tail_keys = {_message_match_key(msg) for msg in tail}
     result: list[Message] = []
     summary_placed = False
     for msg in original:
         if _is_pinned_history_row(msg):
             result.append(msg)
             continue
-        if id(msg) in head_ids:
+        key = _message_match_key(msg)
+        if key in head_keys:
             result.append(msg)
             continue
-        if id(msg) in tail_ids:
+        if key in tail_keys:
             if not summary_placed:
                 result.append(summary)
                 summary_placed = True
@@ -655,6 +663,16 @@ async def _summarize_chunk(
             )
 
 
+def _accepts_hints_kwarg(provider: Provider) -> bool:
+    try:
+        params = inspect.signature(provider.stream).parameters
+    except (TypeError, ValueError):
+        return False
+    return "hints" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 async def _stream_summary(
     provider: Provider,
     messages: Sequence[Message],
@@ -668,7 +686,11 @@ async def _stream_summary(
     cached_tokens = 0
     cache_read_tokens = 0
     cache_creation_tokens = 0
-    stream = cast(Any, provider.stream(messages, [], model=model))
+    hints = ProviderCallHints(purpose="compaction_summary")
+    if _accepts_hints_kwarg(provider):
+        stream = cast(Any, provider).stream(messages, [], model=model, hints=hints)
+    else:
+        stream = cast(Any, provider_stream(provider, messages, [], model=model, hints=hints))
     try:
         async for ev in stream:
             if isinstance(ev, TextDelta):

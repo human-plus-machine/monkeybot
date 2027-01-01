@@ -88,6 +88,7 @@ class _RemoteProcess:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     kill_requested: bool = False
     watcher: asyncio.Task[None] | None = None
+    refresh_task: asyncio.Task[None] | None = None
 
 
 @dataclass
@@ -287,8 +288,18 @@ class SessionJobs:
         if remote is None or job.status is not JobStatus.RUNNING:
             return job
         async with remote.lock:
-            if job.status is JobStatus.RUNNING:
-                await self._refresh_remote(job, remote)
+            if job.status is JobStatus.RUNNING and not remote.kill_requested:
+                task = asyncio.create_task(self._refresh_remote(job, remote))
+                remote.refresh_task = task
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    if remote.kill_requested:
+                        return job
+                    raise
+                finally:
+                    if remote.refresh_task is task:
+                        remote.refresh_task = None
         return job
 
     async def read_output(self, job_id: str, cursor: int) -> tuple[str, int]:
@@ -396,10 +407,13 @@ class SessionJobs:
     async def _kill_remote(
         self, job: BackgroundJob, remote: _RemoteProcess, *, reason: str
     ) -> BackgroundJob:
+        remote.kill_requested = True
+        refresh = remote.refresh_task
+        if refresh is not None and not refresh.done():
+            refresh.cancel()
         async with remote.lock:
             if job.status is not JobStatus.RUNNING:
                 return job
-            remote.kill_requested = True
             try:
                 await remote.driver.interrupt(remote.remote_id)
             except Exception:
@@ -426,6 +440,8 @@ class SessionJobs:
                 },
             )
             self._note_settled(job)
+        if remote.watcher is not None and not remote.watcher.done():
+            remote.watcher.cancel()
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(remote.done.wait(), timeout=STREAM_DRAIN_TIMEOUT_SEC)
         return job

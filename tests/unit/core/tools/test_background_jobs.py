@@ -369,7 +369,7 @@ async def test_sandbox_background_poll_renew_and_lost_status(tmp_path: Path) -> 
 
 
 @pytest.mark.asyncio
-async def test_sandbox_kill_waits_for_status_lock(tmp_path: Path) -> None:
+async def test_sandbox_kill_serializes_via_per_job_remote_lock(tmp_path: Path) -> None:
     import asyncio
 
     execution = MagicMock()
@@ -398,7 +398,8 @@ async def test_sandbox_kill_waits_for_status_lock(tmp_path: Path) -> None:
     executor = SandboxExecutor(cfg, tmp_path)
     with patch.dict(sys.modules, _opensandbox_sys_modules(opened)):
         job = await executor.start_background("python3", ["-c", "print(1)"], log_dir=tmp_path)
-        async with executor._lock:
+        remote = executor._jobs._remotes[job.job_id]
+        async with remote.lock:
             killing = asyncio.create_task(executor.kill(job.job_id))
             await asyncio.sleep(0.05)
             sandbox.commands.interrupt.assert_not_awaited()

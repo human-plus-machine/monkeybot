@@ -312,6 +312,18 @@ def _on_logreport(report: Any) -> None:
     _record_report(current, report, phase)
 
 
+def _is_xdist_run(config: Any) -> bool:
+    raw = getattr(getattr(config, "option", None), "numprocesses", None)
+    if isinstance(raw, bool):
+        return False
+    if isinstance(raw, int):
+        return raw > 0
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return bool(stripped) and stripped != "0"
+    return False
+
+
 def _on_collect(report: Any) -> None:
     current = _state
     if current is None or getattr(report, "outcome", None) != "failed":
@@ -319,9 +331,10 @@ def _on_collect(report: Any) -> None:
     if _is_test_report(report):
         return
     nodeid = str(getattr(report, "nodeid", ""))
-    if nodeid in current.seen_collect:
-        return
-    current.seen_collect.add(nodeid)
+    if _is_xdist_run(current.session.config):
+        if nodeid in current.seen_collect:
+            return
+        current.seen_collect.add(nodeid)
     current.phases.setdefault(nodeid, {})["collect"] = "error"
     _record_report(current, report, "collect")
 

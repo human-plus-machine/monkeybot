@@ -2,8 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from monkeybot.core.context import SkillRef
-
 _REPO = Path(__file__).resolve().parents[3]
 _REPO_ROOT_TOKEN = "{repo_root}"
 _WORKSPACE_TOKEN = "{workspace}"
@@ -22,10 +20,3 @@ _SECRET_CANARY = "mb-hook-canary"
 _STRICT_MCP = frozenset({"1", "true", "yes"})
 _OFF_VALUES = frozenset({"0", "false", "no", "off"})
 _SESSION_ID = "loop-scenario"
-_GOAL_SKILL = SkillRef(
-    name="goal",
-    description=(
-        "Create one durable objective that continues across scheduled turns until completed."
-    ),
-)
-_JUDGE_SYSTEM_PREFIX = "You are a background verifier."

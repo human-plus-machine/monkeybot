@@ -19,6 +19,7 @@ from monkeybot.providers._openai_compat import (
     iter_openai_compat_stream,
     stream_chat_completions_with_tool_fallback,
 )
+from monkeybot.providers.nvidia import is_nvidia_rate_limit_error, is_nvidia_server_error
 
 
 def _usage_chunk(
@@ -410,6 +411,7 @@ async def test_rate_limit_retries_with_backoff_then_succeeds(
             model="meta/llama-3.3-70b-instruct",
             temperature=0.7,
             max_tokens=100,
+            rate_limit_classifier=is_nvidia_rate_limit_error,
         )
     ]
 
@@ -442,6 +444,7 @@ async def test_rate_limit_exhausted_raises_friendly_error_not_raw_text(
                 model="meta/llama-3.3-70b-instruct",
                 temperature=0.7,
                 max_tokens=100,
+                rate_limit_classifier=is_nvidia_rate_limit_error,
             )
         ]
 
@@ -470,7 +473,7 @@ async def test_rate_limit_backoff_sleeps_after_releasing_semaphore(
 
     monkeypatch.setattr(
         "monkeybot.providers._openai_compat._provider_semaphore",
-        lambda _provider: _SpySemaphore(),
+        lambda _provider, _max_concurrency=None: _SpySemaphore(),
     )
 
     async def _fake_sleep(_delay: float) -> None:
@@ -489,6 +492,8 @@ async def test_rate_limit_backoff_sleeps_after_releasing_semaphore(
             model="meta/llama-3.3-70b-instruct",
             temperature=0.7,
             max_tokens=100,
+            max_concurrency=4,
+            rate_limit_classifier=is_nvidia_rate_limit_error,
         )
     ]
 
@@ -527,6 +532,7 @@ async def test_mid_stream_rate_limit_does_not_retry(monkeypatch: pytest.MonkeyPa
                 model="meta/llama-3.3-70b-instruct",
                 temperature=0.7,
                 max_tokens=100,
+                rate_limit_classifier=is_nvidia_rate_limit_error,
             )
         ]
 
@@ -594,8 +600,9 @@ def test_is_server_error_classifies_mid_stream_api_error(monkeypatch: pytest.Mon
     fake_openai.APIStatusError = _FakeAPIStatusError
     monkeypatch.setitem(sys.modules, "openai", fake_openai)
 
-    assert is_server_error(_FakeAPIError("Internal server error"))
-    assert not is_server_error(_FakeAPIError("Invalid request: missing required field"))
+    assert not is_server_error(_FakeAPIError("Internal server error"))
+    assert is_nvidia_server_error(_FakeAPIError("Internal server error"))
+    assert not is_nvidia_server_error(_FakeAPIError("Invalid request: missing required field"))
 
 
 @pytest.mark.asyncio
@@ -623,6 +630,7 @@ async def test_server_error_retries_with_backoff_then_succeeds(
             model="meta/llama-3.3-70b-instruct",
             temperature=0.7,
             max_tokens=100,
+            rate_limit_classifier=is_nvidia_rate_limit_error,
         )
     ]
 
@@ -694,6 +702,7 @@ async def test_mid_stream_server_error_surfaces_friendly_message_not_retried(
                 model="nvidia/nemotron-3-ultra-550b-a55b",
                 temperature=0.7,
                 max_tokens=100,
+                server_error_classifier=is_nvidia_server_error,
             )
         ]
 
@@ -1170,13 +1179,13 @@ async def test_indexed_parallel_tool_calls_still_disjoint() -> None:
 def test_provider_semaphore_evicts_closed_loops_and_scopes_per_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sems: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = (
+    sems: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[str, int], asyncio.Semaphore]] = (
         WeakKeyDictionary()
     )
     monkeypatch.setattr(openai_compat, "_provider_semaphores", sems)
 
     async def _get_sem() -> asyncio.Semaphore | None:
-        return openai_compat._provider_semaphore("nvidia")
+        return openai_compat._provider_semaphore("nvidia", 4)
 
     loop_a = asyncio.new_event_loop()
     loop_b = asyncio.new_event_loop()

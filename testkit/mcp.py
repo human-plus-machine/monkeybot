@@ -67,44 +67,6 @@ class NoMCP:
         return None
 
 
-class TraceNoMCP:
-    async def connect(self, *_a: object, **_k: object) -> list[object]:
-        return []
-
-    async def connect_streamable_http(self, *_a: object, **_k: object) -> list[object]:
-        return []
-
-    async def disconnect(self, *_a: object) -> None:
-        return None
-
-    async def call_tool(self, *_a: object, **_k: object) -> str:
-        return ""
-
-    def all_tools(self) -> list[object]:
-        return []
-
-    def catalog_names(self) -> list[object]:
-        return []
-
-    def known_server_names(self) -> list[object]:
-        return []
-
-    def is_connected(self, *_a: object) -> bool:
-        return False
-
-    def split_prefixed_tool(self, *_a: object) -> None:
-        return None
-
-    async def connect_from_catalog(self, *_a: object) -> list[object]:
-        return []
-
-    async def load_from_config(self, *_a: object, **_kw: object) -> None:
-        return None
-
-    async def wait_until_ready(self) -> None:
-        return None
-
-
 class FakeMCPClient:
     def __init__(self, tools: list[ToolDef]) -> None:
         self._tools = tools

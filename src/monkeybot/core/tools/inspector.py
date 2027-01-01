@@ -148,29 +148,21 @@ def coerce_run_command_argv(argv_raw: object) -> list[str] | None:
     raise ValueError(f"argv must be an array (or JSON array string), got {type(argv_raw).__name__}")
 
 
-def norm_run_command_line(args: dict[str, object]) -> str | None:
-    argv = coerce_run_command_argv(args.get("argv"))
-    if argv:
-        return shlex.join(argv)
-
+def _has_run_command_source(args: dict[str, object]) -> bool:
+    if coerce_run_command_argv(args.get("argv")):
+        return True
     cmd = args.get("command")
     if isinstance(cmd, str) and cmd.strip():
-        extra = args.get("args")
-        if extra is None:
-            extra = args.get("arguments")
-        if isinstance(extra, list) and extra:
-            parts = [cmd.strip()] + [str(x) for x in extra]
-            return shlex.join(parts)
-        parts = shlex.split(cmd.strip(), posix=True)
-        if len(parts) > 1:
-            return shlex.join(parts)
-        return " ".join(cmd.strip().split())
-
+        return True
     shell = args.get("shell") or args.get("script")
-    if isinstance(shell, str) and shell.strip():
-        return " ".join(shell.strip().split())
+    return isinstance(shell, str) and bool(shell.strip())
 
-    return None
+
+def norm_run_command_line(args: dict[str, object]) -> str | None:
+    if not _has_run_command_source(args):
+        return None
+    binary, rest = parse_run_command(args)
+    return shlex.join([binary, *rest])
 
 
 _SHELL_OPERATOR_TOKENS = frozenset({"&&", "||", ";", "|", "&"})
@@ -846,18 +838,22 @@ class CommandTierInspector:
             return Decision(kind="allow")
 
         try:
-            cmd_norm = norm_run_command_line(call.args)
+            has_source = _has_run_command_source(call.args)
+            if not has_source:
+                return Decision(
+                    kind="deny",
+                    message="run_command policy check needs argv, command, or shell/script",
+                )
+            binary, rest = parse_run_command(call.args)
         except ValueError as e:
             return Decision(kind="deny", message=str(e))
-        if not cmd_norm:
-            return Decision(
-                kind="deny",
-                message="run_command policy check needs argv, command, or shell/script",
-            )
 
+        cmd_norm = shlex.join([binary, *rest])
         try:
-            segments = shell_script_segments(
-                call.args, io=ShellIO() if heredoc_screening_enabled(ctx) else None
+            segments = _command_lines(
+                [binary, *rest],
+                0,
+                ShellIO() if heredoc_screening_enabled(ctx) else None,
             )
         except UnscreenableScript as exc:
             if self._deny_regexes:
@@ -875,11 +871,6 @@ class CommandTierInspector:
         for rx in self._deny_regexes:
             if any(rx.search(line) for line in lines):
                 return Decision(kind="deny", message="denied by run_command deny_patterns policy")
-
-        try:
-            binary, _rest = parse_run_command(call.args)
-        except ValueError:
-            return Decision(kind="allow")
 
         if self._binary_allowed(binary, ctx):
             return Decision(kind="allow")

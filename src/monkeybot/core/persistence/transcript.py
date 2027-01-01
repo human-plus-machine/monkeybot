@@ -319,6 +319,31 @@ def _scan_transcript(path: Path) -> _ScanState:
     return state
 
 
+def _task_result_metadata(event: ToolCallResult) -> dict[str, Any]:
+    if event.tool != "task":
+        return {}
+    raw = event.result or event.error
+    if not isinstance(raw, str) or not raw:
+        return {}
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    details = payload.get("details")
+    if "child_thread_id" not in payload and isinstance(details, dict):
+        payload = details
+    child = payload.get("child_thread_id")
+    if not isinstance(child, str) or not child:
+        return {}
+    meta: dict[str, Any] = {"child_thread_id": child}
+    sub_type = payload.get("subagent_type")
+    if isinstance(sub_type, str) and sub_type:
+        meta["subagent_type"] = sub_type
+    return meta
+
+
 def _debug_fields(event: AgentEvent) -> dict[str, Any]:
     extra: dict[str, Any] = {}
     if isinstance(event, ToolCallStarted):
@@ -333,6 +358,7 @@ def _debug_fields(event: AgentEvent) -> dict[str, Any]:
             extra["error_kind"] = event.error_kind
         if event.duration_ms is not None:
             extra["duration_ms"] = event.duration_ms
+        extra.update(_task_result_metadata(event))
     elif isinstance(event, SystemContextUpdated) and event.text:
         extra["text"] = event.text
     return extra

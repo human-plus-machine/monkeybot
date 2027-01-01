@@ -11,7 +11,7 @@ import logging
 import random
 import re
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
@@ -486,10 +486,23 @@ def _rate_limit_retry_delay(attempt: int) -> float:
     return base + jitter
 
 
-_LOW_THROUGHPUT_PROVIDER_CONCURRENCY: dict[str, int] = {"nvidia": 4}
-_provider_semaphores: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = (
-    WeakKeyDictionary()
-)
+_provider_semaphores: WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[tuple[str, int], asyncio.Semaphore]
+] = WeakKeyDictionary()
+
+
+def configured_max_concurrency(*, default: int | None = None) -> int | None:
+    from monkeybot.core.config.snapshot import current_env
+
+    raw = current_env("MODEL_MAX_CONCURRENCY", "").strip()
+    if raw:
+        try:
+            parsed = int(raw)
+        except ValueError:
+            _log.warning("invalid MODEL_MAX_CONCURRENCY %s", kv(value=raw, default=default))
+            return default
+        return parsed if parsed > 0 else None
+    return default
 
 
 class ProviderRateLimitError(Exception):
@@ -523,13 +536,10 @@ class ProviderServerError(Exception):
 
 def is_server_error(exc: BaseException) -> bool:
     try:
-        from openai import APIError, APIStatusError  # noqa: PLC0415
+        from openai import APIStatusError  # noqa: PLC0415
 
         if isinstance(exc, APIStatusError):
             return exc.status_code is not None and exc.status_code >= 500
-        if isinstance(exc, APIError):
-            msg = str(getattr(exc, "message", None) or exc).lower()
-            return "internal server error" in msg
     except ImportError:
         pass
     return False
@@ -573,26 +583,21 @@ def is_rate_limit_error(exc: BaseException) -> bool:
     except ImportError:
         pass
     msg = str(exc).lower()
-    return any(
-        phrase in msg
-        for phrase in (
-            "resourceexhausted",
-            "worker local total request limit",
-            "too many requests",
-        )
-    )
+    return "too many requests" in msg
 
 
-def _provider_semaphore(provider: str) -> asyncio.Semaphore | None:
-    limit = _LOW_THROUGHPUT_PROVIDER_CONCURRENCY.get(provider)
-    if limit is None:
+def _provider_semaphore(
+    provider: str, max_concurrency: int | None = None
+) -> asyncio.Semaphore | None:
+    if max_concurrency is None or max_concurrency <= 0:
         return None
     loop = asyncio.get_running_loop()
     per_loop = _provider_semaphores.setdefault(loop, {})
-    sem = per_loop.get(provider)
+    key = (provider, max_concurrency)
+    sem = per_loop.get(key)
     if sem is None:
-        sem = asyncio.Semaphore(limit)
-        per_loop[provider] = sem
+        sem = asyncio.Semaphore(max_concurrency)
+        per_loop[key] = sem
     return sem
 
 
@@ -1288,6 +1293,9 @@ async def stream_chat_completions_with_tool_fallback(
     reasoning_effort: str | None = None,
     extra_body: dict[str, Any] | None = None,
     max_request_bytes: int | None = None,
+    max_concurrency: int | None = None,
+    rate_limit_classifier: Callable[[BaseException], bool] | None = None,
+    server_error_classifier: Callable[[BaseException], bool] | None = None,
     hints: ProviderCallHints | None = None,
 ) -> AsyncIterator[ProviderEvent]:
     from monkeybot.providers._sdk_client import sdk_env  # noqa: PLC0415
@@ -1340,7 +1348,7 @@ async def stream_chat_completions_with_tool_fallback(
         )
 
     n_tools = len(tools)
-    sem = _provider_semaphore(provider)
+    sem = _provider_semaphore(provider, max_concurrency)
     rate_limit_attempts = 0
     server_error_attempts = 0
     body_read_retries = 0
@@ -1401,7 +1409,9 @@ async def stream_chat_completions_with_tool_fallback(
                         ),
                     )
                     continue
-                if is_rate_limit_error(exc):
+                if is_rate_limit_error(exc) or (
+                    rate_limit_classifier is not None and rate_limit_classifier(exc)
+                ):
                     rate_limit_attempts, retry_delay = _retry_delay_or_raise(
                         exc=exc,
                         provider=provider,
@@ -1412,7 +1422,9 @@ async def stream_chat_completions_with_tool_fallback(
                         label="rate-limited",
                         error_cls=ProviderRateLimitError,
                     )
-                elif is_server_error(exc):
+                elif is_server_error(exc) or (
+                    server_error_classifier is not None and server_error_classifier(exc)
+                ):
                     server_error_attempts, retry_delay = _retry_delay_or_raise(
                         exc=exc,
                         provider=provider,
@@ -1457,6 +1469,7 @@ def is_tool_unsupported_error(exc: BaseException) -> bool:
 __all__ = [
     "ProviderRateLimitError",
     "ProviderServerError",
+    "configured_max_concurrency",
     "count_input_tokens_tiktoken",
     "tiktoken_encoding_for_model",
     "drop_rejected_sampling",

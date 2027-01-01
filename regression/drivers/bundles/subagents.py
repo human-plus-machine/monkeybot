@@ -141,7 +141,6 @@ def _subagent_run_dir(workspace: Path | None) -> Path | None:
 
 class _SubagentBundle(Bundle):
     order = 80
-    after_eval = True
 
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
         if (

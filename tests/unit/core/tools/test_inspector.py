@@ -165,6 +165,16 @@ async def test_inspector_argv_invalid_string_clear_error(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+async def test_inspector_unterminated_quote_is_denied(tmp_path: Path) -> None:
+    p = _write_policy(tmp_path)
+    inspector = CommandTierInspector(p)
+    call = InspectorToolCall("1", "run_command", {"command": "echo 'unterminated"})
+    d = await inspector.check(call, _minimal_ctx())
+    assert d.kind == "deny"
+    assert d.message is not None
+
+
+@pytest.mark.asyncio
 async def test_inspector_non_run_command_bypassed(tmp_path: Path) -> None:
     p = _write_policy(tmp_path)
     inspector = CommandTierInspector(p)

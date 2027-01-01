@@ -100,6 +100,7 @@ class ProviderCallHints:
     """Model context window. OpenAI-compat PDF extraction sizes spill budgets from this."""
     max_tokens: int | None = None
     """Per-call output cap. ``None`` keeps the provider's configured cap."""
+    purpose: Literal["chat", "compaction_summary"] = "chat"
 
 
 def cache_retention_from_env(cfg: Any | None = None) -> Literal["none", "short", "long"]:
@@ -112,7 +113,7 @@ def cache_retention_from_env(cfg: Any | None = None) -> Literal["none", "short",
 
 
 def gemini_extra_kwargs(provider: Provider, *, vertex_google_search: bool) -> dict[str, bool]:
-    if vertex_google_search and provider.name == "gemini":
+    if vertex_google_search and getattr(provider, "name", None) == "gemini":
         return {"vertex_google_search": True}
     return {}
 
@@ -146,7 +147,7 @@ def provider_call_hints_kwargs(
 ) -> dict[str, Any]:
     if hints is None:
         return {}
-    if provider.name in _HINT_PROVIDERS:
+    if getattr(provider, "name", None) in _HINT_PROVIDERS:
         return {"hints": hints}
     return {}
 
