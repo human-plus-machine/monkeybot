@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextvars
 import hashlib
+import json
 import logging
 import os
 import re
@@ -285,22 +286,20 @@ def install_send_router() -> None:
         _router_installed = True
         return
 
-    connect_timeout = float(getattr(helpers, "IPC_CONNECT_TIMEOUT_SECONDS", 5.0))
-    default_response_timeout = float(
-        getattr(helpers, "DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS", connect_timeout)
-    )
-    timeout_error = getattr(helpers, "_IPCResponseTimeout", TimeoutError)
+    connect_timeout = float(helpers.IPC_CONNECT_TIMEOUT_SECONDS)
+    default_response_timeout = float(helpers.DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS)
+    timeout_error = helpers._IPCResponseTimeout
 
     def _send(
         req: object,
         response_timeout: float = default_response_timeout,
     ) -> dict[str, Any]:
+        if mib := len(json.dumps(req)) >> 20:
+            response_timeout += mib
         name = current_daemon.get() or helpers.NAME
         connection, token = ipc.connect(name, timeout=connect_timeout)
         try:
-            set_timeout = getattr(connection, "settimeout", None)
-            if callable(set_timeout):
-                set_timeout(response_timeout)
+            connection.settimeout(response_timeout)
             try:
                 response = ipc.request(connection, token, req)
             except TimeoutError as exc:

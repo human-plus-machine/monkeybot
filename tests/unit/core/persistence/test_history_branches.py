@@ -627,3 +627,68 @@ async def test_fork_copies_active_prefix_and_its_attachments(env, tmp_path) -> N
     assert not store.exists(result.session_id, later.attachment_id)
     assert await env.rows() == rows
     assert await env.branches.list(result.session_id) == []
+
+
+@pytest.mark.asyncio
+async def test_truncate_deletes_rows_directly_without_reset_fallback(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await env.turn("u1", "a1")
+    await env.turn("u2", "a2")
+    rows = await env.rows()
+
+    async def fail_reset(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("truncate_active must delete rows without calling reset")
+
+    monkeypatch.setattr(env.history, "reset", fail_reset)
+    result = await _truncate(env, rows[0].row_id)
+    assert result.dropped == 3
+    assert [m.row_id for m in await env.rows()] == [rows[0].row_id]
+
+
+@pytest.mark.asyncio
+async def test_branch_and_fork_deduplicate_legacy_duplicate_row_ids(env: _Env) -> None:
+    await env.history._conn.execute(
+        """
+        INSERT INTO conversation_history
+            (thread_id, role, content, created_at, agent_scope, row_id)
+        VALUES
+            (?, 'user', ?, 1, 'a', 'dup'),
+            (?, 'assistant', ?, 2, 'a', 'dup'),
+            (?, 'user', ?, 3, 'a', 'u2'),
+            (?, 'assistant', ?, 4, 'a', 'a2')
+        """,
+        (
+            SESSION,
+            json.dumps([Text(text="u1").to_dict()]),
+            SESSION,
+            json.dumps([Text(text="a1").to_dict()]),
+            SESSION,
+            json.dumps([Text(text="u2").to_dict()]),
+            SESSION,
+            json.dumps([Text(text="a2").to_dict()]),
+        ),
+    )
+    await env.history._conn.commit()
+
+    forked = await fork_session(
+        history=env.history,
+        branches=env.branches,
+        attachments=None,
+        session_id=SESSION,
+        anchor_row_id="u2",
+    )
+    fork_rows = await env.history.load(forked.session_id)
+    assert len(fork_rows) == 3
+    assert len({m.row_id for m in fork_rows}) == 3
+    assert fork_rows[0].row_id == "dup"
+    assert fork_rows[1].row_id != "dup"
+    assert fork_rows[2].row_id == "u2"
+
+    branched = await env.op("rewind", "u2")
+    branch_rows = await env.history.load(branched.thread_id)
+    assert len(branch_rows) == 3
+    assert len({m.row_id for m in branch_rows}) == 3
+    assert branch_rows[0].row_id == "dup"
+    assert branch_rows[1].row_id != "dup"
+    assert branch_rows[2].row_id == "u2"

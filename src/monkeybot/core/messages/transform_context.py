@@ -12,17 +12,20 @@ from monkeybot.core.types.content_blocks import (
     AttachmentDescriptor,
     ContentBlock,
     FrontendToolRequest,
+    FrozenAttachmentMetadata,
     RedactedThinking,
     SystemNotification,
     Thinking,
     ToolConfirmationRequest,
     ToolRequest,
+    ToolResponse,
 )
 
 logger = logging.getLogger(__name__)
 
 _PROVIDER_EXCLUDED_BLOCKS: tuple[type[ContentBlock], ...] = (
     AttachmentDescriptor,
+    FrozenAttachmentMetadata,
     ToolConfirmationRequest,
     FrontendToolRequest,
     ActionRequired,
@@ -30,15 +33,27 @@ _PROVIDER_EXCLUDED_BLOCKS: tuple[type[ContentBlock], ...] = (
 )
 
 
+def _visible_tool_response(block: ToolResponse) -> ToolResponse:
+    kept = [b for b in block.result if not isinstance(b, _PROVIDER_EXCLUDED_BLOCKS)]
+    if len(kept) == len(block.result):
+        return block
+    return replace(block, result=kept)
+
+
 def provider_visible_blocks(msg: Message) -> list[ContentBlock]:
     has_tool_request = any(isinstance(b, ToolRequest) for b in msg.content)
     drop_thinking = msg.role == "assistant" and not has_tool_request
-    return [
-        b
-        for b in msg.content
-        if not isinstance(b, _PROVIDER_EXCLUDED_BLOCKS)
-        and not (drop_thinking and isinstance(b, (Thinking, RedactedThinking)))
-    ]
+    out: list[ContentBlock] = []
+    for block in msg.content:
+        if isinstance(block, _PROVIDER_EXCLUDED_BLOCKS):
+            continue
+        if drop_thinking and isinstance(block, (Thinking, RedactedThinking)):
+            continue
+        if isinstance(block, ToolResponse):
+            out.append(_visible_tool_response(block))
+        else:
+            out.append(block)
+    return out
 
 
 def is_provider_visible(msg: Message) -> bool:
@@ -55,7 +70,10 @@ def _strip_non_provider_blocks(messages: Sequence[Message]) -> list[Message]:
                 kv(action="drop_non_provider_turn", role=msg.role, blocks=len(msg.content)),
             )
             continue
-        out.append(msg if len(kept) == len(msg.content) else replace(msg, content=kept))
+        unchanged = len(kept) == len(msg.content) and all(
+            a is b for a, b in zip(kept, msg.content, strict=True)
+        )
+        out.append(msg if unchanged else replace(msg, content=kept))
     return out
 
 

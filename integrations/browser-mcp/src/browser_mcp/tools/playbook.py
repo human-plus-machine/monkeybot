@@ -5,9 +5,8 @@ import os
 import time
 from typing import Any
 
-from browser_mcp import actions, playbooks
-from browser_mcp.app import mcp, _public_tool, prepare_action
-from browser_mcp import results
+from browser_mcp import actions, app, playbooks, results
+from browser_mcp.app import prepare_action
 from browser_mcp.observe import observe_after
 from browser_mcp.tools.batch import _act_context
 
@@ -37,8 +36,7 @@ def _playbook_timeout_s() -> float:
         return 120.0
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_list_playbooks(host: str | None = None) -> str:
     """List playbook markdown filenames and executable flows, optionally filtered by host."""
     try:
@@ -54,8 +52,7 @@ def browser_list_playbooks(host: str | None = None) -> str:
     )
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_read_playbook(host: str) -> str:
     """Read the playbook markdown for a host or URL."""
     try:
@@ -66,8 +63,7 @@ def browser_read_playbook(host: str) -> str:
     return results.json_text({"ok": True, "host": playbooks.host_slug(host), "content": content})
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_write_playbook(host: str, content: str, append: bool = False) -> str:
     """Write or append a site playbook. ```playbook fences are validated before save."""
     try:
@@ -78,8 +74,7 @@ def browser_write_playbook(host: str, content: str, append: bool = False) -> str
     return results.json_text(result)
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_run_playbook(
     host: str,
     name: str,

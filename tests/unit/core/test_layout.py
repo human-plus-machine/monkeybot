@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from monkeybot.core.config.snapshot import current_env
 from monkeybot.core.layout import AgentLayout
 
 
@@ -41,4 +42,5 @@ def test_export_environment_sets_approvals_config(
     layout = AgentLayout.from_environment(agent_root=root)
     monkeypatch.delenv("MONKEYBOT_APPROVALS_CONFIG", raising=False)
     layout.export_environment()
-    assert os.environ.get("MONKEYBOT_APPROVALS_CONFIG") == str(layout.approvals_path)
+    assert current_env("MONKEYBOT_APPROVALS_CONFIG") == str(layout.approvals_path)
+    assert os.environ.get("MONKEYBOT_APPROVALS_CONFIG") is None

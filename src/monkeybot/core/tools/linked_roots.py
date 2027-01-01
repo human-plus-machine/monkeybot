@@ -21,7 +21,11 @@ class MountedLink:
 
 
 def default_links_file() -> Path | None:
-    raw = os.environ.get("MONKEYBOT_LINKS_FILE", "").strip()
+    from monkeybot.core.config.snapshot import current_env_or_none
+
+    raw = (
+        current_env_or_none("MONKEYBOT_LINKS_FILE") or os.environ.get("MONKEYBOT_LINKS_FILE", "")
+    ).strip()
     if not raw:
         return None
     p = Path(raw).expanduser()

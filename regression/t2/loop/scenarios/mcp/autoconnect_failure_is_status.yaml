@@ -30,9 +30,12 @@ assertions:
   - n: 2
     tools_include:
     - fixture__echo
-  event_fields:
-    ToolCallResult:
-      tool: enable_mcp
-      error: "MCP server 'broken' is missing command or url"
+  events_sequence:
+  - type: ToolCallResult
+    call_id: c1
+    tool: enable_mcp
+    error_kind: runtime
+    error:
+      regex: "MCP server 'broken' is missing command or url"
   turn_completed: true
   no_errors: true

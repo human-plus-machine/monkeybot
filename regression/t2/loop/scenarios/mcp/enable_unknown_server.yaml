@@ -1,6 +1,6 @@
 id: regression/t2/loop/scenarios/mcp/enable_unknown_server
 case: T2-MCP-10
-description: enable_mcp of a name that is not in the catalog returns the pinned error string, not an envelope.
+description: enable_mcp of a name that is not in the catalog returns a structured runtime error envelope.
 mode: scripted
 driver: loop
 executor: real
@@ -21,10 +21,13 @@ script:
   - type: done
 assertions:
   provider_calls: 2
-  event_fields:
-    ToolCallResult:
-      tool: enable_mcp
-      error: "Unknown MCP server 'missing'. Known configured servers: fixture"
+  events_sequence:
+  - type: ToolCallResult
+    call_id: c1
+    tool: enable_mcp
+    error_kind: runtime
+    error:
+      regex: "Unknown MCP server 'missing'\\. Known configured servers: fixture"
   required_tools:
   - enable_mcp
   turn_completed: true

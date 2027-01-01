@@ -32,16 +32,6 @@ _ENVELOPE_HELPERS = frozenset(
         "_run_command_security_envelope",
     }
 )
-_ENABLE_MCP = frozenset({"_tool_enable_mcp"})
-_SOME_LOAD_FILE = frozenset(
-    {
-        "_tool_load_file",
-        "_load_file_from_attachment",
-        "_load_file_from_path",
-        "_media_result",
-    }
-)
-_COMPUTER_TOOLS = "computer_*"
 
 
 def _appendix_codes() -> list[str]:
@@ -169,9 +159,13 @@ def _error_expr(node: ast.Return) -> ast.expr | None:
 
 
 def _kind_violations(path: Path, tree: ast.AST) -> list[str]:
+    is_computer_tools = path.name == "tools.py" and "computer" in path.parts
     found: list[str] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.Call) or _call_name(node) != "_built_in_tool_error":
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node)
+        if name != "_built_in_tool_error" and not (is_computer_tools and name == "_err"):
             continue
         if not node.args:
             continue
@@ -182,13 +176,9 @@ def _kind_violations(path: Path, tree: ast.AST) -> list[str]:
 
 
 def _shape_violations(path: Path, tree: ast.AST) -> list[str]:
-    if path.name == "tools.py" and "computer" in path.parts:
-        return []
     found: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        if node.name in _ENABLE_MCP or node.name in _SOME_LOAD_FILE:
             continue
         for child in ast.walk(node):
             if not isinstance(child, ast.Return) or child in _nested_returns(node):
@@ -234,13 +224,12 @@ def test_raised_error_codes_are_in_appendix_a(request: pytest.FixtureRequest) ->
 
 @pytest.mark.case("T1-FILE-02")
 def test_builtin_tool_errors_use_the_envelope() -> None:
-    assert _COMPUTER_TOOLS == "computer_*"
-    assert frozenset({"_tool_enable_mcp"}) == _ENABLE_MCP
-    assert "load_file" in " ".join(sorted(_SOME_LOAD_FILE))
     violations: list[str] = []
     for path in (_SRC / "monkeybot").rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         violations.extend(_kind_violations(path, tree))
-        if path.name == "core_tool_executor.py":
+        if path.name == "core_tool_executor.py" or (
+            path.name == "tools.py" and "computer" in path.parts
+        ):
             violations.extend(_shape_violations(path, tree))
     assert not violations, "\n".join(violations)

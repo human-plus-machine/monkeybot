@@ -48,7 +48,13 @@ from monkeybot.core.persistence.durable_runs import (
     _tuple_to_run_row,
 )
 from monkeybot.core.persistence.errors import AmbiguousCommitError
-from monkeybot.core.persistence.row_ids import loaded_row_id, row_id_for_insert, split_row_ids
+from monkeybot.core.persistence.row_ids import (
+    ensure_unique_row_ids,
+    loaded_row_id,
+    new_row_id,
+    row_id_for_insert,
+    split_row_ids,
+)
 from monkeybot.core.persistence.row_meta import (
     RowMeta,
     carry_created_at,
@@ -362,6 +368,26 @@ class PostgresHistoryStore:
         self._pool = pool
         self._agent_scope = agent_scope
 
+    async def _unique_row_id(
+        self,
+        conn: asyncpg.Connection,
+        thread_id: str,
+        message: Message,
+    ) -> str:
+        if not message.row_id:
+            return new_row_id()
+        taken = await conn.fetchval(
+            """
+            SELECT 1 FROM conversation_history
+            WHERE thread_id = $1 AND agent_scope = $2 AND row_id = $3
+            LIMIT 1
+            """,
+            thread_id,
+            self._agent_scope,
+            message.row_id,
+        )
+        return new_row_id() if taken is not None else message.row_id
+
     async def _insert_message(
         self,
         conn: asyncpg.Connection,
@@ -390,6 +416,11 @@ class PostgresHistoryStore:
         )
         if created_at is None:
             created_at = int(time.time() * 1000)
+        row_id = (
+            row_id_for_insert(message)
+            if strict
+            else await self._unique_row_id(conn, thread_id, message)
+        )
         await conn.execute(
             """
             INSERT INTO conversation_history(
@@ -404,7 +435,7 @@ class PostgresHistoryStore:
             self._agent_scope,
             turn_id,
             message_id,
-            row_id_for_insert(message),
+            row_id,
         )
 
     async def append(
@@ -530,12 +561,13 @@ class PostgresHistoryStore:
                 for row in deleted
             ]
             matched = match_stored(messages, stored)
+            unique_messages = ensure_unique_row_ids(messages)
             stamps = carry_created_at(
                 [stored[index][1].created_at if index is not None else None for index in matched],
                 now_ms=now_ms,
                 step=0,
             )
-            for message, index, created_at in zip(messages, matched, stamps, strict=True):
+            for message, index, created_at in zip(unique_messages, matched, stamps, strict=True):
                 meta = stored[index][1] if index is not None else None
                 await self._insert_message(
                     conn,
@@ -612,6 +644,7 @@ class PostgresHistoryStore:
                     self._agent_scope,
                 )
             matched = match_stored(messages, stored)
+            unique_messages = ensure_unique_row_ids(messages)
             stamps = carry_created_at(
                 [stored[index][1].created_at if index is not None else None for index in matched],
                 now_ms=now_ms,
@@ -622,7 +655,7 @@ class PostgresHistoryStore:
                 thread_id,
                 self._agent_scope,
             )
-            for message, index, created_at in zip(messages, matched, stamps, strict=True):
+            for message, index, created_at in zip(unique_messages, matched, stamps, strict=True):
                 meta = stored[index][1] if index is not None else None
                 await self._insert_message(
                     conn,

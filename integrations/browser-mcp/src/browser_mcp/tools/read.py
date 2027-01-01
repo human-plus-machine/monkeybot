@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-from browser_mcp import dom_indexing
-from browser_mcp.app import mcp, _public_tool, prepare_action
-from browser_mcp import results
+from browser_mcp import app, dom_indexing, results
+from browser_mcp.app import prepare_action
 from browser_mcp.observe import _resolve_viewport_only, snapshot_tree
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_get_elements(
     viewport_only: bool | None = None,
     kind: str | None = None,
@@ -73,8 +71,7 @@ def browser_get_elements(
     return results.json_text(payload)
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_get_text(
     max_chars: int = 8000,
     selector: str | None = None,
@@ -110,8 +107,7 @@ def browser_get_text(
     )
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_js(expression: str, tab: str | None = None) -> str:
     """Evaluate JavaScript in the attached tab and return the result (DOM read/extraction)."""
     prep = prepare_action(tab)
@@ -122,8 +118,7 @@ def browser_js(expression: str, tab: str | None = None) -> str:
     return results.json_text({"ok": True, "result": result})
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_extract(
     selector: str,
     fields: dict[str, str],
@@ -160,8 +155,7 @@ def browser_extract(
     )
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_page_info(tab: str | None = None) -> str:
     """Return current page url, title, viewport size, and scroll position."""
     prep = prepare_action(tab)

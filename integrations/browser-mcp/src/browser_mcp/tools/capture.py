@@ -1,12 +1,10 @@
 from __future__ import annotations
 
-from browser_mcp import screenshots
-from browser_mcp.app import mcp, _public_tool, prepare_action
-from browser_mcp import results
+from browser_mcp import app, results, screenshots
+from browser_mcp.app import prepare_action
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_screenshot(
     full: bool = False,
     max_dim: int | None = 1200,

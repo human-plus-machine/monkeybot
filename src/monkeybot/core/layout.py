@@ -16,6 +16,15 @@ from monkeybot.core.memory.uri import (
 _log = logging.getLogger(__name__)
 
 
+def _env_value(name: str, default: str | None = None) -> str | None:
+    from monkeybot.core.config.snapshot import current_env_or_none
+
+    val = current_env_or_none(name)
+    if val is not None:
+        return val
+    return os.environ.get(name, default)
+
+
 def _config_root(path: Path) -> Path:
     resolved = path.expanduser().resolve()
     return resolved.parent.parent if resolved.parent.name == "monkeybot_config" else resolved.parent
@@ -36,7 +45,7 @@ def resolve_agent_root(*, cwd: Path | None = None, config_path: Path | None = No
         if (candidate / "monkeybot_config").is_dir():
             return candidate
 
-    legacy_root = os.environ.get("MONKEYBOT_AGENT_ROOT", "").strip()
+    legacy_root = (_env_value("MONKEYBOT_AGENT_ROOT") or "").strip()
     if legacy_root:
         return Path(legacy_root).expanduser().resolve()
     return base
@@ -125,7 +134,7 @@ def resolve_memory_storage_uri(raw: str, agent_root: Path) -> str:
 
 
 def _resolve_grants_path(agent_root: Path) -> Path:
-    explicit = os.environ.get("MONKEYBOT_GRANTS_CONFIG", "").strip()
+    explicit = (_env_value("MONKEYBOT_GRANTS_CONFIG") or "").strip()
     if explicit:
         return resolve_agent_path(explicit, agent_root)
     app_home = os.environ.get("MONKEYBOT_APP_HOME", "").strip()
@@ -163,25 +172,31 @@ class AgentLayout:
         cfg = config_path or resolve_config_path(agent_root=root)
 
         def path_env(name: str, default: str) -> Path:
-            return resolve_agent_path(os.environ.get(name, default), root)
+            raw = _env_value(name)
+            return resolve_agent_path(raw if raw is not None else default, root)
 
         workspace = resolve_workspace_root(agent_root=root, config_path=cfg)
         data = root / "data"
 
-        artifacts_env = os.environ.get("ARTIFACTS_PATH")
+        artifacts_env = _env_value("ARTIFACTS_PATH")
         artifacts_path = resolve_agent_path(artifacts_env, root) if artifacts_env else None
-        links_env = os.environ.get("MONKEYBOT_LINKS_FILE", "").strip()
+        links_env = (_env_value("MONKEYBOT_LINKS_FILE") or "").strip()
         links_file = (
             Path(links_env).expanduser().resolve()
             if links_env and Path(links_env).expanduser().is_absolute()
             else None
         )
-        runtime_env = os.environ.get("MONKEYBOT_RUNTIME_DIR", "").strip()
+        runtime_env = (_env_value("MONKEYBOT_RUNTIME_DIR") or "").strip()
         runtime_dir = (
             Path(runtime_env).expanduser().resolve()
             if runtime_env and Path(runtime_env).expanduser().is_absolute()
             else None
         )
+        db_url_raw = _env_value("DB_URL")
+        memory_uri_raw = _env_value("MEMORY_STORAGE_URI")
+        if memory_uri_raw is None:
+            memory_uri_raw = _env_value("MEMORY_PATH")
+        agent_id_raw = (_env_value("MONKEYBOT_AGENT_ID") or "").strip()
 
         return cls(
             agent_root=root,
@@ -204,16 +219,14 @@ class AgentLayout:
             ),
             grants_path=_resolve_grants_path(root),
             db_url=resolve_sqlite_url(
-                os.environ.get("DB_URL", "sqlite:///data/monkeybot.db"), root
-            ),
-            memory_storage_uri=resolve_memory_storage_uri(
-                os.environ.get(
-                    "MEMORY_STORAGE_URI",
-                    os.environ.get("MEMORY_PATH", "memory/mempalace"),
-                ),
+                db_url_raw if db_url_raw is not None else "sqlite:///data/monkeybot.db",
                 root,
             ),
-            agent_id=os.environ.get("MONKEYBOT_AGENT_ID", "").strip() or str(root),
+            memory_storage_uri=resolve_memory_storage_uri(
+                memory_uri_raw if memory_uri_raw is not None else "memory/mempalace",
+                root,
+            ),
+            agent_id=agent_id_raw or str(root),
             links_file=links_file,
             runtime_dir=runtime_dir,
         )
@@ -244,11 +257,15 @@ class AgentLayout:
 
         if memory_enabled_from_config():
             values["MEMPALACE_PALACE_PATH"] = self.memory_storage_uri.removeprefix("local://")
-            values["MEMPALACE_BACKEND"] = os.environ.get("MEMPALACE_BACKEND", "chroma")
-        for key, value in values.items():
-            os.environ[key] = value
-        from monkeybot.core.config.snapshot import overlay_env_values
+            values["MEMPALACE_BACKEND"] = _env_value("MEMPALACE_BACKEND") or "chroma"
+        from monkeybot.core.config.snapshot import (
+            get_config_store,
+            load_into_store,
+            overlay_env_values,
+        )
 
+        if get_config_store().current_or_none() is None:
+            load_into_store(config_path=self.config_path, agent_root=self.agent_root)
         overlay_env_values(values)
 
 
@@ -280,7 +297,7 @@ def bootstrap_agent_layout(
     resolved_config = config_path or resolve_config_path(agent_root=root)
     from monkeybot.core.config.runtime_env import apply_monkeybot_runtime_env
 
-    apply_monkeybot_runtime_env(config_path=resolved_config, agent_root=root)
+    apply_monkeybot_runtime_env(config_path=resolved_config, agent_root=root, mutate_os_env=False)
     layout = AgentLayout.from_environment(agent_root=root, config_path=resolved_config)
     layout.export_environment()
     return layout

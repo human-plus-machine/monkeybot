@@ -4161,7 +4161,11 @@ async def test_load_file_from_attachment_id_unknown_id_errors(tmp_path: Path) ->
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "att_missing" in result.error
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "validation"
+    assert "att_missing" in payload["message"]
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4172,7 +4176,11 @@ async def test_load_file_attachment_id_without_store_errors(tmp_path: Path) -> N
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "not enabled" in result.error.lower()
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "policy"
+    assert "not enabled" in payload["message"].lower()
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4187,7 +4195,11 @@ async def test_load_file_rejects_both_attachment_id_and_path(tmp_path: Path) -> 
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "not both" in result.error.lower()
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "validation"
+    assert "not both" in payload["message"].lower()
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4198,7 +4210,11 @@ async def test_load_file_requires_attachment_id_or_path(tmp_path: Path) -> None:
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "requires" in result.error.lower()
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "validation"
+    assert "requires" in payload["message"].lower()
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4349,7 +4365,12 @@ async def test_enable_mcp_unknown_server_errors(tmp_path: Path) -> None:
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "Unknown MCP server" in result.error
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "runtime"
+    assert "Unknown MCP server" in payload["message"]
+    assert payload["details"]["server"] == "missing"
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio

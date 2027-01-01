@@ -137,8 +137,12 @@ def unregister_model_pricing(model: str) -> None:
 
 
 def _resolution_key() -> tuple[str, str, str]:
+    from monkeybot.core.config.snapshot import current_env_or_none
+
     explicit = os.environ.get("MONKEYBOT_CONFIG", "").strip()
-    agent = os.environ.get("MONKEYBOT_AGENT_ROOT", "").strip()
+    agent = (
+        current_env_or_none("MONKEYBOT_AGENT_ROOT") or os.environ.get("MONKEYBOT_AGENT_ROOT", "")
+    ).strip()
     explicit_abs = bool(explicit) and Path(explicit).expanduser().is_absolute()
     agent_abs = bool(agent) and Path(agent).expanduser().is_absolute()
     needs_cwd = (

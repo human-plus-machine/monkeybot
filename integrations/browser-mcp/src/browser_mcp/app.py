@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, ParamSpec
 
@@ -120,6 +120,12 @@ def _public_tool(fn: Callable[_P, str]) -> Callable[_P, str]:
         ctx = chat_context.context_for_call(chat_scope.current_thread_id())
         return _run_tool(ctx, fn, args, kwargs)
 
+    wrapper.__doc__ = inspect.getdoc(fn)
+    return wrapper
+
+
+def _async_tool_entry(fn: Callable[_P, str]) -> Callable[_P, Coroutine[Any, Any, str]]:
+
     @functools.wraps(fn)
     async def async_entry(*args: _P.args, **kwargs: _P.kwargs) -> str:
         thread_id = chat_scope.current_thread_id()
@@ -130,9 +136,12 @@ def _public_tool(fn: Callable[_P, str]) -> Callable[_P, str]:
 
         return await anyio.to_thread.run_sync(run)
 
-    wrapper.__doc__ = inspect.getdoc(fn)
-    wrapper._async_entry = async_entry  # type: ignore[attr-defined]
-    return wrapper
+    return async_entry
+
+
+def tool(fn: Callable[_P, str]) -> Callable[_P, str]:
+    mcp.add_tool(_async_tool_entry(fn), description=inspect.getdoc(fn))
+    return _public_tool(fn)
 
 
 @dataclass(frozen=True, slots=True)

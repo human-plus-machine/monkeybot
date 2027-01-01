@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import gc
 import os
-import threading
 from typing import Any
 
 import pytest
@@ -42,36 +40,49 @@ def _isolate_exported_layout_environment() -> None:
     reset_runtime_env_state_for_tests()
 
 
-def _stop_leaked_aiosqlite_connections(*, timeout: float = 0.5) -> int:
+@pytest.fixture(autouse=True)
+def _fail_on_leaked_aiosqlite_connections(monkeypatch: pytest.MonkeyPatch) -> Any:
     try:
         import aiosqlite
     except ImportError:
-        return 0
+        yield
+        return
 
-    stopped = 0
-    for obj in gc.get_objects():
-        if not isinstance(obj, aiosqlite.Connection):
-            continue
-        thread: threading.Thread | None = getattr(obj, "_thread", None)
-        if thread is None or not thread.is_alive():
-            continue
-        try:
-            stop = getattr(obj, "stop", None)
-            if callable(stop):
-                stop()
-            else:
-                continue
-        except Exception:
-            continue
-        thread.join(timeout=timeout)
-        stopped += 1
-    return stopped
+    real_connect = aiosqlite.connect
+    opened: dict[int, tuple[aiosqlite.Connection, str]] = {}
 
+    def _tracked_connect(database: Any, *args: Any, **kwargs: Any) -> aiosqlite.Connection:
+        conn = real_connect(database, *args, **kwargs)
+        key = id(conn)
+        opened[key] = (conn, str(database))
+        real_close = conn.close
+        real_stop = conn.stop
 
-@pytest.fixture(autouse=True)
-def _reap_leaked_aiosqlite_after_test() -> Any:
+        async def _tracked_close() -> None:
+            try:
+                await real_close()
+            finally:
+                opened.pop(key, None)
+
+        def _tracked_stop() -> Any:
+            try:
+                return real_stop()
+            finally:
+                opened.pop(key, None)
+
+        conn.close = _tracked_close  # type: ignore[method-assign]
+        conn.stop = _tracked_stop  # type: ignore[method-assign]
+        return conn
+
+    monkeypatch.setattr(aiosqlite, "connect", _tracked_connect)
     yield
-    _stop_leaked_aiosqlite_connections()
+    if not opened:
+        return
+    leaked = [target for _, target in opened.values()]
+    for conn, _ in list(opened.values()):
+        conn.stop()
+    opened.clear()
+    pytest.fail(f"Test leaked {len(leaked)} open aiosqlite connection(s): {', '.join(leaked)}")
 
 
 @pytest.fixture(autouse=True)
@@ -89,7 +100,3 @@ def _clear_provider_sdk_clients() -> Any:
     clear_sdk_clients()
     yield
     clear_sdk_clients()
-
-
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    _stop_leaked_aiosqlite_connections()

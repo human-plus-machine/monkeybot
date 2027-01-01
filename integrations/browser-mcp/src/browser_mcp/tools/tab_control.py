@@ -3,16 +3,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from browser_mcp import backend, dom_indexing, in_app_cdp, login, tab_ops, tabs
-from browser_mcp.app import mcp, _public_tool, observe_mode
-from browser_mcp import results
+from browser_mcp import app, backend, dom_indexing, in_app_cdp, login, results, tab_ops, tabs
+from browser_mcp.app import observe_mode
 from browser_mcp.observe import observe_after
 
 logger = logging.getLogger(__name__)
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_tabs() -> str:
     """List open browser tabs with aliases, focus, and last-used times."""
     helpers, _ = backend.browser_harness()
@@ -21,8 +19,7 @@ def browser_tabs() -> str:
     return results.json_text(reg.list_payload())
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_switch_tab(target_id: str, observe: str | None = None) -> str:
     """Switch to a tab by alias or target_id (from browser_tabs)."""
     mode, error = observe_mode(observe)
@@ -60,8 +57,7 @@ def browser_switch_tab(target_id: str, observe: str | None = None) -> str:
     return results.json_text(results.with_observation(payload, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_open_tab(
     url: str,
     alias: str | None = None,
@@ -95,8 +91,7 @@ def browser_open_tab(
     return results.json_text(results.with_observation(opened, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_close_tab(tab: str) -> str:
     """Close a tab by alias or target id.
 
@@ -143,8 +138,7 @@ def browser_close_tab(tab: str) -> str:
     return results.json_text({"ok": True, "closed": closed, "focused": focused_tab})
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_read_tabs(
     tabs: list[str] | None = None,
     mode: str = "text",
@@ -200,8 +194,7 @@ def browser_read_tabs(
     return results.json_text({"ok": True, "tabs": out})
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_login(username: str | None = None, expected_origin: str | None = None) -> str:
     """Log in with a saved Spaces password without revealing the credential.
 
@@ -222,8 +215,7 @@ def browser_login(username: str | None = None, expected_origin: str | None = Non
     return results.json_text(result)
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_passkey(expected_origin: str | None = None) -> str:
     """Sign in with a saved Spaces passkey without revealing any key material.
 
@@ -243,8 +235,7 @@ def browser_passkey(expected_origin: str | None = None) -> str:
     return results.json_text(result)
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_stop() -> str:
     """Stop the active browser backend (cleanup after browsing; important for cloud/AgentCore browsers)."""
     try:

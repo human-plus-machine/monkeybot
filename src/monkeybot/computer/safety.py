@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -504,10 +505,52 @@ def run_argv(
     return RunResult(stdout=proc.stdout, stderr=proc.stderr, returncode=proc.returncode)
 
 
-def open_path(path: Path, *, reveal: bool = False) -> None:
+def _check_open_target(path: Path) -> None:
     check_not_exec_surface(path)
     if is_workspace_path(path):
         check_workspace_document(path, allow_dir=True)
+
+
+def validate_open_path(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> Path:
+    resolved = resolve_user_path(
+        raw, must_exist=must_exist, allow_workspace=True, home_root=home_root
+    )
+    _check_open_target(resolved)
+    return resolved
+
+
+def validate_browse_path(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> Path:
+    return resolve_user_path(raw, must_exist=must_exist, home_root=home_root)
+
+
+def validate_move_source(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> tuple[Path, bool]:
+    src = resolve_user_path(raw, must_exist=must_exist, allow_workspace=True, home_root=home_root)
+    exporting = is_workspace_path(src)
+    if exporting:
+        check_workspace_document(src, allow_dir=False)
+    return src, exporting
+
+
+def validate_move_destination(raw: str, *, home_root: Path | None = None) -> Path:
+    return resolve_user_path(raw, must_exist=False, home_root=home_root)
+
+
+def validate_trash_path(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> Path:
+    resolved = resolve_user_path(raw, must_exist=must_exist, home_root=home_root)
+    check_trashable_cheap(resolved, home_root=home_root)
+    return resolved
+
+
+def open_path(path: Path, *, reveal: bool = False) -> None:
+    _check_open_target(path)
     argv = [_OPEN_BIN, "-R", str(path)] if reveal else [_OPEN_BIN, str(path)]
     result = run_argv(argv)
     if result.returncode != 0:
@@ -519,9 +562,7 @@ def open_path(path: Path, *, reveal: bool = False) -> None:
 
 
 def open_path_with_app(path: Path, app_name: str) -> None:
-    check_not_exec_surface(path)
-    if is_workspace_path(path):
-        check_workspace_document(path, allow_dir=True)
+    _check_open_target(path)
     bundle = resolve_app_bundle(app_name)
     result = run_argv([_OPEN_BIN, "-a", str(bundle), str(path)])
     if result.returncode != 0:
@@ -660,98 +701,96 @@ def _str_arg(args: dict[str, object], key: str) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
+def _policy_only(check: Callable[[], object]) -> ComputerToolError | None:
+    try:
+        check()
+    except ComputerToolError as e:
+        return e if e.kind == "policy" else None
+    return None
+
+
+def _precheck_open(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    path = _str_arg(args, "path")
+    if path is not None:
+        err = _policy_only(lambda: validate_open_path(path, must_exist=False, home_root=home_root))
+        if err is not None:
+            return err
+    app = _str_arg(args, "app")
+    if app is not None:
+        return _policy_only(lambda: check_app_name_allowed(app))
+    return None
+
+
+def _precheck_open_url(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    del home_root
+    url = _str_arg(args, "url")
+    if url is None:
+        return None
+    return _policy_only(lambda: validate_url(url))
+
+
+def _precheck_open_app(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    del home_root
+    app = _str_arg(args, "app")
+    if app is None:
+        return None
+    return _policy_only(lambda: check_app_name_allowed(app))
+
+
+def _precheck_browse(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    path = _str_arg(args, "path")
+    if path is None:
+        return None
+    return _policy_only(lambda: validate_browse_path(path, must_exist=False, home_root=home_root))
+
+
+def _precheck_move(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    src = _str_arg(args, "path")
+    if src is not None:
+        err = _policy_only(lambda: validate_move_source(src, must_exist=False, home_root=home_root))
+        if err is not None:
+            return err
+    dest = _str_arg(args, "destination")
+    if dest is not None:
+        return _policy_only(lambda: validate_move_destination(dest, home_root=home_root))
+    return None
+
+
+def _precheck_trash(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    path = _str_arg(args, "path")
+    if path is None:
+        return None
+    return _policy_only(lambda: validate_trash_path(path, must_exist=False, home_root=home_root))
+
+
 def precheck_policy(
     tool: str,
     args: dict[str, object],
     *,
     home_root: Path | None = None,
 ) -> ComputerToolError | None:
-
-    def _policy_error_from_path(
-        raw: str,
-        *,
-        exec_surface: bool,
-        trashable: bool,
-        allow_workspace: bool = False,
-        workspace_dirs: bool = False,
-    ) -> ComputerToolError | None:
-        try:
-            resolved = resolve_user_path(
-                raw,
-                allow_workspace=allow_workspace,
-                home_root=home_root,
-            )
-            if exec_surface:
-                check_not_exec_surface(resolved)
-            if allow_workspace and is_workspace_path(resolved):
-                check_workspace_document(resolved, allow_dir=workspace_dirs)
-            if trashable:
-                check_trashable_cheap(resolved, home_root=home_root)
-        except ComputerToolError as e:
-            return e if e.kind == "policy" else None
-        return None
-
-    def _policy_error_from_app(app_name: str) -> ComputerToolError | None:
-        try:
-            check_app_name_allowed(app_name)
-        except ComputerToolError as e:
-            return e if e.kind == "policy" else None
-        return None
-
     if tool == "computer_open":
-        path = _str_arg(args, "path")
-        app = _str_arg(args, "app")
-        if path is not None:
-            err = _policy_error_from_path(
-                path,
-                exec_surface=True,
-                trashable=False,
-                allow_workspace=True,
-                workspace_dirs=True,
-            )
-            if err is not None:
-                return err
-        if app is not None:
-            err = _policy_error_from_app(app)
-            if err is not None:
-                return err
-        return None
+        return _precheck_open(args, home_root=home_root)
     if tool == "computer_open_url":
-        url = _str_arg(args, "url")
-        if url is None:
-            return None
-        try:
-            validate_url(url)
-        except ComputerToolError as e:
-            return e if e.kind == "policy" else None
-        return None
+        return _precheck_open_url(args, home_root=home_root)
     if tool == "computer_open_app":
-        app = _str_arg(args, "app")
-        if app is None:
-            return None
-        return _policy_error_from_app(app)
+        return _precheck_open_app(args, home_root=home_root)
     if tool in ("computer_list_dir", "computer_find"):
-        path = _str_arg(args, "path")
-        if path is None:
-            return None
-        return _policy_error_from_path(path, exec_surface=False, trashable=False)
+        return _precheck_browse(args, home_root=home_root)
     if tool == "computer_move":
-        src = _str_arg(args, "path")
-        dest = _str_arg(args, "destination")
-        if src is not None:
-            err = _policy_error_from_path(
-                src, exec_surface=False, trashable=False, allow_workspace=True
-            )
-            if err is not None:
-                return err
-        if dest is not None:
-            err = _policy_error_from_path(dest, exec_surface=False, trashable=False)
-            if err is not None:
-                return err
-        return None
+        return _precheck_move(args, home_root=home_root)
     if tool == "computer_trash":
-        path = _str_arg(args, "path")
-        if path is None:
-            return None
-        return _policy_error_from_path(path, exec_surface=False, trashable=True)
+        return _precheck_trash(args, home_root=home_root)
     return None

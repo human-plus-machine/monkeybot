@@ -813,7 +813,8 @@ def test_layout_export_overlays_resolved_paths(
     assert current_env("SKILLS_PATH") == str(layout.skills_path)
     assert current_env("AGENT_MD") == str(layout.agent_md_path)
     assert current_env("DB_URL") == layout.db_url
-    assert current_env("SKILLS_PATH") == os.environ["SKILLS_PATH"]
+    assert os.environ.get("SKILLS_PATH") is None
+    assert os.environ.get("AGENT_MD") is None
     assert cfg.paths.skills_path == str(layout.skills_path)
     assert cfg.paths.agent_md == str(layout.agent_md_path)
     assert cfg.paths.db_url == layout.db_url
