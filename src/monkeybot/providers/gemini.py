@@ -4,6 +4,7 @@ import base64
 import binascii
 import json
 import logging
+import os
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
@@ -612,11 +613,20 @@ class GeminiProvider:
 
         if self._api_key:
             api_key = self._api_key
+            if os.environ.get("GOOGLE_GENAI_API_VERSION"):
+                return cached_sdk_client(
+                    ("gemini-api",),
+                    lambda: genai.Client(
+                        api_key=api_key,
+                        http_options={"timeout": _GEMINI_HTTP_TIMEOUT_MS},
+                    ),
+                    fingerprint=(api_key, sdk_env("GOOGLE_", "GEMINI_"), _GEMINI_HTTP_TIMEOUT_MS),
+                )
             return cached_sdk_client(
                 ("gemini-api",),
                 lambda: genai.Client(
                     api_key=api_key,
-                    http_options={"timeout": _GEMINI_HTTP_TIMEOUT_MS},
+                    http_options={"timeout": _GEMINI_HTTP_TIMEOUT_MS, "api_version": "v1beta"},
                 ),
                 fingerprint=(api_key, sdk_env("GOOGLE_", "GEMINI_"), _GEMINI_HTTP_TIMEOUT_MS),
             )

@@ -306,6 +306,7 @@ def _load_sdk_connection_types() -> tuple[type[BaseException], ...]:
         ("openai", ("APIConnectionError", "APITimeoutError")),
         ("anthropic", ("APIConnectionError", "APITimeoutError")),
         ("httpx", ("TimeoutException", "NetworkError")),
+        ("httpx2", ("TimeoutException", "NetworkError")),
         ("aiohttp", ("ServerTimeoutError", "ClientConnectionError", "ClientPayloadError")),
     ):
         try:

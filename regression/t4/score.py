@@ -71,7 +71,7 @@ def _build_judge_model() -> Any | None:
         return None
 
     try:
-        from deepeval.models import AnthropicModel, GeminiModel, GPTModel
+        from deepeval.models import AnthropicModel, GeminiModel, OpenAIModel
     except ImportError as exc:
         _log.warning("deepeval models unavailable: %s", exc)
         return None
@@ -83,33 +83,20 @@ def _build_judge_model() -> Any | None:
             or os.environ.get("GCP_PROJECT_ID")
         ) or None
         location = os.environ.get("VERTEX_AI_LOCATION") or "us-central1"
-        judge_model = (
-            model
-            if model
-            in (
-                "gemini-2.5-flash",
-                "gemini-2.5-pro",
-                "gemini-2.0-flash",
-                "gemini-2.0-flash-lite",
-                "gemini-1.5-pro",
-                "gemini-1.5-flash",
-            )
-            else "gemini-2.5-flash"
-        )
         _log.info(
             "Building GeminiModel judge: model=%s project=%s location=%s vertexai=%s",
-            judge_model,
+            model,
             project,
             location,
             bool(project),
         )
         return GeminiModel(
-            model=judge_model,
+            model=model,
             project=project,
             location=location if project else None,
         )
     if provider in ("openai", "azure", "azure_openai"):
-        return GPTModel(model=model)
+        return OpenAIModel(model=model)
     if provider in ("nvidia", "nim"):
         api_key = (os.environ.get("NVIDIA_API_KEY") or "").strip()
         if not api_key:
@@ -118,13 +105,13 @@ def _build_judge_model() -> Any | None:
         base_url = (
             os.environ.get("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1"
         ).rstrip("/")
-        return GPTModel(model=model, api_key=api_key, base_url=base_url, temperature=0)
+        return OpenAIModel(model=model, api_key=api_key, base_url=base_url, temperature=0)
     if provider in ("ollama-cloud", "ollama_cloud"):
         api_key = (os.environ.get("OLLAMA_API_KEY") or "").strip()
         if not api_key:
             _log.warning("JUDGE_PROVIDER=ollama-cloud requires OLLAMA_API_KEY; skipping judge")
             return None
-        return GPTModel(
+        return OpenAIModel(
             model=model,
             api_key=api_key,
             base_url="https://ollama.com/v1",

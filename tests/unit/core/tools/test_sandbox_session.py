@@ -219,3 +219,40 @@ async def test_attach_connects_and_does_not_kill(tmp_path: Path) -> None:
     mock_cls.connect.assert_awaited()
     mock_cls.create.assert_not_called()
     sandbox.kill.assert_not_awaited()
+
+
+def test_real_opensandbox_models_accept_expected_kwargs() -> None:
+    opensandbox = pytest.importorskip("opensandbox")
+    del opensandbox
+    from datetime import timedelta
+
+    from opensandbox.config import ConnectionConfig
+    from opensandbox.models.execd import Execution, RunCommandOpts
+    from opensandbox.models.sandboxes import Host, Volume
+
+    cfg = ConnectionConfig(
+        domain="localhost:8080",
+        api_key="test-key",
+        protocol="http",
+        use_server_proxy=False,
+    )
+    assert cfg.domain == "localhost:8080"
+    assert cfg.use_server_proxy is False
+    vol = Volume(
+        name="workspace",
+        host=Host(path="/tmp/ws"),
+        mountPath="/tmp/ws",
+        readOnly=False,
+    )
+    assert vol.mount_path == "/tmp/ws"
+    assert vol.read_only is False
+    opts = RunCommandOpts(
+        background=True,
+        timeout=timedelta(seconds=30),
+        working_directory="/tmp",
+    )
+    assert opts.background is True
+    assert opts.working_directory == "/tmp"
+    execution = Execution(id="exec-1", exit_code=None)
+    assert execution.id == "exec-1"
+    assert execution.exit_code is None

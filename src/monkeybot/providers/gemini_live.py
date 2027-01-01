@@ -22,7 +22,6 @@ from monkeybot.core.llm.realtime_provider import (
     RealtimeUsage,
 )
 from monkeybot.core.types.interfaces import LLMError
-from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers.gemini import (
     _normalize_vertex_model,
     _tool_defs_to_declarations,
@@ -59,7 +58,6 @@ def _build_live_config(
     voice_name = config.voice or "Puck"
     cfg_kwargs: dict[str, Any] = {
         "response_modalities": ["AUDIO"],
-        "generation_config": types.GenerationConfig(response_modalities=["AUDIO"]),
         "speech_config": types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
@@ -124,7 +122,10 @@ class GeminiLiveSession(RealtimeSession):
         model_param = _normalize_vertex_model(self._model)
 
         if self._api_key:
-            client = genai.Client(api_key=self._api_key)
+            client = genai.Client(
+                api_key=self._api_key,
+                http_options={"api_version": "v1beta"},
+            )
         else:
             project, location = _vertex_project_and_location(model_param)
             client = genai.Client(vertexai=True, project=project, location=location)

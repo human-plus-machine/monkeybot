@@ -131,7 +131,9 @@ def _build_client(model_id: str) -> object:
 
     key = _api_key()
     if key:
-        return genai.Client(api_key=key)
+        if os.environ.get("GOOGLE_GENAI_API_VERSION"):
+            return genai.Client(api_key=key)
+        return genai.Client(api_key=key, http_options={"api_version": "v1beta"})
 
     project, location = _vertex_project_and_location(model_id)
     _prepare_google_application_credentials()
