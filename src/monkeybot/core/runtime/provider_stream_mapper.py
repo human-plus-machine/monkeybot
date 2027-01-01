@@ -84,6 +84,8 @@ class ProviderStreamMapper:
         return out
 
     def _on_text_delta(self, ev: TextDelta) -> list[AgentEvent]:
+        if not self._text_open and not ev.text.strip():
+            return []
         out: list[AgentEvent] = []
         closed = self._close_thinking_block()
         if closed is not None:

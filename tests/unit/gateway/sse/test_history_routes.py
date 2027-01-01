@@ -90,6 +90,8 @@ async def test_edit_branches_and_replays_into_the_new_thread(harness, backend) -
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["request_id"]
+    assert [m["text"] for m in body["messages"]] == ["u1", "a1", "u2 edited"]
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant", "user"]
     await _wait_turn(harness)
 
     [(thread, content)] = harness["loop"].turns

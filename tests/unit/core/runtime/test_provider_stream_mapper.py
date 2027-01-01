@@ -79,3 +79,30 @@ def test_mapper_closes_text_before_thinking_and_supports_reentry() -> None:
     assert [type(e).__name__ for e in finish] == ["AssistantTextEnded"]
     assert m.assistant_text == "hello world"
     assert m.thinking_text == "reason"
+
+
+def test_mapper_suppresses_leading_whitespace_only_deltas() -> None:
+    m = ProviderStreamMapper("r1")
+    assert m.map(TextDelta(text="\n\n")) == []
+    assert m.map(TextDelta(text="   ")) == []
+    call = ToolCall(call_id="c1", name="read_file", args={})
+    assert m.map(call) == []
+    assert m.finish() == []
+    assert m.assistant_text == ""
+
+
+def test_mapper_preserves_whitespace_after_text_opens() -> None:
+    m = ProviderStreamMapper("r1")
+    assert m.map(TextDelta(text="\n  ")) == []
+    opened = m.map(TextDelta(text="Hello"))
+    assert [type(e).__name__ for e in opened] == ["AssistantTextStarted", "AssistantDelta"]
+    assert opened[1].delta == "Hello"  # type: ignore[attr-defined]
+    space = m.map(TextDelta(text=" "))
+    assert [type(e).__name__ for e in space] == ["AssistantDelta"]
+    assert space[0].delta == " "  # type: ignore[attr-defined]
+    world = m.map(TextDelta(text="world"))
+    assert [type(e).__name__ for e in world] == ["AssistantDelta"]
+    assert world[0].delta == "world"  # type: ignore[attr-defined]
+    finish = m.finish()
+    assert [type(e).__name__ for e in finish] == ["AssistantTextEnded"]
+    assert m.assistant_text == "Hello world"
