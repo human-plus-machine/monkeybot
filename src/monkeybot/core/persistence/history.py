@@ -15,7 +15,13 @@ from monkeybot.core.logging_utils import kv
 from monkeybot.core.loop_yield import LoopYield
 from monkeybot.core.persistence.archive import archived_row, kept_row_ids, unmatched_indexes
 from monkeybot.core.persistence.backends import ArchivedRow
-from monkeybot.core.persistence.row_ids import loaded_row_id, row_id_for_insert, split_row_ids
+from monkeybot.core.persistence.row_ids import (
+    ensure_unique_row_ids,
+    loaded_row_id,
+    new_row_id,
+    row_id_for_insert,
+    split_row_ids,
+)
 from monkeybot.core.persistence.row_meta import (
     RowMeta,
     carry_created_at,
@@ -129,6 +135,23 @@ class SQLiteHistoryStore:
             )
             await self._conn.commit()
 
+    async def _unique_row_id(self, thread_id: str, message: Message) -> str:
+        if not message.row_id:
+            return new_row_id()
+        if "row_id" not in await self._columns():
+            return message.row_id
+        cursor = await self._conn.execute(
+            """
+            SELECT 1 FROM conversation_history
+            WHERE thread_id = ? AND agent_scope = ? AND row_id = ?
+            LIMIT 1
+            """,
+            (thread_id, self._agent_scope, message.row_id),
+        )
+        taken = await cursor.fetchone()
+        await cursor.close()
+        return new_row_id() if taken is not None else message.row_id
+
     async def _insert_message(
         self,
         thread_id: str,
@@ -147,12 +170,15 @@ class SQLiteHistoryStore:
         )
         if created_at is None:
             created_at = int(time.time() * 1000)
+        row_id = (
+            row_id_for_insert(message) if strict else await self._unique_row_id(thread_id, message)
+        )
         await self._insert_history_row(
             thread_id,
             message.role,
             payload,
             created_at,
-            row_id=row_id_for_insert(message),
+            row_id=row_id,
             turn_id=turn_id,
             message_id=message_id,
             strict=strict,
@@ -217,7 +243,7 @@ class SQLiteHistoryStore:
                     message.role,
                     payload,
                     created_at,
-                    row_id=row_id_for_insert(message),
+                    row_id=await self._unique_row_id(thread_id, message),
                     turn_id=turn_id,
                     message_id=message_id,
                 )
@@ -366,6 +392,7 @@ class SQLiteHistoryStore:
             try:
                 stored = await self._stored_rows(thread_id)
                 matched = match_stored(messages, stored)
+                unique_messages = ensure_unique_row_ids(messages)
                 stamps = carry_created_at(
                     [
                         stored[index][1].created_at if index is not None else None
@@ -378,7 +405,9 @@ class SQLiteHistoryStore:
                     "DELETE FROM conversation_history WHERE thread_id = ? AND agent_scope = ?",
                     (thread_id, self._agent_scope),
                 )
-                for message, index, created_at in zip(messages, matched, stamps, strict=True):
+                for message, index, created_at in zip(
+                    unique_messages, matched, stamps, strict=True
+                ):
                     meta = stored[index][1] if index is not None else None
                     await self._insert_message(
                         thread_id,
@@ -428,6 +457,7 @@ class SQLiteHistoryStore:
                     archived_at=now_ms,
                 )
                 matched = match_stored(messages, stored)
+                unique_messages = ensure_unique_row_ids(messages)
                 stamps = carry_created_at(
                     [
                         stored[index][1].created_at if index is not None else None
@@ -440,7 +470,9 @@ class SQLiteHistoryStore:
                     "DELETE FROM conversation_history WHERE thread_id = ? AND agent_scope = ?",
                     (thread_id, self._agent_scope),
                 )
-                for message, index, created_at in zip(messages, matched, stamps, strict=True):
+                for message, index, created_at in zip(
+                    unique_messages, matched, stamps, strict=True
+                ):
                     meta = stored[index][1] if index is not None else None
                     await self._insert_message(
                         thread_id,

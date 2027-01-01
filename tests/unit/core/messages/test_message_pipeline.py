@@ -8,6 +8,7 @@ from monkeybot.core.types.content_blocks import (
     ActionRequired,
     AttachmentDescriptor,
     FrontendToolRequest,
+    FrozenAttachmentMetadata,
     SystemNotification,
     Text,
     Thinking,
@@ -313,6 +314,42 @@ def test_transform_keeps_one_result_per_call_when_ui_row_splits_a_batch() -> Non
         ]
     )
     assert _tool_result_ids(out) == ["t1", "t2"]
+
+
+def test_transform_strips_frozen_attachment_metadata_from_tool_response() -> None:
+    msgs = [
+        Message(role="user", content=[Text(text="show it")]),
+        Message(
+            role="assistant",
+            content=[ToolRequest(id="c1", name="load_file", args={"path": "./cat.png"})],
+        ),
+        Message(
+            role="user",
+            content=[
+                ToolResponse(
+                    id="c1",
+                    tool_name="load_file",
+                    result=[
+                        Text(text="shown earlier"),
+                        FrozenAttachmentMetadata(
+                            kind="image",
+                            mime_type="image/png",
+                            attachment_id="att_1",
+                            path="./cat.png",
+                            filename="cat.png",
+                        ),
+                    ],
+                )
+            ],
+        ),
+    ]
+    out = transform_context(msgs)
+    tool_resp = next(
+        block for message in out for block in message.content if isinstance(block, ToolResponse)
+    )
+    assert tool_resp.result == [Text(text="shown earlier")]
+    _, converse = messages_to_converse(out)
+    assert converse[-1]["content"][0]["toolResult"]["content"] == [{"text": "shown earlier"}]
 
 
 def test_convert_to_provider_passthrough_without_store() -> None:

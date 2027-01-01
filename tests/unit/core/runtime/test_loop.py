@@ -1281,9 +1281,14 @@ async def test_run_freezes_images_when_provider_followup_fails() -> None:
         if isinstance(b, ToolResponse)
         for b in b.result
     ]
+    from monkeybot.core.types.content_blocks import FrozenAttachmentMetadata
+
     assert frozen
-    assert all(isinstance(b, Text) for b in frozen)
+    assert all(isinstance(b, (Text, FrozenAttachmentMetadata)) for b in frozen)
     assert any("shown earlier" in b.text for b in frozen if isinstance(b, Text))
+    assert any(
+        isinstance(b, FrozenAttachmentMetadata) and b.attachment_id == "att_big" for b in frozen
+    )
     assert not any(
         isinstance(b, Image)
         for m in hist.rows

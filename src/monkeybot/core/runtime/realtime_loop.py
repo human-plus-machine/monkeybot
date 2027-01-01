@@ -60,8 +60,12 @@ from monkeybot.core.verifier.binding import bind_verifier_session, reset_verifie
 
 from .loop_ports import ToolExecutorPort
 from .tool_batch import (
+    _MAX_CONCURRENT_SUBAGENTS,
     _await_user_response_any,
+    _chunk_tool_calls,
     _note_registry_mutation,
+    _parallel_safe_names,
+    _parallel_tool_concurrency,
     _rejected_tool_batch_error,
     _should_reject_tool_batch,
     confirm_wait_stopped_by_user,
@@ -450,6 +454,71 @@ async def _execute_tool(
     return result, inject_text
 
 
+async def _execute_realtime_batch(
+    allowed_exec: Sequence[ToolCall],
+    *,
+    ctx: TurnContext,
+    safe_names: frozenset[str],
+    tool_executor: ToolExecutorPort,
+    hook_manager: HookManager | None,
+) -> list[tuple[ToolCall, ToolExecutionResult, str | None]]:
+    parallel_chunk = all(c.name == "task" for c in allowed_exec) or (
+        len(allowed_exec) > 1 and all(c.name in safe_names for c in allowed_exec)
+    )
+    if not parallel_chunk:
+        serial_out: list[tuple[ToolCall, ToolExecutionResult, str | None]] = []
+        for call in allowed_exec:
+            result, inject_text = await _execute_tool(
+                call,
+                ctx,
+                tool_executor=tool_executor,
+                hook_manager=hook_manager,
+                request_id=ctx.request_id,
+            )
+            serial_out.append((call, result, inject_text))
+        return serial_out
+
+    concurrency = (
+        _MAX_CONCURRENT_SUBAGENTS
+        if all(c.name == "task" for c in allowed_exec)
+        else _parallel_tool_concurrency()
+    )
+    sem = asyncio.Semaphore(concurrency)
+
+    async def _run_one(call: ToolCall) -> tuple[ToolCall, ToolExecutionResult, str | None]:
+        async with sem:
+            result, inject_text = await _execute_tool(
+                call,
+                ctx,
+                tool_executor=tool_executor,
+                hook_manager=hook_manager,
+                request_id=ctx.request_id,
+            )
+            return call, result, inject_text
+
+    tasks = [asyncio.create_task(_run_one(call)) for call in allowed_exec]
+    try:
+        outcomes = list(await asyncio.gather(*tasks, return_exceptions=True))
+    except asyncio.CancelledError:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
+
+    out: list[tuple[ToolCall, ToolExecutionResult, str | None]] = []
+    for call, outcome in zip(allowed_exec, outcomes, strict=True):
+        if isinstance(outcome, asyncio.CancelledError):
+            raise outcome
+        if isinstance(outcome, BaseException):
+            if not isinstance(outcome, Exception):
+                raise outcome
+            out.append((call, ToolExecutionResult.err(str(outcome)), None))
+        else:
+            out.append(outcome)
+    return out
+
+
 def _realtime_tool_call_to_tool_call(call: RealtimeToolCall) -> ToolCall:
     return ToolCall(
         call_id=call.call_id,
@@ -562,8 +631,7 @@ async def run_realtime_turn(
                     n_calls=len(pending_calls),
                 ),
             )
-        for call_index, call in enumerate(pending_calls):
-            if reject_batch:
+            for call in pending_calls:
                 err = _rejected_tool_batch_error(call, truncated=False)
                 yield ToolCallStarted(
                     request_id=ctx.request_id,
@@ -575,91 +643,109 @@ async def run_realtime_turn(
                 event, response = _tool_outcome(call, ctx.request_id, ToolExecutionResult.err(err))
                 yield event
                 tool_results.append(response)
-                continue
+        else:
+            safe_names = _parallel_safe_names(ctx.tools)
+            chunks = _chunk_tool_calls(pending_calls, parallel_safe=safe_names)
+            call_offset = 0
+            aborted = False
+            for chunk in chunks:
+                allowed_exec: list[ToolCall] = []
+                for offset, call in enumerate(chunk):
+                    if call.parse_error:
+                        yield ToolCallStarted(
+                            request_id=ctx.request_id,
+                            tool=call.name,
+                            label=call.name,
+                            args=dict(call.args),
+                            parse_error=call.parse_error,
+                            call_id=call.call_id,
+                        )
+                        event, response = _tool_outcome(
+                            call, ctx.request_id, ToolExecutionResult.err(call.parse_error)
+                        )
+                        yield event
+                        tool_results.append(response)
+                        continue
 
-            if call.parse_error:
-                yield ToolCallStarted(
-                    request_id=ctx.request_id,
-                    tool=call.name,
-                    label=call.name,
-                    args=dict(call.args),
-                    parse_error=call.parse_error,
-                    call_id=call.call_id,
-                )
-                event, response = _tool_outcome(
-                    call, ctx.request_id, ToolExecutionResult.err(call.parse_error)
-                )
-                yield event
-                tool_results.append(response)
-                continue
+                    inspector_gate = _RealtimeInspectorGate()
+                    async for evt in _resolve_realtime_inspector_decision(
+                        call=call,
+                        call_index=call_offset + offset,
+                        pending_calls=pending_calls,
+                        ctx=ctx,
+                        inspectors=inspectors,
+                        pending_bus=pending_bus,
+                        outcome=inspector_gate,
+                    ):
+                        yield evt
+                    if inspector_gate.aborted:
+                        tool_results.extend(inspector_gate.settled_responses)
+                        aborted = True
+                        break
 
-            inspector_gate = _RealtimeInspectorGate()
-            async for evt in _resolve_realtime_inspector_decision(
-                call=call,
-                call_index=call_index,
-                pending_calls=pending_calls,
-                ctx=ctx,
-                inspectors=inspectors,
-                pending_bus=pending_bus,
-                outcome=inspector_gate,
-            ):
-                yield evt
-            if inspector_gate.aborted:
-                tool_results.extend(inspector_gate.settled_responses)
-                break
+                    if not inspector_gate.allowed:
+                        denial = ToolExecutionResult.err(
+                            format_denial(
+                                inspector_gate.denial_message,
+                                code=inspector_gate.denial_code,
+                                error_kind=inspector_gate.denial_kind,
+                            )
+                        )
+                        event, response = _tool_outcome(call, ctx.request_id, denial)
+                        yield event
+                        tool_results.append(response)
+                        continue
 
-            if not inspector_gate.allowed:
-                result = ToolExecutionResult.err(
-                    format_denial(
-                        inspector_gate.denial_message,
-                        code=inspector_gate.denial_code,
-                        error_kind=inspector_gate.denial_kind,
+                    yield ToolCallStarted(
+                        request_id=ctx.request_id,
+                        tool=call.name,
+                        label=call.name,
+                        args=dict(call.args),
+                        call_id=call.call_id,
                     )
-                )
-                inject_text = None
-            else:
-                yield ToolCallStarted(
-                    request_id=ctx.request_id,
-                    tool=call.name,
-                    label=call.name,
-                    args=dict(call.args),
-                    call_id=call.call_id,
-                )
-                result, inject_text = await _execute_tool(
-                    call,
-                    ctx,
+                    allowed_exec.append(call)
+
+                call_offset += len(chunk)
+                if aborted:
+                    break
+                if not allowed_exec:
+                    continue
+
+                executed = await _execute_realtime_batch(
+                    allowed_exec,
+                    ctx=ctx,
+                    safe_names=safe_names,
                     tool_executor=tool_executor,
                     hook_manager=hook_manager,
-                    request_id=ctx.request_id,
                 )
-                if result.error is None and result.blocks:
-                    resolved_blocks: list[ContentBlock] | None = None
-                    async for item in _resolve_elicitation_blocks(
-                        result.blocks,
-                        ctx=ctx,
-                        pending_bus=pending_bus,
-                    ):
-                        if isinstance(item, ActionRequiredEvent):
-                            yield item
-                        elif isinstance(item, list):
-                            resolved_blocks = item
-                    if resolved_blocks is not None:
-                        result = dataclasses.replace(result, blocks=resolved_blocks)
-                mcp_registry_mutated, loops_registry_mutated = _note_registry_mutation(
-                    call,
-                    result,
-                    mcp_mutated=mcp_registry_mutated,
-                    loops_mutated=loops_registry_mutated,
-                )
+                for call, result, inject_text in executed:
+                    if result.error is None and result.blocks:
+                        resolved_blocks: list[ContentBlock] | None = None
+                        async for item in _resolve_elicitation_blocks(
+                            result.blocks,
+                            ctx=ctx,
+                            pending_bus=pending_bus,
+                        ):
+                            if isinstance(item, ActionRequiredEvent):
+                                yield item
+                            elif isinstance(item, list):
+                                resolved_blocks = item
+                        if resolved_blocks is not None:
+                            result = dataclasses.replace(result, blocks=resolved_blocks)
+                    mcp_registry_mutated, loops_registry_mutated = _note_registry_mutation(
+                        call,
+                        result,
+                        mcp_mutated=mcp_registry_mutated,
+                        loops_mutated=loops_registry_mutated,
+                    )
+                    if inject_text and inject_texts_out is not None:
+                        inject_texts_out.append(inject_text)
 
-            if inject_text and inject_texts_out is not None:
-                inject_texts_out.append(inject_text)
-
-            event, response = _tool_outcome(call, ctx.request_id, result)
-            yield event
-            for change_evt in file_change_events(ctx.request_id, result):
-                yield change_evt
-            tool_results.append(response)
+                    event, response = _tool_outcome(call, ctx.request_id, result)
+                    yield event
+                    for change_evt in file_change_events(ctx.request_id, result):
+                        yield change_evt
+                    tool_results.append(response)
 
         if mcp_registry_mutated:
             mcp_client = getattr(tool_executor, "mcp", None)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import AsyncIterator
 from typing import Any
@@ -349,8 +350,24 @@ async def test_failed_rewrite_rolls_back_the_archive(store: SQLiteHistoryStore) 
 async def test_duplicate_row_id_archives_only_the_extra(store: SQLiteHistoryStore) -> None:
     thread = "dup"
     shared = "same-row"
-    await store.append(thread, Message(role="user", content=[Text(text="kept")], row_id=shared))
-    await store.append(thread, Message(role="user", content=[Text(text="extra")], row_id=shared))
+    await store._conn.execute(
+        """
+        INSERT INTO conversation_history
+            (thread_id, role, content, created_at, agent_scope, row_id)
+        VALUES
+            (?, 'user', ?, 1, '', ?),
+            (?, 'user', ?, 2, '', ?)
+        """,
+        (
+            thread,
+            json.dumps([Text(text="kept").to_dict()]),
+            shared,
+            thread,
+            json.dumps([Text(text="extra").to_dict()]),
+            shared,
+        ),
+    )
+    await store._conn.commit()
     loaded = await store.load(thread)
     assert [message.row_id for message in loaded] == [shared, shared]
     archived_count = await store.reset_archiving(

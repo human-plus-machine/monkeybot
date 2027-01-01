@@ -18,8 +18,12 @@ _SIBLINGS: dict[str, frozenset[str]] = {
     "loop_ports": frozenset({"ToolExecutorPort"}),
     "tool_batch": frozenset(
         {
+            "_MAX_CONCURRENT_SUBAGENTS",
             "_await_user_response_any",
+            "_chunk_tool_calls",
             "_note_registry_mutation",
+            "_parallel_safe_names",
+            "_parallel_tool_concurrency",
             "_rejected_tool_batch_error",
             "_should_reject_tool_batch",
             "confirm_wait_stopped_by_user",
@@ -57,6 +61,9 @@ _SHARED_CALLS = frozenset(
         "_rejected_tool_batch_error",
         "confirm_wait_stopped_by_user",
         "_await_user_response_any",
+        "_chunk_tool_calls",
+        "_parallel_safe_names",
+        "_parallel_tool_concurrency",
         "_note_registry_mutation",
         "file_change_events",
         "refresh_tools_after_mcp_change",

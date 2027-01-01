@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
 
 from monkeybot.core.llm.provider import Message
 
@@ -14,6 +15,22 @@ def new_row_id() -> str:
 
 def row_id_for_insert(message: Message) -> str:
     return message.row_id or new_row_id()
+
+
+def ensure_unique_row_ids(messages: Sequence[Message]) -> list[Message]:
+    seen: set[str] = set()
+    out: list[Message] = []
+    for message in messages:
+        row_id = message.row_id
+        if not row_id or row_id in seen:
+            row_id = new_row_id()
+            while row_id in seen:
+                row_id = new_row_id()
+            out.append(replace(message, row_id=row_id))
+        else:
+            out.append(message)
+        seen.add(row_id)
+    return out
 
 
 def loaded_row_id(stored: object, storage_key: object) -> str:

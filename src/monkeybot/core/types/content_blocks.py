@@ -336,6 +336,38 @@ class AttachmentDescriptor(ContentBlock):
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class FrozenAttachmentMetadata(ContentBlock):
+    TYPE: ClassVar[str] = "frozenAttachmentMetadata"
+    kind: str
+    mime_type: str | None = None
+    attachment_id: str | None = None
+    path: str | None = None
+    filename: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return _drop_none(
+            {
+                "type": self.TYPE,
+                "kind": self.kind,
+                "mimeType": self.mime_type,
+                "attachmentId": self.attachment_id,
+                "path": self.path,
+                "filename": self.filename,
+            }
+        )
+
+    @classmethod
+    def _from_dict_payload(cls, payload: Mapping[str, object]) -> Self:
+        return cls(
+            kind=_require_str(payload, "kind", context="FrozenAttachmentMetadata"),
+            mime_type=_optional_str(payload, "mimeType"),
+            attachment_id=_optional_str(payload, "attachmentId"),
+            path=_optional_str(payload, "path"),
+            filename=_optional_str(payload, "filename"),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolRequest(ContentBlock):
     TYPE: ClassVar[str] = "toolRequest"
     id: str
@@ -537,6 +569,7 @@ _DISPATCH.update(
         "file": File,
         "attachmentRef": AttachmentRef,
         "attachmentDescriptor": AttachmentDescriptor,
+        "frozenAttachmentMetadata": FrozenAttachmentMetadata,
         "toolRequest": ToolRequest,
         "toolResponse": ToolResponse,
         "toolConfirmationRequest": ToolConfirmationRequest,
@@ -559,6 +592,7 @@ __all__ = [
     "ElicitationResponseAction",
     "File",
     "FrontendToolRequest",
+    "FrozenAttachmentMetadata",
     "IMAGE_TOKEN_ESTIMATE",
     "Image",
     "RedactedThinking",
