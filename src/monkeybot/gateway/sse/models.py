@@ -231,6 +231,8 @@ class BranchOpRequest(ReplyBodyFields):
 class BranchOpResponse(BaseModel):
     branch_id: str
     request_id: str | None = None
+    messages: list[dict[str, Any]] | None = None
+    branch_points: list[dict[str, Any]] | None = None
 
 
 class HistoryAnchorRequest(BaseModel):

@@ -183,6 +183,14 @@ def _parse_user_content(
         raise APIError(status, exc.code, str(exc), uuid.uuid4().hex) from exc
 
 
+def _cancel_wait_timeout_sec() -> float:
+    raw = os.environ.get("MONKEYBOT_CANCEL_WAIT_TIMEOUT_SEC", "2.0")
+    try:
+        return max(0.01, float(raw))
+    except ValueError:
+        return 2.0
+
+
 async def _try_acquire_turn(
     *,
     bus: SessionBus,
@@ -1571,7 +1579,7 @@ def create_app(
         session_id: str,
         body: CancelRequest,
         reg_dep: SessionRegistry = Depends(get_registry),
-    ) -> Response:
+    ) -> dict[str, bool]:
         bus = reg_dep.get(session_id)
         if bus is None:
             raise APIError(
@@ -1580,13 +1588,26 @@ def create_app(
                 "Unknown session",
                 uuid.uuid4().hex,
             )
+        target_matches = not body.request_id or bus.current_request_id == body.request_id
         bus.request_cancel(body.request_id)
         bus.admission.clear_steer()
         for fut in list(bus.pending_responses.values()):
             if not fut.done():
                 fut.cancel()
         bus.abandon_pending_cancel_all()
-        return Response(status_code=200)
+        settled = True
+        task = bus.active_turn_task
+        if task is not None and not task.done() and target_matches:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=_cancel_wait_timeout_sec(),
+                )
+            except TimeoutError:
+                settled = False
+            except (asyncio.CancelledError, Exception):
+                settled = True
+        return {"settled": settled}
 
     @api.post(
         "/sessions/{session_id}/tool-confirmations/{tool_call_id}",
