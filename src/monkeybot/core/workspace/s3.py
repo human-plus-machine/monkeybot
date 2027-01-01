@@ -163,5 +163,10 @@ class S3WorkspaceStorage:
         )
         return {"scanned": 0, "deleted": 0, "errors": 0}
 
+    async def aclose(self) -> None:
+        closer = getattr(self._s3, "close", None)
+        if callable(closer):
+            await asyncio.to_thread(closer)
+
 
 __all__ = ["S3WorkspaceStorage"]

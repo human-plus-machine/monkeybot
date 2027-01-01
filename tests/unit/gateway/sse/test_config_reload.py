@@ -1195,3 +1195,27 @@ async def test_subagent_config_error_skips_memory_hooks(
     assert report.applied == []
     assert app.state.memory == "keep-me"
     assert app.state.memory_status == "enabled"
+
+
+@pytest.mark.asyncio
+async def test_invalid_verifier_warnings_surfaced_on_reload_config_and_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yaml_path = _boot_fake(tmp_path, monkeypatch, "model:\n  provider: fake\n")
+    app = create_app()
+    yaml_path.write_text(
+        "model:\n  provider: fake\nverifier:\n  enabled: 1\n",
+        encoding="utf-8",
+    )
+    async with AsyncClient(transport=_loopback_transport(app), base_url="http://test") as client:
+        reloaded = await client.post("/admin/config/reload", json={})
+        assert reloaded.status_code == 200
+        assert any("verifier:" in w for w in reloaded.json()["warnings"])
+
+        cfg_resp = await client.get("/admin/config")
+        assert cfg_resp.status_code == 200
+        assert any("verifier:" in w for w in cfg_resp.json()["warnings"])
+
+        health_resp = await client.get("/health")
+        assert health_resp.status_code == 200
+        assert any("verifier:" in w for w in health_resp.json()["config_warnings"])

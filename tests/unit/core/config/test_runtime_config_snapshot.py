@@ -645,8 +645,14 @@ def test_invalid_verifier_section_does_not_abort_apply(
     cfg = get_config_store().current()
     assert cfg.verifier.enabled is False
     assert "Ignoring invalid verifier section" in caplog.text
+    assert any("verifier:" in w for w in cfg.warnings)
     with pytest.raises(ConfigError, match="verifier.enabled must be true or false"):
         get_verifier_config()
+
+    yaml_path.write_text("model:\n  provider: fake\nverifier:\n  enabled: true\n", encoding="utf-8")
+    reloaded, diff = get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    assert reloaded.warnings == ()
+    assert diff.warnings == ()
 
 
 def test_effective_max_turns_uses_pinned_snapshot(

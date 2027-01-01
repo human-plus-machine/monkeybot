@@ -424,6 +424,39 @@ async def test_git_status_note_gives_up_when_git_is_slow(
 
 
 @pytest.mark.asyncio
+async def test_git_status_note_kills_grandchild_holding_stdout_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import signal
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    pid_file = tmp_path / "grandchild.pid"
+    script = fake / "git"
+    script.write_text(
+        f"#!/bin/sh\n(sleep 30) &\necho $! > {pid_file}\nwait\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    started = asyncio.get_running_loop().time()
+    assert await git_status_note(tmp_path, timeout_s=0.2) is None
+    assert asyncio.get_running_loop().time() - started < 2
+    if pid_file.exists():
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        for _ in range(20):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            pytest.fail(f"grandchild {pid} survived git_status_note timeout")
+
+
+@pytest.mark.asyncio
 async def test_git_hook_appends_to_existing_inject_text(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

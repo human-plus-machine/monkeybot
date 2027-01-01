@@ -7,6 +7,11 @@ import os
 from pathlib import Path
 
 from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
+from monkeybot.core.subprocess_groups import (
+    SUPPORTS_PROCESS_GROUPS,
+    kill_process_group,
+    process_group_id,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -89,18 +94,24 @@ async def git_status_note(
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
             env=env,
+            start_new_session=SUPPORTS_PROCESS_GROUPS,
         )
     except OSError:
         return None
+    pgid = process_group_id(proc.pid)
     try:
         stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout_s)
     except TimeoutError:
+        kill_process_group(pgid, proc)
         with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(proc.wait(), timeout=0.5)
+            await proc.wait()
         logger.debug("git status timed out in %s", workspace_root)
         return None
+    except asyncio.CancelledError:
+        kill_process_group(pgid, proc)
+        with contextlib.suppress(ProcessLookupError):
+            await proc.wait()
+        raise
     if proc.returncode != 0:
         return None
     return format_git_status(stdout.decode("utf-8", errors="replace"))

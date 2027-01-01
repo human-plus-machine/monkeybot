@@ -139,7 +139,7 @@ from monkeybot.core.tools.session_jobs import SessionJobs
 from monkeybot.core.tools.spill_inventory import (
     collapse_run_command_streams,
     partial_output_tail,
-    slice_run_command_streams,
+    shape_run_command_payload,
     spill_budgets_from_window,
     write_run_command_output_spill,
     write_run_command_timeout_spill,
@@ -2823,35 +2823,21 @@ class CoreToolExecutor(ToolExecutorPort):
             if spill_path
             else "The full streams could not be saved."
         )
-        unit_chars = max(1, budgets.inline_hard_cap // 12)
         collapsed = collapse_run_command_streams(result.stdout, result.stderr)
         base: dict[str, Any] = {"ok": ok, "exit_code": result.exit_code}
         if spill_path:
             base["output_path"] = spill_path
-        while True:
-            shaped = {
-                **base,
-                **slice_run_command_streams(
-                    collapsed,
-                    stdout_chars=len(result.stdout),
-                    stderr_chars=len(result.stderr),
-                    unit_chars=unit_chars,
-                ),
-                "note": note,
-            }
-            text = _j(shaped)
-            if len(text) <= budgets.inline_hard_cap:
-                return text, None
-            if unit_chars == 1:
-                break
-            unit_chars = max(1, unit_chars // 2)
-        bare = {
-            **base,
-            "stdout_chars": len(result.stdout),
-            "stderr_chars": len(result.stderr),
-            "note": note,
-        }
-        return _j(bare), None
+        return (
+            shape_run_command_payload(
+                base=base,
+                collapsed=collapsed,
+                stdout_chars=len(result.stdout),
+                stderr_chars=len(result.stderr),
+                note=note,
+                max_json_chars=budgets.inline_hard_cap,
+            ),
+            None,
+        )
 
     async def _start_background_command(
         self,

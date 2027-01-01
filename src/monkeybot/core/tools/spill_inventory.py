@@ -34,6 +34,7 @@ SPILL_BASE_FRACTION = 0.02
 INLINE_MULTIPLIER = 2.5
 READ_MULTIPLIER = 5.0
 _DEFAULT_INLINE_HARD_FLOOR = 32_768
+_MIN_WINDOW_TOKENS = 10
 
 
 @dataclass(frozen=True)
@@ -44,6 +45,14 @@ class SpillBudgets:
     inline_hard_cap: int
     summary_max_chars: int
 
+    def __post_init__(self) -> None:
+        if not (0 < self.spill_threshold < self.inline_budget < self.spill_read_budget):
+            raise ValueError(
+                "spill budget ordering broken: "
+                f"threshold={self.spill_threshold} inline={self.inline_budget} "
+                f"read={self.spill_read_budget}"
+            )
+
 
 def _clamp(value: float, lo: float, hi: float) -> int:
     return int(max(lo, min(hi, value)))
@@ -51,24 +60,16 @@ def _clamp(value: float, lo: float, hi: float) -> int:
 
 @lru_cache(maxsize=8)
 def spill_budgets_from_window(window_tokens: int) -> SpillBudgets:
-    window = max(1, int(window_tokens))
+    window = max(_MIN_WINDOW_TOKENS, int(window_tokens))
     window_chars = window * CHARS_PER_TOKEN
     base = window_chars * SPILL_BASE_FRACTION
 
     spill_threshold = _clamp(base, min(8_000, window_chars * 0.05), 64_000)
     inline_budget = _clamp(base * INLINE_MULTIPLIER, min(16_000, window_chars * 0.15), 128_000)
     spill_read_budget = _clamp(base * READ_MULTIPLIER, min(32_000, window_chars * 0.25), 256_000)
-    inline_budget = max(inline_budget, spill_threshold + 1)
-    spill_read_budget = max(spill_read_budget, inline_budget + 1)
     inline_hard_cap = max(_DEFAULT_INLINE_HARD_FLOOR, spill_threshold)
     summary_max_chars = _clamp(base, min(4_096, window_chars * 0.025), 16_384)
 
-    if not (spill_threshold < inline_budget < spill_read_budget):
-        raise AssertionError(
-            "spill budget ordering broken: "
-            f"threshold={spill_threshold} inline={inline_budget} read={spill_read_budget} "
-            f"window_tokens={window}"
-        )
     return SpillBudgets(
         spill_threshold=spill_threshold,
         inline_budget=inline_budget,
@@ -550,6 +551,56 @@ def collapse_run_command_streams(stdout: str, stderr: str) -> tuple[str, str]:
     )
 
 
+_JSON_TWO_CHAR_ESCAPES = frozenset({'"', "\\", "\b", "\f", "\n", "\r", "\t"})
+
+
+def _json_escaped_char_len(ch: str) -> int:
+    if ch in _JSON_TWO_CHAR_ESCAPES:
+        return 2
+    if ord(ch) < 0x20:
+        return 6
+    return 1
+
+
+def _json_escaped_len(text: str) -> int:
+    return sum(_json_escaped_char_len(ch) for ch in text)
+
+
+def _head_for_json_budget(text: str, max_json_chars: int) -> str:
+    if max_json_chars <= 0 or not text:
+        return ""
+    lines = text.splitlines()[:_RUN_COMMAND_HEAD_LINES]
+    head = "\n".join(lines)
+    used = 0
+    end = 0
+    for idx, ch in enumerate(head):
+        cost = _json_escaped_char_len(ch)
+        if used + cost > max_json_chars:
+            break
+        used += cost
+        end = idx + 1
+    return head[:end]
+
+
+def _tail_for_json_budget(text: str, max_json_chars: int) -> str:
+    if max_json_chars <= 0 or not text:
+        return ""
+    used = 0
+    start = len(text)
+    for idx in range(len(text) - 1, -1, -1):
+        cost = _json_escaped_char_len(text[idx])
+        if used + cost > max_json_chars:
+            break
+        used += cost
+        start = idx
+    cut = text[start:]
+    if start > 0:
+        newline = cut.find("\n")
+        if 0 <= newline < len(cut) // 4:
+            cut = cut[newline + 1 :]
+    return cut
+
+
 def slice_run_command_streams(
     collapsed: tuple[str, str],
     *,
@@ -569,6 +620,69 @@ def slice_run_command_streams(
         stderr_chars=stderr_chars,
     )
     return shaped
+
+
+def shape_run_command_payload(
+    *,
+    base: dict[str, Any],
+    collapsed: tuple[str, str],
+    stdout_chars: int,
+    stderr_chars: int,
+    note: str,
+    max_json_chars: int,
+) -> str:
+    def _dumps(obj: dict[str, Any]) -> str:
+        return json.dumps(obj, ensure_ascii=False)
+
+    empty_no_head: dict[str, Any] = {
+        **base,
+        "stdout_tail": "",
+        "stderr_tail": "",
+        "stdout_chars": stdout_chars,
+        "stderr_chars": stderr_chars,
+        "note": note,
+    }
+    available = max_json_chars - len(_dumps(empty_no_head))
+    if available <= 0:
+        return _dumps(
+            {
+                **base,
+                "stdout_chars": stdout_chars,
+                "stderr_chars": stderr_chars,
+                "note": note,
+            }
+        )
+
+    shaped_out, shaped_err = collapsed
+    nominal_unit = max(1, max_json_chars // 12)
+    head_key_overhead = len(_dumps({**empty_no_head, "stdout_head": ""})) - len(
+        _dumps(empty_no_head)
+    )
+    stderr_budget = min(2 * nominal_unit, available // 2 if shaped_out else available)
+    stderr_tail = _tail_for_json_budget(shaped_err, stderr_budget)
+    available -= _json_escaped_len(stderr_tail)
+
+    shaped: dict[str, Any] = dict(base)
+    single_tail_budget = min(2 * nominal_unit, available)
+    if _json_escaped_len(shaped_out) > single_tail_budget and available > head_key_overhead:
+        available -= head_key_overhead
+        head_budget = min(nominal_unit, available // 3)
+        stdout_head = _head_for_json_budget(shaped_out, head_budget)
+        available -= _json_escaped_len(stdout_head)
+        tail_budget = min(2 * nominal_unit, available)
+        stdout_tail = _tail_for_json_budget(shaped_out, tail_budget)
+        shaped["stdout_head"] = stdout_head
+    else:
+        stdout_tail = _tail_for_json_budget(shaped_out, single_tail_budget)
+
+    shaped.update(
+        stdout_tail=stdout_tail,
+        stderr_tail=stderr_tail,
+        stdout_chars=stdout_chars,
+        stderr_chars=stderr_chars,
+        note=note,
+    )
+    return _dumps(shaped)
 
 
 def spill_root(workspace_root: Path) -> Path:
