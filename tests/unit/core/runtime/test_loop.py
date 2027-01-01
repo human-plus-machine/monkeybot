@@ -2214,17 +2214,20 @@ async def test_loop_picks_up_refreshed_memory_between_turns(tmp_path: Path) -> N
         model="gemini-2.5-flash",
         memory=mem_sys,
     )
-    async for e in run(
-        "hello",
-        ctx,
-        provider=prov,
-        history=hist,
-        inspectors=[AllowInspector()],
-        tool_executor=exe,
-        max_turns=5,
-    ):
-        if isinstance(e, TurnComplete):
-            break
+    try:
+        async for e in run(
+            "hello",
+            ctx,
+            provider=prov,
+            history=hist,
+            inspectors=[AllowInspector()],
+            tool_executor=exe,
+            max_turns=5,
+        ):
+            if isinstance(e, TurnComplete):
+                break
+    finally:
+        await mem_sys.close()
 
     assert len(prov.captured_messages) == 3
     sys1 = _flatten_text_from_message(prov.captured_messages[0][0])
@@ -2447,39 +2450,42 @@ async def test_next_user_message_keeps_system_text_when_live_state_changes(
         memory=mem,
         request_id="r1",
     )
-    async for _event in run(
-        "please do the anchored task",
-        ctx,
-        provider=first,
-        history=hist,
-        inspectors=[AllowInspector()],
-        tool_executor=_AddTodoOnFirst(store),
-        hook_manager=hooks,
-        max_turns=4,
-    ):
-        pass
-    assert len(first.stream_messages) == 2
+    try:
+        async for _event in run(
+            "please do the anchored task",
+            ctx,
+            provider=first,
+            history=hist,
+            inspectors=[AllowInspector()],
+            tool_executor=_AddTodoOnFirst(store),
+            hook_manager=hooks,
+            max_turns=4,
+        ):
+            pass
+        assert len(first.stream_messages) == 2
 
-    git_note["text"] = "git: branch main, 1 modified (notes.txt)"
-    _Clock.iso = "2026-11-11"
-    mem._palace.upsert_drawer(
-        "d2",
-        "memory-after",
-        {"wing": "main", "room": "conversation", "filed_at": "2026-01-02T00:00:00Z"},
-    )
-    second = FakeProvider([[TextDelta(text="second answer"), Done()]])
-    async for _event in run(
-        "a follow-up question",
-        dataclasses.replace(ctx, request_id="r2"),
-        provider=second,
-        history=hist,
-        inspectors=[AllowInspector()],
-        tool_executor=RecordingExecutor(ToolExecutionResult.ok_text("ok")),
-        hook_manager=hooks,
-        max_turns=2,
-    ):
-        pass
-    assert len(second.stream_messages) == 1
+        git_note["text"] = "git: branch main, 1 modified (notes.txt)"
+        _Clock.iso = "2026-11-11"
+        mem._palace.upsert_drawer(
+            "d2",
+            "memory-after",
+            {"wing": "main", "room": "conversation", "filed_at": "2026-01-02T00:00:00Z"},
+        )
+        second = FakeProvider([[TextDelta(text="second answer"), Done()]])
+        async for _event in run(
+            "a follow-up question",
+            dataclasses.replace(ctx, request_id="r2"),
+            provider=second,
+            history=hist,
+            inspectors=[AllowInspector()],
+            tool_executor=RecordingExecutor(ToolExecutionResult.ok_text("ok")),
+            hook_manager=hooks,
+            max_turns=2,
+        ):
+            pass
+        assert len(second.stream_messages) == 1
+    finally:
+        await mem.close()
 
     systems = [_flatten_text_from_message(call[0]) for call in first.stream_messages]
     systems.append(_flatten_text_from_message(second.stream_messages[0][0]))

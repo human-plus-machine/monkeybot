@@ -545,7 +545,10 @@ def _merge_with_includes(primary_path: Path, root: dict[str, Any]) -> dict[str, 
 
 
 def apply_monkeybot_runtime_env(
-    *, config_path: Path | None = None, agent_root: Path | None = None
+    *,
+    config_path: Path | None = None,
+    agent_root: Path | None = None,
+    mutate_os_env: bool = True,
 ) -> Path | None:
     from monkeybot.core.config.snapshot import (
         get_config_store,
@@ -573,17 +576,18 @@ def apply_monkeybot_runtime_env(
         for env_key in cfg.env_values
         if env_key not in pins and env_key not in YAML_ONLY_ENV_KEYS
     ]
-    for env_key in yaml_keys:
-        env_val = cfg.env_values[env_key]
-        if env_key in os.environ or (
-            env_key == "MONKEYBOT_WORKSPACE_ROOT" and os.environ.get("WORKSPACE_ROOT")
-        ):
-            continue
-        os.environ[env_key] = env_val
-        if env_key in _GCP_PROJECT_ENV_KEYS and google_cloud_project:
-            logger.debug("Set from GOOGLE_CLOUD_PROJECT: %s=%s", env_key, google_cloud_project)
-        else:
-            logger.debug("Set from monkeybot.yaml: %s=%s", env_key, env_val)
+    if mutate_os_env:
+        for env_key in yaml_keys:
+            env_val = cfg.env_values[env_key]
+            if env_key in os.environ or (
+                env_key == "MONKEYBOT_WORKSPACE_ROOT" and os.environ.get("WORKSPACE_ROOT")
+            ):
+                continue
+            os.environ[env_key] = env_val
+            if env_key in _GCP_PROJECT_ENV_KEYS and google_cloud_project:
+                logger.debug("Set from GOOGLE_CLOUD_PROJECT: %s=%s", env_key, google_cloud_project)
+            else:
+                logger.debug("Set from monkeybot.yaml: %s=%s", env_key, env_val)
 
     if cfg.source_path is None:
         logger.debug(

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from monkeybot.core.config import runtime_env
+from monkeybot.core.config.snapshot import current_env
 from monkeybot.core.layout import bootstrap_agent_layout
 from monkeybot.gateway.bootstrap import log_gateway_startup
 
@@ -78,7 +79,11 @@ def test_bootstrap_layout_is_identical_from_every_launch_cwd(
         assert layout.db_url == f"sqlite:///{(agent / 'data' / 'monkeybot.db').resolve()}"
         assert layout.memory_storage_uri == f"local://{(agent / 'memory').resolve()}"
         assert os.environ["MODEL_NAME"] == "from-root-dotenv"
-        assert os.environ["MONKEYBOT_WORKSPACE_ROOT"] == str((agent / "workspace").resolve())
+        assert current_env("MONKEYBOT_WORKSPACE_ROOT") == str((agent / "workspace").resolve())
+        assert "MONKEYBOT_WORKSPACE_ROOT" not in os.environ
+        assert "AGENT_MD" not in os.environ
+        assert "MCP_CONFIG" not in os.environ
+        assert "SKILLS_PATH" not in os.environ
 
         from monkeybot_cli.config_resolve import resolve_agent_root as cli_agent_root
 
@@ -170,7 +175,8 @@ def test_yaml_workspace_root_wins_over_legacy_workspace_root(
         layout = bootstrap_agent_layout()
 
         assert layout.workspace_root == (agent / "workspace").resolve()
-        assert os.environ["MONKEYBOT_WORKSPACE_ROOT"] == str((agent / "workspace").resolve())
+        assert current_env("MONKEYBOT_WORKSPACE_ROOT") == str((agent / "workspace").resolve())
+        assert "MONKEYBOT_WORKSPACE_ROOT" not in os.environ
     finally:
         os.environ.clear()
         os.environ.update(before)
@@ -195,7 +201,7 @@ def test_workspace_root_override_beats_yaml(
         layout = bootstrap_agent_layout()
 
         assert layout.workspace_root == custom.resolve()
-        assert os.environ["MONKEYBOT_WORKSPACE_ROOT"] == str(custom.resolve())
+        assert current_env("MONKEYBOT_WORKSPACE_ROOT") == str(custom.resolve())
         assert layout.artifacts_path is None
     finally:
         os.environ.clear()
