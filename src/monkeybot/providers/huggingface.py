@@ -11,7 +11,6 @@ from monkeybot.core.llm.provider import (
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._openai_compat import (
     count_input_tokens_tiktoken,
-    is_tool_unsupported_error,
     stream_chat_completions_with_tool_fallback,
     warm_openai_compat_connection,
 )
@@ -19,8 +18,6 @@ from monkeybot.providers.request_budget import configured_request_byte_budget
 from monkeybot.providers.sampling import resolve_model_sampling
 
 _DEFAULT_HOST = "https://router.huggingface.co/hf-inference"
-
-_is_tool_unsupported_error = is_tool_unsupported_error
 
 
 class HuggingFaceProvider:

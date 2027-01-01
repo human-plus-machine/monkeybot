@@ -148,11 +148,6 @@ def skill_entry_file(skill: MCPSkillEntry, rel_path: str = "SKILL.md") -> MCPSki
 
 
 async def fetch_session_skills(session: Any, server_name: str) -> list[MCPSkillEntry]:
-    direct = getattr(session, "list_skills", None)
-    if callable(direct):
-        raw = await direct()
-        return parse_skills_list_response(server_name, raw)
-
     request_fn = getattr(session, "request", None)
     if callable(request_fn):
         from mcp import Method
@@ -177,11 +172,6 @@ async def fetch_session_skills(session: Any, server_name: str) -> list[MCPSkillE
 
 
 async def fetch_session_skill(session: Any, server_name: str, uri: str) -> MCPSkillEntry | None:
-    direct = getattr(session, "get_skill", None)
-    if callable(direct):
-        raw = await direct(uri)
-        return parse_skills_get_response(server_name, raw)
-
     request_fn = getattr(session, "request", None)
     if callable(request_fn):
         from mcp import Method

@@ -150,15 +150,10 @@ class _TurnActivity:
     async def tool_started(
         self,
         tool: str,
-        label: str | None = None,
-        args: dict[str, object] | None = None,
         *,
         display: str | None = None,
         prefix: str | None = None,
     ) -> None:
-        if display is None and label is not None and args is not None:
-            display = tool_display(tool, label, args)
-            prefix = tool_spinner_prefix(tool, label, args)
         self._active_display = display or tool
         await self._start(prefix or display or tool)
 

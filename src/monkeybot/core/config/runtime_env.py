@@ -103,8 +103,6 @@ _todo_list_mirror_env_warned = False
 _computer_tools_env_warned = False
 _retired_sections_warned: set[str] = set()
 
-_ENV_MAP = ENV_MAP
-
 
 class ConfigTier(StrEnum):
     HOT = "hot"

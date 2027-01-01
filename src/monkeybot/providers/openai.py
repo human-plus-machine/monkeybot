@@ -17,9 +17,7 @@ from monkeybot.providers._openai_compat import (
     enforce_openai_request_byte_budget,
     iter_openai_compat_stream_with_sampling_retry,
     messages_to_openai,
-    openai_messages_token_count,
     openai_tools,
-    openai_tools_token_count,
     tiktoken_encoding_for_model,
     warm_openai_connection,
 )
@@ -38,18 +36,7 @@ from monkeybot.providers.request_budget import (
 )
 from monkeybot.providers.sampling import REASONING_EFFORT_NONE, resolve_model_sampling
 
-_messages_to_openai = messages_to_openai
-_openai_tools = openai_tools
-_openai_messages_token_count = openai_messages_token_count
-_openai_tools_token_count = openai_tools_token_count
-
-__all__ = [
-    "OpenAIProvider",
-    "_messages_to_openai",
-    "_openai_tools",
-    "_openai_messages_token_count",
-    "_openai_tools_token_count",
-]
+__all__ = ["OpenAIProvider"]
 
 
 class OpenAIProvider:
