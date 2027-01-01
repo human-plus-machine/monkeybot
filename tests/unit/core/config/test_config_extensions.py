@@ -1253,27 +1253,39 @@ class TestTranscriptEnabledConfig:
         assert "MONKEYBOT_TRANSCRIPT_ENABLED" not in ENV_SPEC
         assert "MONKEYBOT_TRANSCRIPT_INCLUDE_LIVE" not in ENV_SPEC
 
-    def test_caches_yaml_until_mtime_changes(
+    def test_reads_included_yaml_updates(self, tmp_path: Path) -> None:
+        extra = tmp_path / "extra.yaml"
+        config_path = tmp_path / "monkeybot.yaml"
+        extra.write_text("runtime:\n  transcript_enabled: true\n", encoding="utf-8")
+        config_path.write_text("includes:\n  - extra.yaml\n", encoding="utf-8")
+        assert transcript_enabled_from_config(str(config_path)) is True
+        extra.write_text("runtime:\n  transcript_enabled: false\n", encoding="utf-8")
+        assert transcript_enabled_from_config(str(config_path)) is False
+
+    def test_reads_active_runtime_config_snapshot_without_disk_reload(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from monkeybot.core.config import settings as settings_mod
+        from monkeybot.core.config.runtime_env import reset_runtime_env_state_for_tests
+        from monkeybot.core.config.snapshot import load_into_store
 
         config_path = tmp_path / "monkeybot.yaml"
         config_path.write_text("runtime:\n  transcript_enabled: true\n", encoding="utf-8")
-        assert transcript_enabled_from_config(str(config_path)) is True
-        calls = {"n": 0}
-        real = settings_mod.load_monkeybot_yaml_dict
+        reset_runtime_env_state_for_tests()
+        try:
+            load_into_store(config_path=config_path, agent_root=tmp_path)
+            calls = {"n": 0}
+            real = settings_mod.load_monkeybot_yaml_dict
 
-        def counted(*args: object, **kwargs: object) -> object:
-            calls["n"] += 1
-            return real(*args, **kwargs)
+            def counted(*args: object, **kwargs: object) -> object:
+                calls["n"] += 1
+                return real(*args, **kwargs)
 
-        monkeypatch.setattr(settings_mod, "load_monkeybot_yaml_dict", counted)
-        assert transcript_enabled_from_config(str(config_path)) is True
-        assert calls["n"] == 0
-        config_path.write_text("runtime:\n  transcript_enabled: false\n", encoding="utf-8")
-        assert transcript_enabled_from_config(str(config_path)) is False
-        assert calls["n"] == 1
+            monkeypatch.setattr(settings_mod, "load_monkeybot_yaml_dict", counted)
+            assert transcript_enabled_from_config() is True
+            assert calls["n"] == 0
+        finally:
+            reset_runtime_env_state_for_tests()
 
 
 class TestOllamaOptionsConfig:

@@ -11,7 +11,7 @@ import contextlib
 import logging
 import os
 import shutil
-import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -133,37 +133,27 @@ def _merge_legacy_into_dest(legacy: Path, dest: Path) -> None:
     shutil.rmtree(legacy, ignore_errors=True)
 
 
-def _acquire_migrate_lock(agent_root: Path) -> Path | None:
+@contextlib.contextmanager
+def _migration_lock(agent_root: Path) -> Iterator[bool]:
+    import fcntl
+
     lock_path = agent_root / _LOCK_NAME
     try:
-        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        try:
-            age = time.time() - lock_path.stat().st_mtime
-        except OSError:
-            return None
-        if age < 300:
-            return None
-        try:
-            lock_path.unlink(missing_ok=True)
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except OSError:
-            return None
+        handle = lock_path.open("a+b")
     except OSError as exc:
-        logger.warning("Cannot create migrate lock for %s: %r", agent_root, exc)
-        return None
-    try:
-        os.write(fd, f"{os.getpid()}\n".encode())
-    finally:
-        os.close(fd)
-    return lock_path
-
-
-def _release_migrate_lock(lock_path: Path | None) -> None:
-    if lock_path is None:
+        logger.warning("Cannot open migrate lock for %s: %r", agent_root, exc)
+        yield False
         return
-    with contextlib.suppress(OSError):
-        lock_path.unlink(missing_ok=True)
+    with handle:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
 def _move_legacy_memory_dir(agent_root: Path) -> str | None:
@@ -174,15 +164,13 @@ def _move_legacy_memory_dir(agent_root: Path) -> str | None:
     if legacy == dest:
         return None
 
-    lock = _acquire_migrate_lock(agent_root)
-    if lock is None:
-        logger.info(
-            "Skipping memory dir move for %s: migrate lock held by another process",
-            agent_root.name,
-        )
-        return "skipped_locked"
-
-    try:
+    with _migration_lock(agent_root) as acquired:
+        if not acquired:
+            logger.info(
+                "Skipping memory dir move for %s: migrate lock held by another process",
+                agent_root.name,
+            )
+            return "skipped_locked"
         if not legacy.is_dir():
             return None
         if dest.exists():
@@ -233,8 +221,6 @@ def _move_legacy_memory_dir(agent_root: Path) -> str | None:
             return "move_failed"
         logger.info("Migrated memory layout for %s: %s → %s", agent_root.name, legacy, dest)
         return "moved"
-    finally:
-        _release_migrate_lock(lock)
 
 
 def migrate_agent_memory_layout(agent_root: Path) -> dict[str, Any]:

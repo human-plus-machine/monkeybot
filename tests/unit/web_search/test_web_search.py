@@ -390,3 +390,19 @@ async def test_duckduckgo_zero_results_exception_returns_empty_list(
     monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_RateLimitDDGS))
     with pytest.raises(DDGSException, match="429"):
         await backend.search("rate limited", max_results=5)
+
+    class _BaseDDGSException(Exception):
+        pass
+
+    class _EmptySubclass(_BaseDDGSException):
+        pass
+
+    class _SubclassEmptyDDGS:
+        def text(self, query: str, max_results: int = 5) -> list[dict[str, Any]]:
+            raise _EmptySubclass("No results found.")
+
+    monkeypatch.setitem(
+        sys.modules, "ddgs.exceptions", types.SimpleNamespace(DDGSException=_BaseDDGSException)
+    )
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_SubclassEmptyDDGS))
+    assert await backend.search("nothing here", max_results=5) == []

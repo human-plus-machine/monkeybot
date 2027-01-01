@@ -15,6 +15,7 @@ from monkeybot.core.mcp.oauth_flow import (
     StoredBearerAuth,
     _LoopbackCallback,
     _oauth_flow_message,
+    _quiet_sdk_logs,
     _stage_login,
     server_uses_browser_oauth,
     token_filename,
@@ -221,3 +222,50 @@ def test_registration_failure_is_a_short_message() -> None:
     assert message is not None
     assert "client ID" in message
     assert "404" not in message
+
+
+async def test_quiet_sdk_logs_is_context_scoped_and_preserves_logger_level() -> None:
+    import asyncio
+    import logging
+
+    sdk_logger = logging.getLogger("mcp")
+    child_logger = logging.getLogger("mcp.client.auth")
+    original_level = sdk_logger.level
+    seen: list[tuple[str, str]] = []
+
+    class _Recorder(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            seen.append((record.name, record.getMessage()))
+
+    handler = _Recorder()
+    sdk_logger.addHandler(handler)
+    sdk_logger.setLevel(logging.WARNING)
+    try:
+        entered = asyncio.Event()
+        proceed = asyncio.Event()
+
+        async def _quiet_task() -> None:
+            with _quiet_sdk_logs():
+                assert sdk_logger.level == logging.WARNING
+                entered.set()
+                await proceed.wait()
+                sdk_logger.error("hidden-root")
+                child_logger.warning("hidden-child")
+                sdk_logger.critical("shown-critical")
+
+        async def _loud_task() -> None:
+            await entered.wait()
+            sdk_logger.warning("visible-other-task")
+            proceed.set()
+
+        await asyncio.gather(_quiet_task(), _loud_task())
+        assert sdk_logger.level == logging.WARNING
+    finally:
+        sdk_logger.removeHandler(handler)
+        sdk_logger.setLevel(original_level)
+
+    messages = [msg for _name, msg in seen]
+    assert "hidden-root" not in messages
+    assert "hidden-child" not in messages
+    assert "shown-critical" in messages
+    assert "visible-other-task" in messages

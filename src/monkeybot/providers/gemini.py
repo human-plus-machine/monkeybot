@@ -31,6 +31,7 @@ from monkeybot.core.types.content_blocks import (
 from monkeybot.core.types.interfaces import LLMError
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._utils import safe_parse_tool_args, suppress_thinking_for_auxiliary_call
+from monkeybot.providers.model_capabilities import requires_global_vertex_location
 from monkeybot.providers.rejected_sampling import (
     is_status_400,
     remember_rejected_sampling,
@@ -53,8 +54,6 @@ _SIGNATURE_B64_PREFIX = "b64:"
 _log = logging.getLogger(__name__)
 
 _GEMINI_HTTP_TIMEOUT_MS = 900_000
-
-_GLOBAL_VERTEX_MODEL_IDS = frozenset({"gemini-3-flash-preview"})
 
 
 def _normalize_vertex_model(model: str) -> str:
@@ -100,8 +99,7 @@ def _vertex_project_and_location(model_param: str) -> tuple[str, str]:
     if embedded:
         return str(project).strip(), embedded
 
-    tail = model_param.split("/")[-1]
-    if tail.lower() in _GLOBAL_VERTEX_MODEL_IDS:
+    if requires_global_vertex_location(model_param):
         return str(project).strip(), "global"
 
     return str(project).strip(), "us-central1"

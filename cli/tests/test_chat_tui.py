@@ -2606,3 +2606,17 @@ def test_plans_and_dynamic_server_commands_tui(tmp_path: Path) -> None:
             assert any("/start-work finish step 2" in w.body for w in app.query(UserTurn))
 
     asyncio.run(_run())
+
+
+def test_chat_app_does_not_shadow_private_textual_app_methods() -> None:
+    from textual.app import App
+
+    shadowed = sorted(
+        name
+        for name, obj in ChatApp.__dict__.items()
+        if name.startswith("_")
+        and not name.startswith("__")
+        and callable(obj)
+        and callable(getattr(App, name, None))
+    )
+    assert shadowed == []

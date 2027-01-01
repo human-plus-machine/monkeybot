@@ -3760,7 +3760,6 @@ async def test_compaction_without_ledger_or_activity_adds_no_trailer(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_compaction_fires_history_compacted_and_resets_the_ledger(tmp_path: Path) -> None:
-    from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
     from monkeybot.core.hooks import HookEvent, HookManager
     from monkeybot.core.tools.read_ledger import FileReadLedger
 
@@ -3776,7 +3775,6 @@ async def test_compaction_fires_history_compacted_and_resets_the_ledger(tmp_path
 
     mgr = HookManager()
     mgr.register(HookEvent.HISTORY_COMPACTED, spy)
-    ReadLedgerCompactionHook().register(mgr)
     await _compact_with_ledger(tmp_path, ledger, hooks=mgr)
 
     assert seen and seen[0] is not None and seen[0] > 0
@@ -3830,7 +3828,6 @@ async def test_no_compaction_means_no_history_compacted_event(tmp_path: Path) ->
 async def test_post_tool_compaction_also_resets_the_ledger_and_adds_the_trailer(
     tmp_path: Path,
 ) -> None:
-    from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
     from monkeybot.core.hooks import HookManager
     from monkeybot.core.runtime.context_budget import ContextBudgeter
     from monkeybot.core.runtime.history_compaction import _append_budgeted_tool_responses
@@ -3841,7 +3838,6 @@ async def test_post_tool_compaction_also_resets_the_ledger_and_adds_the_trailer(
     ledger.record_write("a.py", (2, 2))
     ledger.record_command("make test", 0)
     mgr = HookManager()
-    ReadLedgerCompactionHook().register(mgr)
     hist = FakeHistory(_padded(8))
     prov = FakeProvider([[TextDelta(text=" tool-time summary "), Done()]])
     ctx = _ledger_ctx(tmp_path, ledger)

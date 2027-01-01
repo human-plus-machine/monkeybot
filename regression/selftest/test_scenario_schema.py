@@ -432,7 +432,6 @@ def test_hooks_policy_memory_and_history(tmp_path: Path, mode: str) -> None:
               - secret_scanner
               - verifier
               - git_context
-              - read_ledger_compaction
               - memory
             policy:
               command_allowlist: strict
@@ -458,7 +457,6 @@ def test_hooks_policy_memory_and_history(tmp_path: Path, mode: str) -> None:
         "secret_scanner",
         "verifier",
         "git_context",
-        "read_ledger_compaction",
         "memory",
     ]
     assert scenario.policy is not None

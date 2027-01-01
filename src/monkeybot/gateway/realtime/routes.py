@@ -383,7 +383,6 @@ async def _handle_assistant_boundary(
                 tool_executor=tool_executor,
                 inspectors=live.inspectors,
                 hook_manager=live.hook_manager,
-                attachment_store=attachment_store,
                 attachment_catalog=attachment_catalog,
                 tool_results_out=tool_results,
                 inject_texts_out=inject_texts,

@@ -11,6 +11,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from monkeybot.core.tools.credential_rules import credential_name_rules
+
 logger = logging.getLogger(__name__)
 
 ISOLATION_FAILURE_EXIT_CODE = 126
@@ -459,7 +461,6 @@ def _sb_fnmatch_regex(pattern: str) -> str:
 def _seatbelt_credential_name_rules(scopes: Sequence[str]) -> list[str]:
     if not scopes:
         return []
-    from monkeybot.computer.safety import credential_name_rules
 
     basenames, filename_patterns = credential_name_rules()
     rules: list[str] = []

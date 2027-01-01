@@ -10,6 +10,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from monkeybot.core.tools.credential_rules import (
+    DENIED_BASENAMES_ANYWHERE as _DENIED_BASENAMES_ANYWHERE,
+)
+from monkeybot.core.tools.credential_rules import (
+    DENIED_FILENAME_PATTERNS as _DENIED_FILENAME_PATTERNS,
+)
+from monkeybot.core.tools.credential_rules import (
+    DENIED_HOME_SUBDIRS as _DENIED_HOME_SUBDIRS,
+)
+from monkeybot.core.tools.credential_rules import credential_name_rules
+
 ErrorKind = Literal["validation", "policy", "runtime"]
 
 MAX_CLIPBOARD_CHARS = 20_000
@@ -22,50 +33,6 @@ FIND_MAX_ENTRIES = 150_000
 
 _ENV_APP_HOME = "MONKEYBOT_APP_HOME"
 
-
-_DENIED_HOME_SUBDIRS: tuple[str, ...] = (
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".kube",
-    ".docker",
-    ".config/gcloud",
-    ".monkeybot",
-    "Library/Keychains",
-    "Library/Cookies",
-    "Library/Messages",
-    "Library/Mail",
-    "Library/Application Support/MobileSync",
-    "Library/Application Support/com.apple.TCC",
-    "Library/Group Containers",
-    "Library/Containers/com.apple.Safari",
-    "Library/Safari",
-    "Library/Application Support/Google/Chrome",
-    "Library/Application Support/Firefox",
-    "Library/Application Support/BraveSoftware",
-    "Library/Application Support/Monkeybot",
-)
-
-_DENIED_BASENAMES_ANYWHERE: frozenset[str] = frozenset(
-    d for d in _DENIED_HOME_SUBDIRS if "/" not in d
-)
-
-_DENIED_FILENAME_PATTERNS: tuple[str, ...] = (
-    ".env",
-    ".env.*",
-    "*.pem",
-    "*.key",
-    "id_rsa*",
-    "id_ed25519*",
-    "*.p12",
-    "*.keychain*",
-    ".netrc",
-    ".npmrc",
-    ".pypirc",
-    "credentials",
-    "credentials.json",
-    "*.mobileprovision",
-)
 
 _EXEC_SUFFIXES: frozenset[str] = frozenset(
     {
@@ -326,10 +293,6 @@ def resolve_user_path(
 
 def credential_directories() -> tuple[Path, ...]:
     return _denied_dirs()
-
-
-def credential_name_rules() -> tuple[tuple[str, ...], tuple[str, ...]]:
-    return tuple(sorted(_DENIED_BASENAMES_ANYWHERE)), _DENIED_FILENAME_PATTERNS
 
 
 def credential_exclude_globs() -> tuple[str, ...]:

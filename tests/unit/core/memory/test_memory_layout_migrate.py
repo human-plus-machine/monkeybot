@@ -231,3 +231,24 @@ def test_migrate_host_memory_volume_warns_when_rmdir_fails(
         and "Directory not empty" in record.message
         for record in caplog.records
     )
+
+
+def test_migrate_uses_advisory_flock_and_skips_when_held(tmp_path: Path) -> None:
+    import fcntl
+
+    agent = tmp_path / "locked"
+    _write_agent(agent)
+    lock_path = agent / ".memory-layout-migrate.lock"
+    with lock_path.open("a+b") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            skipped = migrate_agent_memory_layout(agent)
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+    assert skipped["moved"] is False
+    assert skipped["action"] == "skipped_locked"
+
+    migrated = migrate_agent_memory_layout(agent)
+    assert migrated["moved"] is True
+    assert (agent / "memory" / "INDEX.md").is_file()

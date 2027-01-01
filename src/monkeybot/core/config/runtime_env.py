@@ -226,6 +226,7 @@ MODES_DIFF_KEY = "modes.*"
 PLANS_DIFF_KEY = "plans.*"
 COMMANDS_DIFF_KEY = "commands.*"
 REALTIME_MODEL_DIFF_KEY = "realtime.model.*"
+TRANSCRIPT_ENABLED_DIFF_KEY = "runtime.transcript_enabled"
 
 RETIRED_TOOLS_KEYS: frozenset[str] = frozenset(
     {
@@ -421,7 +422,6 @@ def reset_runtime_env_state_for_tests() -> None:
     global _web_search_backend_env_warned, _web_search_max_results_env_warned
     global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
     global _computer_tools_env_warned
-    from monkeybot.core.config.settings import reset_transcript_enabled_cache_for_tests
     from monkeybot.core.config.snapshot import reset_snapshot_state_for_tests
 
     _yaml_only_model_env_warned = False
@@ -437,7 +437,6 @@ def reset_runtime_env_state_for_tests() -> None:
     _computer_tools_env_warned = False
     _retired_sections_warned.clear()
     reset_snapshot_state_for_tests()
-    reset_transcript_enabled_cache_for_tests()
 
 
 def _deep_merge(base: dict[str, Any], overlay: dict[str, Any]) -> dict[str, Any]:
