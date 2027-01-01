@@ -138,7 +138,14 @@ def test_send_router_targets_the_chat_daemon(monkeypatch: pytest.MonkeyPatch) ->
 
     def connect(name: str, timeout: float = 5.0):
         seen["name"] = name
-        return type("Conn", (), {"close": lambda self: None})(), "tok"
+        return (
+            type(
+                "Conn",
+                (),
+                {"settimeout": lambda self, value: None, "close": lambda self: None},
+            )(),
+            "tok",
+        )
 
     def request(connection: object, token: object, req: object):
         seen["req"] = req
@@ -186,6 +193,35 @@ def test_send_router_applies_response_timeout(monkeypatch: pytest.MonkeyPatch) -
     assert seen["timeout"] == 60
     assert seen["req"] == {"method": "Page.captureScreenshot"}
     assert seen["closed"] is True
+
+
+def test_send_router_scales_timeout_for_large_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    import browser_harness.helpers as helpers
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(chat_context, "_router_installed", False)
+    monkeypatch.setattr(helpers, "_monkeybot_send_routed", False, raising=False)
+
+    class Conn:
+        def settimeout(self, value: float) -> None:
+            seen["timeout"] = value
+
+        def close(self) -> None:
+            return None
+
+    def connect(name: str, timeout: float = 5.0):
+        return Conn(), "tok"
+
+    def request(connection: object, token: object, req: object):
+        return {"result": {}}
+
+    monkeypatch.setattr(chat_context._harness_ipc, "connect", connect)
+    monkeypatch.setattr(chat_context._harness_ipc, "request", request)
+    chat_context.install_send_router()
+    helpers._send(
+        {"method": "Runtime.evaluate", "params": {"data": "x" * (2 << 20)}}, response_timeout=10
+    )
+    assert seen["timeout"] == 12
 
 
 def test_send_router_reports_ipc_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -366,12 +402,30 @@ def test_app_tab_limit_uses_code_and_scope() -> None:
     assert reg.cap_error_payload()["scope"] == "chat"
 
 
-def test_registered_tools_run_async() -> None:
+def test_registered_tools_run_async(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
+    from browser_mcp import backend
     from browser_mcp.server import mcp
 
     tools = mcp._tool_manager.list_tools()
     assert tools
     assert all(tool.is_async and inspect.iscoroutinefunction(tool.fn) for tool in tools)
+
+    seen: dict[str, int] = {}
+
+    class Helpers:
+        def page_info(self) -> dict[str, object]:
+            seen["worker"] = threading.get_ident()
+            return {"url": "https://example.test", "title": "Example"}
+
+    monkeypatch.setattr(backend, "browser_harness", lambda: (Helpers(), None))
+
+    async def main() -> None:
+        seen["loop"] = threading.get_ident()
+        await mcp.call_tool("browser_page_info", {})
+
+    anyio.run(main)
+    assert seen["worker"] != seen["loop"]
 
 
 def test_async_entry_looks_up_context_off_the_event_loop() -> None:
@@ -384,7 +438,7 @@ def test_async_entry_looks_up_context_off_the_event_loop() -> None:
         seen["lookup"] = threading.get_ident()
         return original(None)
 
-    @app._public_tool
+    @app._async_tool_entry
     def probe() -> str:
         return "ok"
 
@@ -392,7 +446,7 @@ def test_async_entry_looks_up_context_off_the_event_loop() -> None:
         seen["loop"] = threading.get_ident()
         chat_context.context_for_call = wrapped  # type: ignore[method-assign]
         try:
-            await probe._async_entry()
+            await probe()
         finally:
             chat_context.context_for_call = original  # type: ignore[method-assign]
 

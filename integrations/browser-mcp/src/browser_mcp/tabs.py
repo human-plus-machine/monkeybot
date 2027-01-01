@@ -174,14 +174,23 @@ def runtime_value(response: dict[str, Any], expression: str) -> Any:
     return None
 
 
-def cdp_evaluate(helpers: Any, expression: str, session_id: str | None, await_promise: bool) -> Any:
-    response = helpers.cdp(
-        "Runtime.evaluate",
-        session_id=session_id,
-        expression=expression,
-        awaitPromise=await_promise,
-        returnByValue=True,
-    )
+def cdp_evaluate(
+    helpers: Any,
+    expression: str,
+    session_id: str | None,
+    await_promise: bool,
+    *,
+    response_timeout: float | None = None,
+) -> Any:
+    params: dict[str, Any] = {
+        "session_id": session_id,
+        "expression": expression,
+        "awaitPromise": await_promise,
+        "returnByValue": True,
+    }
+    if response_timeout is not None:
+        params["_response_timeout"] = response_timeout
+    response = helpers.cdp("Runtime.evaluate", **params)
     return runtime_value(response if isinstance(response, dict) else {}, expression)
 
 
@@ -216,7 +225,23 @@ class TabHandle:
     def target_id(self) -> str | None:
         return self.state.target_id if self.state else None
 
-    def evaluate(self, expression: str, await_promise: bool = True) -> Any:
+    def evaluate(
+        self,
+        expression: str,
+        await_promise: bool = True,
+        *,
+        response_timeout: float | None = None,
+    ) -> Any:
+        if response_timeout is not None and _has_helper(self.helpers, "cdp"):
+            if self.focused or self.state is None:
+                return cdp_evaluate(
+                    self.helpers,
+                    expression,
+                    None,
+                    await_promise,
+                    response_timeout=response_timeout,
+                )
+            return self._cdp_evaluate(expression, await_promise, response_timeout=response_timeout)
         if self.focused or self.state is None:
             return self.helpers.js(expression)
         if _has_helper(self.helpers, "cdp"):
@@ -225,17 +250,35 @@ class TabHandle:
             return self.helpers.js(expression, target_id=self.state.target_id)
         return self.helpers.js(expression)
 
-    def _cdp_evaluate(self, expression: str, await_promise: bool) -> Any:
+    def _cdp_evaluate(
+        self,
+        expression: str,
+        await_promise: bool,
+        *,
+        response_timeout: float | None = None,
+    ) -> Any:
         assert self.state is not None
         sid = registry().session_for(self.helpers, self.state)
         try:
-            return cdp_evaluate(self.helpers, expression, sid, await_promise)
+            return cdp_evaluate(
+                self.helpers,
+                expression,
+                sid,
+                await_promise,
+                response_timeout=response_timeout,
+            )
         except RuntimeError as exc:
             if not _session_gone(exc):
                 raise
             self.state.session_id = None
             sid = registry().session_for(self.helpers, self.state)
-            return cdp_evaluate(self.helpers, expression, sid, await_promise)
+            return cdp_evaluate(
+                self.helpers,
+                expression,
+                sid,
+                await_promise,
+                response_timeout=response_timeout,
+            )
 
     def cdp(self, method: str, **params: Any) -> Any:
         if not _has_helper(self.helpers, "cdp"):
