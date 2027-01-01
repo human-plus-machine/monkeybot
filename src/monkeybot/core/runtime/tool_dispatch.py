@@ -373,8 +373,8 @@ async def _resolve_inspector_decision(
 ) -> AsyncIterator[AgentEvent]:
     inspector_call = InspectorToolCall(call_id=call.call_id, name=call.name, args=dict(call.args))
     confirms = 0
+    approved_stamps: set[tuple[str | None, str]] = set()
     for insp in inspectors:
-        approved_here: set[tuple[str | None, str]] = set()
         while True:
             decision = await insp.check(inspector_call, ctx)
             if decision.kind == "allow":
@@ -398,7 +398,7 @@ async def _resolve_inspector_decision(
                 return
             grant_resource = decision.grant_key or resource_for_call(inspector_call)
             stamp = (decision.grant_kind, grant_resource)
-            if stamp in approved_here:
+            if stamp in approved_stamps:
                 break
             confirms += 1
             if confirms > 8:
@@ -466,7 +466,7 @@ async def _resolve_inspector_decision(
                 return
             outcome.allowed = True
             outcome.decision = "confirm_always" if payload.get("always") else "confirm_approved"
-            approved_here.add(stamp)
+            approved_stamps.add(stamp)
             grant_session_access(ctx, kind=decision.grant_kind, resource=grant_resource)
             if payload.get("always"):
                 grant_persist = (

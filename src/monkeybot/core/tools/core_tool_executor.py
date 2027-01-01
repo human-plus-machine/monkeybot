@@ -610,6 +610,7 @@ async def _run_inline_subagent_with_progress(
     cancelled: asyncio.Event | None = None,
     cancel_message: str | None = None,
     cancel_exit_reason: str = "cancelled",
+    on_started: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     accum = _SubagentDrainAccum()
     proc_holder: list[asyncio.subprocess.Process | None] = [None]
@@ -620,6 +621,30 @@ async def _run_inline_subagent_with_progress(
     rid = ctx.request_id if request_id is None else request_id
     cancel_event = ctx.cancelled if cancelled is None else cancelled
     cancel_text = _PARENT_CANCEL_TASK_ERR if cancel_message is None else cancel_message
+
+    started_published = False
+
+    async def _publish_started() -> None:
+        nonlocal started_published
+        if started_published:
+            return
+        started_published = True
+        await safe_publish(
+            pub,
+            SubagentStarted(
+                request_id=rid,
+                parent_call_id=call.call_id,
+                run_id=run_id,
+                child_thread_id=child_thread_id,
+                subagent_type=subagent_type,
+                task=task,
+                label=label,
+            ),
+            fail_count=fail_count,
+            run_id=run_id,
+        )
+        if on_started is not None:
+            on_started()
 
     async def _subprocess_exec(*cmd: str | bytes) -> asyncio.subprocess.Process:
         env = dict(os.environ)
@@ -638,6 +663,7 @@ async def _run_inline_subagent_with_progress(
         pgid_holder[0] = process_group_id(p.pid)
         if p.pid is not None:
             await run_fs(write_subagent_pid, scratch, p.pid)
+        await _publish_started()
         return p
 
     logger.info(
@@ -648,20 +674,6 @@ async def _run_inline_subagent_with_progress(
             subagent_type=subagent_type or "",
             parent_call_id=call.call_id,
         ),
-    )
-    await safe_publish(
-        pub,
-        SubagentStarted(
-            request_id=rid,
-            parent_call_id=call.call_id,
-            run_id=run_id,
-            child_thread_id=child_thread_id,
-            subagent_type=subagent_type,
-            task=task,
-            label=label,
-        ),
-        fail_count=fail_count,
-        run_id=run_id,
     )
     coalescer = AssistantDeltaCoalescer(
         publisher=pub,
@@ -676,6 +688,7 @@ async def _run_inline_subagent_with_progress(
     )
 
     async def _on_event(evt: AgentEvent) -> None:
+        await _publish_started()
         await coalescer.handle(evt)
 
     async def _drain() -> None:
@@ -686,6 +699,7 @@ async def _run_inline_subagent_with_progress(
             subprocess_exec=_subprocess_exec,
             on_event=_on_event,
         ):
+            await _publish_started()
             accum.record(evt)
 
     drain_task = asyncio.create_task(_drain())
@@ -766,6 +780,8 @@ async def _run_inline_subagent_with_progress(
             fail_count=fail_count,
             run_id=run_id,
         )
+        if on_started is not None:
+            on_started()
 
     assert payload is not None
     return payload

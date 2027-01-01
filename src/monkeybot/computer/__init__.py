@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from pathlib import Path
 
 from monkeybot.computer.approvals import Scope as AlwaysScope
 from monkeybot.computer.tools import (
@@ -70,7 +71,7 @@ def should_enable_computer_tools(cfg: RuntimeConfig | None = None) -> bool:
     return computer_tools_enabled_from_env(cfg) and sys.platform == "darwin"
 
 
-def build_computer_tools() -> list[CustomTool]:
+def build_computer_tools(*, home_root: Path | None = None) -> list[CustomTool]:
     return [
         ComputerOpenTool(),
         ComputerOpenURLTool(),
@@ -80,5 +81,5 @@ def build_computer_tools() -> list[CustomTool]:
         ComputerListDirTool(),
         ComputerFindTool(),
         ComputerMoveTool(),
-        ComputerTrashTool(),
+        ComputerTrashTool(home_root=home_root),
     ]

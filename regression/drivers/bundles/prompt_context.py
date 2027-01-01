@@ -9,7 +9,6 @@ from monkeybot.core.context import SkillRef, TurnContext, _discover_skills
 from monkeybot.core.context.project_context import load_project_instructions, repo_overview
 from regression.drivers.bundles.protocol import Bundle, RunCtx
 from regression.drivers.bundles.session import _mount_skills, _resolve_skills_path
-from regression.drivers.support.executor import _ObservedExecutor
 
 
 def apply_project_context(
@@ -28,15 +27,12 @@ def apply_project_context(
 
 
 def message_skills(
-    executor: Any,
     workdir: Path,
     merged: Mapping[str, Any],
     env: Mapping[str, str],
-) -> list[SkillRef]:
+) -> tuple[Path, list[SkillRef]]:
     skills_path = _resolve_skills_path(workdir, merged, env)
-    if isinstance(executor, _ObservedExecutor):
-        executor.retarget_skills(skills_path)
-    return _discover_skills(skills_path)
+    return skills_path, _discover_skills(skills_path)
 
 
 class _PromptContextBundle(Bundle):

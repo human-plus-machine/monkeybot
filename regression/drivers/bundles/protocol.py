@@ -32,6 +32,7 @@ class RunCtx:
     advertised: list[Any] | None = None
     catalog: tuple[str, ...] = ()
     executor: Any = None
+    executor_factory: Any = None
     backend: Any = None
     loop_store: Any = None
     todo_store: Any = None
@@ -54,7 +55,6 @@ class RunCtx:
     host_tools: list[Any] = field(default_factory=list)
     computer_inspector: Any = None
     approvals_persist: Any = None
-    huge_trash_root: Path | None = None
 
 
 class Bundle:

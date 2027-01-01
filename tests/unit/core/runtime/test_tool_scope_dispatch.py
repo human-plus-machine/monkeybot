@@ -144,3 +144,79 @@ async def test_unrestricted_scope_preserves_synthetic_test_context_behavior() ->
     ]
     assert [call.name for call in executor.calls] == ["read_file"]
     assert any(isinstance(e, TurnComplete) for e in events)
+
+
+@pytest.mark.asyncio
+async def test_inspector_chain_deduplicates_matching_confirm_stamps() -> None:
+    from monkeybot.core.runtime.events import ToolConfirmationRequestEvent
+    from monkeybot.core.runtime.tool_dispatch import (
+        _InspectorGateOutcome,
+        _resolve_inspector_decision,
+    )
+    from monkeybot.core.tools.inspector import Decision
+    from testkit.pending_bus import PresetPendingBus
+
+    class _ConfirmInspector:
+        def __init__(self, *, grant_kind: str | None = None, grant_key: str | None = None) -> None:
+            self._grant_kind = grant_kind
+            self._grant_key = grant_key
+            self.calls = 0
+
+        async def check(self, call: object, ctx: object) -> Decision:
+            del call, ctx
+            self.calls += 1
+            return Decision(
+                kind="confirm",
+                message="approve?",
+                grant_kind=self._grant_kind,
+                grant_key=self._grant_key,
+            )
+
+    class _DenyInspector:
+        async def check(self, call: object, ctx: object) -> Decision:
+            del call, ctx
+            return Decision(kind="deny", message="blocked")
+
+    call = ToolCall(call_id="c-dedup", name="computer_trash", args={"path": "/tmp/a"})
+    bus = PresetPendingBus()
+    ctx = dataclasses.replace(_ctx(), sse_bus=bus)
+
+    first = _ConfirmInspector()
+    second = _ConfirmInspector()
+    outcome = _InspectorGateOutcome()
+    prompts: list[ToolConfirmationRequestEvent] = []
+    async for ev in _resolve_inspector_decision(
+        call=call, ctx=ctx, inspectors=[first, second], outcome=outcome
+    ):
+        if isinstance(ev, ToolConfirmationRequestEvent):
+            prompts.append(ev)
+            bus.resolve_pending(ev.tool_call_id, {"approved": True})
+
+    assert outcome.allowed is True
+    assert len(prompts) == 1
+    assert first.calls == 2
+    assert second.calls == 1
+
+    distinct_a = _ConfirmInspector(grant_kind="command", grant_key="git")
+    distinct_b = _ConfirmInspector(grant_kind="path", grant_key="/tmp/out")
+    distinct_outcome = _InspectorGateOutcome()
+    distinct_prompts: list[ToolConfirmationRequestEvent] = []
+    async for ev in _resolve_inspector_decision(
+        call=call, ctx=ctx, inspectors=[distinct_a, distinct_b], outcome=distinct_outcome
+    ):
+        if isinstance(ev, ToolConfirmationRequestEvent):
+            distinct_prompts.append(ev)
+            bus.resolve_pending(ev.tool_call_id, {"approved": True})
+
+    assert distinct_outcome.allowed is True
+    assert len(distinct_prompts) == 2
+
+    deny_outcome = _InspectorGateOutcome()
+    async for ev in _resolve_inspector_decision(
+        call=call, ctx=ctx, inspectors=[_ConfirmInspector(), _DenyInspector()], outcome=deny_outcome
+    ):
+        if isinstance(ev, ToolConfirmationRequestEvent):
+            bus.resolve_pending(ev.tool_call_id, {"approved": True})
+
+    assert deny_outcome.allowed is False
+    assert deny_outcome.decision == "deny"

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from pathlib import Path
 from typing import Any
 
 from monkeybot.core.context import TurnContext
@@ -61,12 +60,9 @@ class _ObservedExecutor:
         self.calls.append(call)
         return await self._inner.execute(call=call, ctx=ctx)
 
-    def retarget_skills(self, skills_path: Path) -> None:
-        resolved = Path(skills_path).resolve()
-        if self._inner._skills_path == resolved:
-            return
-        self._inner._skills_path = resolved
-        self._inner._workspace._skills_root = resolved
+    async def rebuild(self, inner: CoreToolExecutor) -> None:
+        await self._inner.aclose()
+        self._inner = inner
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)

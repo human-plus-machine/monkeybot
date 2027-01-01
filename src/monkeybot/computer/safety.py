@@ -145,11 +145,16 @@ def require_macos() -> None:
         )
 
 
-def _expand_tilde(raw: str) -> Path:
+def _effective_home(home_root: Path | None = None) -> Path:
+    return (home_root if home_root is not None else Path.home()).resolve()
+
+
+def _expand_tilde(raw: str, *, home_root: Path | None = None) -> Path:
+    home = home_root if home_root is not None else Path.home()
     if raw == "~":
-        return Path.home()
+        return home
     if raw.startswith("~/"):
-        return Path.home() / raw[2:]
+        return home / raw[2:]
     return Path(raw)
 
 
@@ -170,8 +175,8 @@ def _app_home() -> Path | None:
         return None
 
 
-def _denied_dirs() -> tuple[Path, ...]:
-    home = Path.home().resolve()
+def _denied_dirs(*, home_root: Path | None = None) -> tuple[Path, ...]:
+    home = _effective_home(home_root)
     dirs = [(home / rel).resolve() for rel in _DENIED_HOME_SUBDIRS]
     app_home = _app_home()
     if app_home is not None:
@@ -204,8 +209,8 @@ def is_workspace_path(path: Path) -> bool:
     return path == root or is_within(path, root)
 
 
-def _allowed_roots() -> tuple[Path, ...]:
-    return (Path.home().resolve(),)
+def _allowed_roots(*, home_root: Path | None = None) -> tuple[Path, ...]:
+    return (_effective_home(home_root),)
 
 
 def is_within(candidate: Path, root: Path) -> bool:
@@ -227,14 +232,19 @@ def _check_filename_denied(path: Path) -> None:
             )
 
 
-def _check_denied_dirs(path: Path, *, allow_workspace: bool = False) -> None:
+def _check_denied_dirs(
+    path: Path,
+    *,
+    allow_workspace: bool = False,
+    home_root: Path | None = None,
+) -> None:
     workspace_root = _configured_workspace_root()
     under_workspace = bool(
         allow_workspace
         and workspace_root is not None
         and (path == workspace_root or is_within(path, workspace_root))
     )
-    for denied_root in _denied_dirs():
+    for denied_root in _denied_dirs(home_root=home_root):
         if (
             under_workspace
             and workspace_root is not None
@@ -266,20 +276,24 @@ def resolve_user_path(
     *,
     must_exist: bool = False,
     allow_workspace: bool = False,
+    home_root: Path | None = None,
 ) -> Path:
     if not raw or not raw.strip():
         raise ComputerToolError("validation", "path is required", "Pass a non-empty path.")
 
-    resolved = _expand_tilde(raw.strip()).resolve()
+    resolved = _expand_tilde(raw.strip(), home_root=home_root).resolve()
 
-    if not any(is_within(resolved, root) or resolved == root for root in _allowed_roots()):
+    if not any(
+        is_within(resolved, root) or resolved == root
+        for root in _allowed_roots(home_root=home_root)
+    ):
         raise ComputerToolError(
             "policy",
             f"Path is outside allowed locations: {resolved}",
             "computer_* tools only operate within the user's home directory.",
         )
 
-    _check_denied_dirs(resolved, allow_workspace=allow_workspace)
+    _check_denied_dirs(resolved, allow_workspace=allow_workspace, home_root=home_root)
     _check_filename_denied(resolved)
 
     if must_exist and not resolved.exists():
@@ -497,31 +511,41 @@ def _check_open_target(path: Path) -> None:
         check_workspace_document(path, allow_dir=True)
 
 
-def validate_open_path(raw: str, *, must_exist: bool = False) -> Path:
-    resolved = resolve_user_path(raw, must_exist=must_exist, allow_workspace=True)
+def validate_open_path(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> Path:
+    resolved = resolve_user_path(
+        raw, must_exist=must_exist, allow_workspace=True, home_root=home_root
+    )
     _check_open_target(resolved)
     return resolved
 
 
-def validate_browse_path(raw: str, *, must_exist: bool = False) -> Path:
-    return resolve_user_path(raw, must_exist=must_exist)
+def validate_browse_path(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> Path:
+    return resolve_user_path(raw, must_exist=must_exist, home_root=home_root)
 
 
-def validate_move_source(raw: str, *, must_exist: bool = False) -> tuple[Path, bool]:
-    src = resolve_user_path(raw, must_exist=must_exist, allow_workspace=True)
+def validate_move_source(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> tuple[Path, bool]:
+    src = resolve_user_path(raw, must_exist=must_exist, allow_workspace=True, home_root=home_root)
     exporting = is_workspace_path(src)
     if exporting:
         check_workspace_document(src, allow_dir=False)
     return src, exporting
 
 
-def validate_move_destination(raw: str) -> Path:
-    return resolve_user_path(raw, must_exist=False)
+def validate_move_destination(raw: str, *, home_root: Path | None = None) -> Path:
+    return resolve_user_path(raw, must_exist=False, home_root=home_root)
 
 
-def validate_trash_path(raw: str, *, must_exist: bool = False) -> Path:
-    resolved = resolve_user_path(raw, must_exist=must_exist)
-    check_trashable_cheap(resolved)
+def validate_trash_path(
+    raw: str, *, must_exist: bool = False, home_root: Path | None = None
+) -> Path:
+    resolved = resolve_user_path(raw, must_exist=must_exist, home_root=home_root)
+    check_trashable_cheap(resolved, home_root=home_root)
     return resolved
 
 
@@ -616,8 +640,8 @@ def _count_items(path: Path, cap: int) -> int:
     return count
 
 
-def check_trashable_cheap(path: Path) -> None:
-    home = Path.home().resolve()
+def check_trashable_cheap(path: Path, *, home_root: Path | None = None) -> None:
+    home = _effective_home(home_root)
     if path == home:
         raise ComputerToolError(
             "policy", "Refusing to trash the home directory.", "Pick a specific item."
@@ -634,8 +658,8 @@ def check_trashable_cheap(path: Path) -> None:
         )
 
 
-def check_trashable(path: Path) -> None:
-    check_trashable_cheap(path)
+def check_trashable(path: Path, *, home_root: Path | None = None) -> None:
+    check_trashable_cheap(path, home_root=home_root)
     if _count_items(path, _TRASH_MAX_ITEMS) > _TRASH_MAX_ITEMS:
         raise ComputerToolError(
             "policy",
@@ -644,10 +668,10 @@ def check_trashable(path: Path) -> None:
         )
 
 
-def trash_path(path: Path) -> Path:
-    check_trashable(path)
+def trash_path(path: Path, *, home_root: Path | None = None) -> Path:
+    check_trashable(path, home_root=home_root)
 
-    home_trash = (Path.home() / ".Trash").resolve()
+    home_trash = (_effective_home(home_root) / ".Trash").resolve()
     home_trash.mkdir(exist_ok=True)
     dest = home_trash / path.name
     if dest.exists():
@@ -685,10 +709,12 @@ def _policy_only(check: Callable[[], object]) -> ComputerToolError | None:
     return None
 
 
-def _precheck_open(args: dict[str, object]) -> ComputerToolError | None:
+def _precheck_open(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
     path = _str_arg(args, "path")
     if path is not None:
-        err = _policy_only(lambda: validate_open_path(path, must_exist=False))
+        err = _policy_only(lambda: validate_open_path(path, must_exist=False, home_root=home_root))
         if err is not None:
             return err
     app = _str_arg(args, "app")
@@ -697,59 +723,74 @@ def _precheck_open(args: dict[str, object]) -> ComputerToolError | None:
     return None
 
 
-def _precheck_open_url(args: dict[str, object]) -> ComputerToolError | None:
+def _precheck_open_url(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    del home_root
     url = _str_arg(args, "url")
     if url is None:
         return None
     return _policy_only(lambda: validate_url(url))
 
 
-def _precheck_open_app(args: dict[str, object]) -> ComputerToolError | None:
+def _precheck_open_app(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
+    del home_root
     app = _str_arg(args, "app")
     if app is None:
         return None
     return _policy_only(lambda: check_app_name_allowed(app))
 
 
-def _precheck_browse(args: dict[str, object]) -> ComputerToolError | None:
+def _precheck_browse(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
     path = _str_arg(args, "path")
     if path is None:
         return None
-    return _policy_only(lambda: validate_browse_path(path, must_exist=False))
+    return _policy_only(lambda: validate_browse_path(path, must_exist=False, home_root=home_root))
 
 
-def _precheck_move(args: dict[str, object]) -> ComputerToolError | None:
+def _precheck_move(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
     src = _str_arg(args, "path")
     if src is not None:
-        err = _policy_only(lambda: validate_move_source(src, must_exist=False))
+        err = _policy_only(lambda: validate_move_source(src, must_exist=False, home_root=home_root))
         if err is not None:
             return err
     dest = _str_arg(args, "destination")
     if dest is not None:
-        return _policy_only(lambda: validate_move_destination(dest))
+        return _policy_only(lambda: validate_move_destination(dest, home_root=home_root))
     return None
 
 
-def _precheck_trash(args: dict[str, object]) -> ComputerToolError | None:
+def _precheck_trash(
+    args: dict[str, object], *, home_root: Path | None = None
+) -> ComputerToolError | None:
     path = _str_arg(args, "path")
     if path is None:
         return None
-    return _policy_only(lambda: validate_trash_path(path, must_exist=False))
+    return _policy_only(lambda: validate_trash_path(path, must_exist=False, home_root=home_root))
 
 
-_TOOL_POLICY_PRECHECKS: dict[str, Callable[[dict[str, object]], ComputerToolError | None]] = {
-    "computer_open": _precheck_open,
-    "computer_open_url": _precheck_open_url,
-    "computer_open_app": _precheck_open_app,
-    "computer_list_dir": _precheck_browse,
-    "computer_find": _precheck_browse,
-    "computer_move": _precheck_move,
-    "computer_trash": _precheck_trash,
-}
-
-
-def precheck_policy(tool: str, args: dict[str, object]) -> ComputerToolError | None:
-    precheck = _TOOL_POLICY_PRECHECKS.get(tool)
-    if precheck is None:
-        return None
-    return precheck(args)
+def precheck_policy(
+    tool: str,
+    args: dict[str, object],
+    *,
+    home_root: Path | None = None,
+) -> ComputerToolError | None:
+    if tool == "computer_open":
+        return _precheck_open(args, home_root=home_root)
+    if tool == "computer_open_url":
+        return _precheck_open_url(args, home_root=home_root)
+    if tool == "computer_open_app":
+        return _precheck_open_app(args, home_root=home_root)
+    if tool in ("computer_list_dir", "computer_find"):
+        return _precheck_browse(args, home_root=home_root)
+    if tool == "computer_move":
+        return _precheck_move(args, home_root=home_root)
+    if tool == "computer_trash":
+        return _precheck_trash(args, home_root=home_root)
+    return None
