@@ -185,11 +185,6 @@ async def iter_sse_frames(resp: httpx.Response) -> AsyncIterator[SseFrame]:
         yield SseFrame(data="\n".join(data_lines), event_id=event_id)
 
 
-async def iter_sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
-    async for frame in iter_sse_frames(resp):
-        yield frame.data
-
-
 class ChatSessionController:
     turn_based: bool = True
 

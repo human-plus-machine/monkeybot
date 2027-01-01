@@ -8,7 +8,7 @@ import yaml
 
 from monkeybot_cli.compat import COMPATIBLE_CORE_RANGE
 from monkeybot_cli.scaffold import (
-    monkeybot_dep_for_provider,
+    monkeybot_requirement,
     run_new,
     run_refresh,
     write_agent_pyproject,
@@ -208,17 +208,20 @@ def test_run_refresh_requires_existing_agent(tmp_path: Path) -> None:
         run_refresh(dest=tmp_path)
 
 
-def test_monkeybot_dep_for_provider_aliases() -> None:
-    assert monkeybot_dep_for_provider("openai") == f"monkeybot[openai]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider("anthropic") == f"monkeybot[claude]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider("aws_bedrock") == f"monkeybot[bedrock]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider(None) == f"monkeybot[gemini]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider("fake") == f"monkeybot{COMPATIBLE_CORE_RANGE}"
+def test_monkeybot_requirement_provider_aliases() -> None:
+    assert monkeybot_requirement(provider="openai") == f"monkeybot[openai]{COMPATIBLE_CORE_RANGE}"
+    assert (
+        monkeybot_requirement(provider="anthropic") == f"monkeybot[claude]{COMPATIBLE_CORE_RANGE}"
+    )
+    assert (
+        monkeybot_requirement(provider="aws_bedrock")
+        == f"monkeybot[bedrock]{COMPATIBLE_CORE_RANGE}"
+    )
+    assert monkeybot_requirement(provider=None) == f"monkeybot[gemini]{COMPATIBLE_CORE_RANGE}"
+    assert monkeybot_requirement(provider="fake") == f"monkeybot{COMPATIBLE_CORE_RANGE}"
 
 
 def test_monkeybot_requirement_dedupes_provider_in_extras() -> None:
-    from monkeybot_cli.scaffold import monkeybot_requirement
-
     dep = monkeybot_requirement(provider="openai", extras=["openai", "postgres"])
     assert dep == f"monkeybot[openai,postgres]{COMPATIBLE_CORE_RANGE}"
 

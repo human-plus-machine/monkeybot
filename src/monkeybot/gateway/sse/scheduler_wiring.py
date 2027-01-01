@@ -4,7 +4,7 @@ import logging
 import time
 
 from monkeybot.core.config.snapshot import current_env_or_none
-from monkeybot.core.persistence.backends import SessionTurnLockStore, StorageBackend
+from monkeybot.core.persistence.backends import SessionTurnLockStore
 from monkeybot.core.types.content_blocks import ContentBlock
 from monkeybot.gateway.sse.loop_port import LoopPort
 from monkeybot.gateway.sse.session_bus import SessionAlreadyExistsError, SessionRegistry
@@ -23,15 +23,6 @@ class StorageSessionBusyChecker:
 
     async def is_busy_async(self, session_id: str) -> bool:
         return await self._turn_locks.is_busy(session_id)
-
-
-class GatewaySessionBusyChecker:
-    def __init__(self, registry: SessionRegistry) -> None:
-        self._registry = registry
-
-    def is_busy(self, session_id: str) -> bool:
-        bus = self._registry.get(session_id)
-        return bus is not None and bus.current_request_id is not None
 
 
 class GatewaySessionEnsurer:

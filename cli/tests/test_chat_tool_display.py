@@ -69,7 +69,11 @@ def test_tool_finished_preserves_command_on_success(capsys: pytest.CaptureFixtur
     activity = _TurnActivity()
 
     async def _run_flow() -> None:
-        await activity.tool_started("run_command", "run_command", {"command": "git diff"})
+        await activity.tool_started(
+            "run_command",
+            display=tool_display("run_command", "run_command", {"command": "git diff"}),
+            prefix=tool_spinner_prefix("run_command", "run_command", {"command": "git diff"}),
+        )
         await activity.tool_finished("run_command")
 
     _run(_run_flow())
@@ -81,7 +85,11 @@ def test_tool_finished_preserves_command_on_error(capsys: pytest.CaptureFixture[
     activity = _TurnActivity()
 
     async def _run_flow() -> None:
-        await activity.tool_started("run_command", "run_command", {"argv": ["npm", "test"]})
+        await activity.tool_started(
+            "run_command",
+            display=tool_display("run_command", "run_command", {"argv": ["npm", "test"]}),
+            prefix=tool_spinner_prefix("run_command", "run_command", {"argv": ["npm", "test"]}),
+        )
         await activity.tool_finished("run_command", error="exit code 1")
 
     _run(_run_flow())
@@ -93,10 +101,11 @@ def test_task_tool_finished_shows_subagent_label(capsys: pytest.CaptureFixture[s
     activity = _TurnActivity()
 
     async def _run_flow() -> None:
+        args: dict[str, object] = {"task": "investigate", "subagent_type": "explore"}
         await activity.tool_started(
             "task",
-            "task",
-            {"task": "investigate", "subagent_type": "explore"},
+            display=tool_display("task", "task", args),
+            prefix=tool_spinner_prefix("task", "task", args),
         )
         await activity.tool_finished("task")
 
@@ -115,7 +124,11 @@ def test_verbose_prints_full_tool_result(capsys: pytest.CaptureFixture[str]) -> 
     long_result = "line one\n" + ("y" * 300)
 
     async def _run_flow() -> None:
-        await activity.tool_started("run_command", "run_command", {"command": "echo"})
+        await activity.tool_started(
+            "run_command",
+            display=tool_display("run_command", "run_command", {"command": "echo"}),
+            prefix=tool_spinner_prefix("run_command", "run_command", {"command": "echo"}),
+        )
         await activity.tool_finished("run_command", verbose=True, result=long_result)
 
     _run(_run_flow())
@@ -128,7 +141,11 @@ def test_verbose_prints_full_subagent_result(capsys: pytest.CaptureFixture[str])
     long_result = "z" * 120
 
     async def _run_flow() -> None:
-        await activity.tool_started("task", "task", {"task": "do work"})
+        await activity.tool_started(
+            "task",
+            display=tool_display("task", "task", {"task": "do work"}),
+            prefix=tool_spinner_prefix("task", "task", {"task": "do work"}),
+        )
         await activity.tool_finished("task", verbose=True, result=long_result)
 
     _run(_run_flow())

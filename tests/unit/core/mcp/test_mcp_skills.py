@@ -5,6 +5,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -40,25 +41,28 @@ def _make_fake_skills_session(
         input_schema={"type": "object", "properties": {"workspace_id": {"type": "string"}}},
     )
 
-    async def _list_skills() -> dict[str, object]:
-        return {
-            "skills": [
-                {
-                    "uri": "skill://spaces/space-todos",
-                    "name": "space-todos",
-                    "description": "Manage space to-dos",
-                    "files": [
-                        {
-                            "path": "SKILL.md",
-                            "uri": "skill://spaces/space-todos/SKILL.md",
-                            "mimeType": "text/markdown",
-                            "size": len(skill_markdown.encode("utf-8")),
-                            "digest": digest,
-                        }
-                    ],
-                }
-            ]
-        }
+    skill_payload: dict[str, object] = {
+        "uri": "skill://spaces/space-todos",
+        "name": "space-todos",
+        "description": "Manage space to-dos",
+        "files": [
+            {
+                "path": "SKILL.md",
+                "uri": "skill://spaces/space-todos/SKILL.md",
+                "mimeType": "text/markdown",
+                "size": len(skill_markdown.encode("utf-8")),
+                "digest": digest,
+            }
+        ],
+    }
+
+    async def _send_request(req: Any, _adapter: Any = None) -> dict[str, object]:
+        method = getattr(req, "method", None)
+        if method == "skills/list":
+            return {"skills": [skill_payload]}
+        if method == "skills/get":
+            return {"skill": skill_payload}
+        raise ValueError(f"Unexpected MCP request method: {method}")
 
     async def _read_resource(uri: str) -> SimpleNamespace:
         assert uri == "skill://spaces/space-todos/SKILL.md"
@@ -76,7 +80,7 @@ def _make_fake_skills_session(
         server_capabilities=caps,
         initialize=AsyncMock(return_value=None),
         list_tools=AsyncMock(return_value=SimpleNamespace(tools=[tool])),
-        list_skills=_list_skills,
+        send_request=_send_request,
         read_resource=AsyncMock(side_effect=_read_resource),
     )
 

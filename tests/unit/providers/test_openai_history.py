@@ -12,7 +12,7 @@ from monkeybot.core.types.content_blocks import (
     ToolRequest,
     ToolResponse,
 )
-from monkeybot.providers.openai import _messages_to_openai
+from monkeybot.providers._openai_compat import messages_to_openai
 from testkit.conversations import (
     typed_messages_four_turn,
     typed_messages_four_turn_image_tool_result,
@@ -58,7 +58,7 @@ async def test_openai_fan_out_writes_two_tool_rows() -> None:
             ToolResponse(id="y", tool_name="echo", result=[Text(text="b")]),
         ],
     )
-    _sys, rows = await _messages_to_openai([msg])
+    _sys, rows = await messages_to_openai([msg])
     assert _sys is None
     assert rows[-2]["role"] == "tool"
     assert rows[-2]["tool_call_id"] == "x"
@@ -74,7 +74,7 @@ async def test_openai_assistant_text_and_toolrequest() -> None:
             ToolRequest(id="c1", name="echo", args={"x": 1}),
         ],
     )
-    _sys, rows = await _messages_to_openai([m])
+    _sys, rows = await messages_to_openai([m])
     assert rows == [
         {
             "role": "assistant",
@@ -98,7 +98,7 @@ async def test_openai_assistant_toolrequest_only() -> None:
         role="assistant",
         content=[ToolRequest(id="c2", name="ls", args={})],
     )
-    _sys, rows = await _messages_to_openai([m])
+    _sys, rows = await messages_to_openai([m])
     assert len(rows) == 1
     row = rows[0]
     assert row["role"] == "assistant"
@@ -122,7 +122,7 @@ async def test_openai_skips_thinking_blocks() -> None:
             ToolRequest(id="c1", name="run_command", args={"argv": ["ls"]}),
         ],
     )
-    _sys, rows = await _messages_to_openai([m])
+    _sys, rows = await messages_to_openai([m])
     assert rows == [
         {
             "role": "assistant",
@@ -408,7 +408,7 @@ async def test_openai_user_file_only_message() -> None:
 
 async def test_openai_canonical_four_turn() -> None:
     msgs = typed_messages_four_turn()
-    _sys, rows = await _messages_to_openai(msgs)
+    _sys, rows = await messages_to_openai(msgs)
     assert _sys is None
     assert len(rows) == 4
     assert rows[0] == {"role": "user", "content": "hi"}
@@ -443,7 +443,7 @@ async def test_openai_token_count_bounded_for_promoted_image() -> None:
 
 async def test_openai_canonical_four_turn_image_tool_result_inserts_promoted_row() -> None:
     msgs = typed_messages_four_turn_image_tool_result()
-    _sys, rows = await _messages_to_openai(msgs)
+    _sys, rows = await messages_to_openai(msgs)
     assert [r["role"] for r in rows] == ["user", "assistant", "tool", "user", "assistant"]
     assert rows[2]["tool_call_id"] == "c1"
     assert rows[3]["content"] == [
@@ -455,7 +455,7 @@ async def test_openai_canonical_four_turn_image_tool_result_inserts_promoted_row
 
 async def test_openai_tool_only_assistant() -> None:
     msgs = typed_messages_turn_2b_tool_only()
-    _sys, rows = await _messages_to_openai(msgs)
+    _sys, rows = await messages_to_openai(msgs)
     assert _sys is None
     assert len(rows) == 1
     row = rows[0]

@@ -326,10 +326,6 @@ def monkeybot_requirement(
     return f"monkeybot{COMPATIBLE_CORE_RANGE}"
 
 
-def monkeybot_dep_for_provider(provider: str | None) -> str:
-    return monkeybot_requirement(provider=provider)
-
-
 def write_agent_pyproject(
     dest: Path,
     *,

@@ -13,7 +13,7 @@ from monkeybot.core.config import runtime_env
 def _reset_runtime_env(monkeypatch: pytest.MonkeyPatch) -> None:
     runtime_env.reset_runtime_env_state_for_tests()
     monkeypatch.delenv("MONKEYBOT_CONFIG", raising=False)
-    env_before = {k: os.environ.get(k) for k in runtime_env._ENV_MAP.values()}
+    env_before = {k: os.environ.get(k) for k in runtime_env.ENV_MAP.values()}
     for key in runtime_env.YAML_ONLY_ENV_KEYS:
         os.environ.pop(key, None)
     yield

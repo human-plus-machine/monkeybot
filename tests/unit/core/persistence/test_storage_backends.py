@@ -236,15 +236,6 @@ def test_factory_postgres_scheme_alias_without_asyncpg(monkeypatch: pytest.Monke
         create_storage_backend("postgres://localhost/db")
 
 
-def test_db_compat_module_reexports_sqlite() -> None:
-    import monkeybot.core.persistence.db as db_mod
-    import monkeybot.core.persistence.sqlite as sqlite_mod
-
-    assert db_mod.open_connection is sqlite_mod.open_connection
-    assert db_mod.apply_schema is sqlite_mod.apply_schema
-    assert db_mod.sqlite_path_from_db_url is sqlite_mod.sqlite_path_from_db_url
-
-
 def test_importing_backends_does_not_load_sqlite_impl() -> None:
     import monkeybot.core.persistence.backends as backends_mod
 

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from monkeybot.providers.huggingface import HuggingFaceProvider, _is_tool_unsupported_error
+from monkeybot.providers._openai_compat import is_tool_unsupported_error
+from monkeybot.providers.huggingface import HuggingFaceProvider
 
 
 def test_resolve_base_url_default_router() -> None:
@@ -49,12 +50,12 @@ def test_is_tool_unsupported_error_openai_status() -> None:
         "tools not supported",
         {"error": "tools not supported for this model"},
     )
-    assert _is_tool_unsupported_error(exc) is True
+    assert is_tool_unsupported_error(exc) is True
 
     auth_exc = _status_error(401, "unauthorized", {"error": "invalid token"})
-    assert _is_tool_unsupported_error(auth_exc) is False
+    assert is_tool_unsupported_error(auth_exc) is False
 
 
 def test_is_tool_unsupported_error_generic_message() -> None:
-    assert _is_tool_unsupported_error(RuntimeError("tool use unsupported on this model")) is True
-    assert _is_tool_unsupported_error(RuntimeError("rate limit exceeded")) is False
+    assert is_tool_unsupported_error(RuntimeError("tool use unsupported on this model")) is True
+    assert is_tool_unsupported_error(RuntimeError("rate limit exceeded")) is False
