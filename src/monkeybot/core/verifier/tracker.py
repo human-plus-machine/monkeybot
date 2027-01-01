@@ -68,10 +68,12 @@ class ProgressTracker:
         self._judge = judge
         self._by_thread: OrderedDict[str, _ThreadTrack] = OrderedDict()
 
-    def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.POST_TOOL, self.on_post_tool)
-        manager.register(HookEvent.AFTER_PROVIDER_RESPONSE, self.on_after_provider)
-        manager.register(HookEvent.POST_TURN, self.on_post_turn)
+    def register(self, manager: HookManager, *, priority: int = 0) -> None:
+        manager.register(HookEvent.POST_TOOL, self.on_post_tool, priority=priority)
+        manager.register(
+            HookEvent.AFTER_PROVIDER_RESPONSE, self.on_after_provider, priority=priority
+        )
+        manager.register(HookEvent.POST_TURN, self.on_post_turn, priority=priority)
 
     async def on_post_tool(self, payload: HookPayload) -> None:
         try:

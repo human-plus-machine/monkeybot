@@ -478,6 +478,30 @@ def test_protect_recent_count_covers_pinned_rows_in_tail_span() -> None:
     assert all(msg in window for msg in tail)
 
 
+def test_rebuild_matches_head_and_tail_by_row_id_across_distinct_objects() -> None:
+    original = [
+        Message(role="user", content=[Text(text="head")], row_id="r-head"),
+        Message(role="assistant", content=[Text(text="mid-1")], row_id="r-mid-1"),
+        Message(role="user", content=[Text(text="mid-2")], row_id="r-mid-2"),
+        Message(role="assistant", content=[Text(text="tail")], row_id="r-tail"),
+    ]
+    reloaded_original = [
+        Message(role=m.role, content=list(m.content), row_id=m.row_id) for m in original
+    ]
+    summary = Message(role="assistant", content=[Text(text="[Context Summary]: s")])
+
+    rebuilt = rebuild_compacted_history(
+        reloaded_original,
+        head=[original[0]],
+        summary=summary,
+        tail=[original[3]],
+    )
+    assert [m.row_id for m in rebuilt] == ["r-head", None, "r-tail"]
+    assert rebuilt[0] is reloaded_original[0]
+    assert rebuilt[1] is summary
+    assert rebuilt[2] is reloaded_original[3]
+
+
 def test_truncate_history_keeps_pinned_verdicts() -> None:
     messages = _msgs(10, chars=20)
     pinned = Message(

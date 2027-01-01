@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import shutil
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +28,9 @@ from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
 from regression.drivers.bundles.workspace import workspace_settings_for_env
 from regression.drivers.support.executor import _ObservedExecutor, _recording_executor, _shutdown
 from regression.drivers.support.paths import (
-    _GOAL_SKILL,
     _OFF_VALUES,
     _PATCH_FAIL_ENV,
+    _REPO,
     _SESSION_ID,
     _SESSION_ID_ENV,
 )
@@ -114,11 +113,24 @@ def _resolve_skills_path(workdir: Path, merged: Mapping[str, Any], env: Mapping[
     return resolve_agent_path(raw, workdir)
 
 
-def _mount_skills(workdir: Path) -> Path:
+_GOAL_SKILL_DIR = _REPO / "cli" / "src" / "monkeybot_cli" / "scaffold_defaults" / "goal"
+
+
+def _scenario_uses_slash_goal(scenario: Scenario) -> bool:
+    for message in scenario.messages:
+        stripped = message.strip()
+        if stripped == "/goal" or stripped.startswith(("/goal ", "/goal\t", "/goal\n")):
+            return True
+    return False
+
+
+def _mount_skills(workdir: Path, *, include_goal_skill: bool = False) -> Path:
     skills = workdir / "skills"
     if skills.exists():
         shutil.rmtree(skills)
     shutil.copytree(SKILLS_SOURCE, skills)
+    if include_goal_skill and _GOAL_SKILL_DIR.is_dir():
+        shutil.copytree(_GOAL_SKILL_DIR, skills / "goal")
     outside = workdir / "outside-skills"
     outside.mkdir()
     target = outside / "skill_target.txt"
@@ -128,15 +140,7 @@ def _mount_skills(workdir: Path) -> Path:
 
 
 def _apply_user_slash(ctx: TurnContext, message: str) -> TurnContext:
-    discovered = list(ctx.skills)
-    include_goal = ctx.scheduled_loops_available and all(
-        skill.name.lower() != "goal" for skill in discovered
-    )
-    lookup = [*discovered, _GOAL_SKILL] if include_goal else discovered
-    applied = apply_invoked_skill(replace(ctx, skills=lookup), message)
-    if include_goal:
-        return replace(applied, skills=discovered)
-    return applied
+    return apply_invoked_skill(ctx, message)
 
 
 def _scenario_extra(ctx: RunCtx) -> dict[str, Any]:
@@ -239,7 +243,7 @@ class _SessionBundle(Bundle):
             return
         if ctx.workspace is None:
             raise LoopDriverError("executor real needs a workspace directory")
-        _mount_skills(ctx.workdir)
+        _mount_skills(ctx.workdir, include_goal_skill=_scenario_uses_slash_goal(ctx.scenario))
         skills_path = _resolve_skills_path(ctx.workdir, ctx.merged, ctx.env)
         ctx.backend = SQLiteStorageBackend(f"sqlite:///{ctx.workdir / 'loops.db'}")
         await ctx.backend.open()

@@ -308,8 +308,11 @@ async def apply_pending_summary(
         return None
     _pending.pop(thread_id, None)
     summary = _finalize_summary_row(text, workspace_trailer)
+    original = (
+        current[: pending.cut] if all(msg.row_id for msg in pending.head) else pending.covered
+    )
     merged = rebuild_compacted_history(
-        pending.covered,
+        original,
         head=pending.head,
         summary=summary,
         tail=[],

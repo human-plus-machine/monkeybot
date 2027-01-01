@@ -19,6 +19,7 @@ from monkeybot.core.logging_utils import kv
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._openai_compat import (
     cached_async_openai,
+    configured_max_concurrency,
     count_input_tokens_tiktoken,
     openai_tools,
     stream_chat_completions_with_tool_fallback,
@@ -368,6 +369,7 @@ class OllamaProvider:
             ),
             extra_body=extra_body,
             max_request_bytes=_ollama_max_request_bytes(self._mode, self._base_url),
+            max_concurrency=configured_max_concurrency(),
             hints=hints,
         ):
             yield event

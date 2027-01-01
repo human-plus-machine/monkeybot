@@ -447,13 +447,18 @@ class ProviderJudge:
         *,
         model: ModelRef,
         timeout_s: float = _JUDGE_TIMEOUT_S,
+        prefer_injected_provider: bool = False,
     ) -> None:
         self._provider = provider
         self._model = model
         self._timeout_s = timeout_s
+        self._prefer_injected_provider = prefer_injected_provider
 
     async def verify(self, intent: object, evidence: EvidenceBundle) -> VerifierVerdict | None:
-        provider = evidence.provider or resolve_live_provider(self._provider)
+        if self._prefer_injected_provider:
+            provider = resolve_live_provider(self._provider) or evidence.provider
+        else:
+            provider = evidence.provider or resolve_live_provider(self._provider)
         model = resolve_live_model(self._model, evidence.model)
         if provider is None or not model:
             logger.warning(

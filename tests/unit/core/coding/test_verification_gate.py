@@ -17,7 +17,7 @@ from monkeybot.core.types.content_blocks import Text
 from monkeybot.todo_list.store import TodoListStore
 from testkit.context import _ctx
 from testkit.executors import RecordingExecutor
-from testkit.history import HookFakeHistory as FakeHistory
+from testkit.history import FakeHistory
 from testkit.inspectors import AllowInspector
 from testkit.provider import CapturingProvider
 

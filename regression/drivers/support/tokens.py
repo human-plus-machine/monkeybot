@@ -19,7 +19,6 @@ from monkeybot.core.types.content_blocks import (
 from regression.drivers.bundles.protocol import LoopDriverError
 from regression.drivers.support.paths import (
     _GRANT_ROOT_TOKEN,
-    _JUDGE_SYSTEM_PREFIX,
     _REPO,
     _REPO_ROOT_TOKEN,
     _RESULT_FIELD_TOKENS,
@@ -28,7 +27,6 @@ from regression.drivers.support.paths import (
 from regression.schema.events import HangEvent, RaiseEvent, to_provider_event
 from regression.schema.scenario import Scenario
 from testkit.provider import ScriptedProvider
-from testkit.verifier import ScriptedJudge
 
 
 def _expand_tokens(text: str, tokens: Mapping[str, str]) -> str:
@@ -201,47 +199,6 @@ class _ResultTokenProvider(ScriptedProvider):
             yield event
 
 
-class _JudgeScriptProvider(_ResultTokenProvider):
-    def __init__(
-        self,
-        turns: Sequence[Sequence[Any]],
-        judge: ScriptedJudge,
-        *,
-        name: str = "fake",
-    ) -> None:
-        super().__init__(turns, name=name)
-        self._judge = judge
-
-    async def stream(
-        self,
-        messages: Sequence[Any],
-        tools: Sequence[Any],
-        *,
-        model: str,
-        thinking_budget: int | None = None,
-        hints: Any = None,
-        vertex_google_search: bool = False,
-    ) -> Any:
-        if _is_judge_request(messages):
-            async for event in self._judge.stream(
-                messages,
-                tools,
-                model=model,
-                thinking_budget=thinking_budget,
-            ):
-                yield event
-            return
-        async for event in super().stream(
-            messages,
-            tools,
-            model=model,
-            thinking_budget=thinking_budget,
-            hints=hints,
-            vertex_google_search=vertex_google_search,
-        ):
-            yield event
-
-
 def _message_text(message: object) -> str:
     content = getattr(message, "content", ())
     parts: list[str] = []
@@ -275,15 +232,6 @@ def _tool_block_text(block: object) -> str:
         base = f"toolResponse {block.id} {block.tool_name}"
         return f"{base} {inner}".rstrip()
     return ""
-
-
-def _is_judge_request(messages: Sequence[Any]) -> bool:
-    if not messages:
-        return False
-    first = messages[0]
-    if getattr(first, "role", None) != "system":
-        return False
-    return _message_text(first).lstrip().startswith(_JUDGE_SYSTEM_PREFIX)
 
 
 def _script_turns(

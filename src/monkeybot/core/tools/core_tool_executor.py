@@ -34,6 +34,7 @@ from monkeybot.core.attachments.store import (
     sniff_mime,
 )
 from monkeybot.core.coding.diagnostics import DiagnosticsService
+from monkeybot.core.config.cache_registry import register_config_cache_invalidator
 from monkeybot.core.config.settings import SubagentConfig, get_subagent_settings
 from monkeybot.core.config.snapshot import RuntimeConfig, env_value_or_current
 from monkeybot.core.context import (
@@ -76,6 +77,8 @@ from monkeybot.core.persistence.backends import RunStore, ScheduledLoopStore
 from monkeybot.core.persistence.runs import make_run_id
 from monkeybot.core.persistence.scheduled_loops import KIND_GOAL, KIND_LOOP, ScheduledLoopCreate
 from monkeybot.core.runtime.events import (
+    ERROR_CODE_MAX_TURNS,
+    ERROR_CODE_SUBAGENT_CRASHED,
     AgentEvent,
     AssistantDelta,
     CredentialEgressBlockedEvent,
@@ -87,10 +90,8 @@ from monkeybot.core.runtime.events import (
     TurnComplete,
 )
 from monkeybot.core.runtime.loop import ToolExecutorPort
-from monkeybot.core.runtime.turn_loop import MAX_TURNS_ERROR
 from monkeybot.core.subagents.progress_publish import AssistantDeltaCoalescer, safe_publish
 from monkeybot.core.subagents.subagent_proto import (
-    SUBAGENT_EXIT_ERROR_PREFIX,
     SUBAGENT_STDOUT_LINE_LIMIT,
     SubagentEnvelope,
     normalize_sqlite_db_url,
@@ -313,6 +314,9 @@ def workspace_settings_from_config() -> WorkspaceSettings:
     )
 
 
+register_config_cache_invalidator(workspace_settings_from_config.cache_clear)
+
+
 def _is_under_spill_path(workspace_root: Path, rel_path: str) -> bool:
     s = str(rel_path).strip().replace("\\", "/").lstrip("/")
     if not s or ".." in s or s.startswith("~"):
@@ -437,9 +441,9 @@ class _SubagentDrainAccum:
         if maybe_complete is not None:
             self.turn_complete = maybe_complete
         if isinstance(evt, Error):
-            if evt.error == MAX_TURNS_ERROR:
+            if evt.error_code == ERROR_CODE_MAX_TURNS:
                 self.note_exit_reason("max_turns")
-            elif evt.error.startswith(SUBAGENT_EXIT_ERROR_PREFIX):
+            elif evt.error_code == ERROR_CODE_SUBAGENT_CRASHED:
                 self.note_exit_reason("crashed")
 
     def to_payload(

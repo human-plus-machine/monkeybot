@@ -117,13 +117,18 @@ class PathGrantInspector:
         grants_path: Path | None = None,
         sandbox_active: Callable[[], bool] | None = None,
         links_file: Path | None = None,
+        home_dir: Path | None = None,
     ) -> None:
         self._sandbox_active = sandbox_active
         self._workspace_root = workspace_root.resolve()
+        self._home_dir = home_dir.resolve() if home_dir is not None else None
         self._grants_cache = GrantStoreCache(grants_path) if grants_path is not None else None
         self._links_store = LinkedRootsStore(
             links_file if links_file is not None else default_links_file()
         )
+
+    def _resolve_home(self) -> Path | None:
+        return self._home_dir if self._home_dir is not None else _home()
 
     def _write_granted(self, folder: Path, ctx: TurnContext) -> bool:
         names = list(ctx.turn_write_path_grants)
@@ -145,7 +150,7 @@ class PathGrantInspector:
             return _CREDENTIAL_DENY
         if self._in_linked_root(resolved):
             return Decision(kind="allow")
-        home = _home()
+        home = self._resolve_home()
         if home is None or not (resolved == home or is_within(resolved, home)):
             return _OUTSIDE_HOME_DENY
         folder = resolved if resolved.is_dir() else resolved.parent
@@ -184,7 +189,7 @@ class PathGrantInspector:
             return Decision(kind="allow")
         if is_credential_path(resolved):
             return _CREDENTIAL_DENY
-        home = _home()
+        home = self._resolve_home()
         if home is None or not (resolved == home or is_within(resolved, home)):
             return _OUTSIDE_HOME_DENY
         return Decision(kind="allow")
@@ -252,7 +257,7 @@ class PathGrantInspector:
                     if self._sandbox_active is not None and self._sandbox_active():
                         return _SANDBOX_PATH_DENY
                     continue
-                home = _home()
+                home = self._resolve_home()
                 if home is None or not (resolved == home or is_within(resolved, home)):
                     continue
                 if self._sandbox_active is not None and self._sandbox_active():

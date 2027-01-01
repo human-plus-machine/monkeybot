@@ -26,8 +26,8 @@ class TodoListReminder:
         self._thread_cap = max(1, thread_cap)
         self._counts: WeakKeyDictionary[TodoListStore, OrderedDict[str, int]] = WeakKeyDictionary()
 
-    def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.PRE_TOOL, self.on_pre_tool)
+    def register(self, manager: HookManager, *, priority: int = 0) -> None:
+        manager.register(HookEvent.PRE_TOOL, self.on_pre_tool, priority=priority)
 
     async def on_pre_tool(self, payload: HookPayload) -> None:
         store = payload.ctx.todo_store

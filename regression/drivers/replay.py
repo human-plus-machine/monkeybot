@@ -5,7 +5,7 @@ import json
 import tempfile
 import time
 import warnings
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -39,7 +39,6 @@ from testkit.verifier import CLASSIFIER_ROWS_ENV, JUDGE_SCRIPT_ENV
 _REPLAY_DRIVERS = frozenset({"loop", "gateway"})
 _PROBE_REQUEST_ID = "lock-check"
 _TRANSCRIPT_WAIT_S = 5.0
-_SUMMARY_MARK = "Output exactly the Markdown structure"
 
 
 class ReplayDriverError(LoopDriverError): ...
@@ -138,7 +137,7 @@ def _checked_provider(cassette: Cassette, stale: list[str]) -> Iterator[None]:
             tools: Sequence[Any],
             **kwargs: Any,
         ) -> Any:
-            if _is_summary_request(messages):
+            if _is_summary_call(kwargs):
                 async for event in _summary_reply():
                     yield event
                 return
@@ -163,7 +162,7 @@ def _checked_gateway_provider(cassette: Cassette, stale: list[str]) -> Iterator[
         tools: Sequence[Any],
         **kwargs: Any,
     ) -> Any:
-        if _is_summary_request(messages):
+        if _is_summary_call(kwargs):
             async for event in _summary_reply():
                 yield event
             return
@@ -178,13 +177,8 @@ def _checked_gateway_provider(cassette: Cassette, stale: list[str]) -> Iterator[
         ScriptedProvider.stream = original  # type: ignore[method-assign]
 
 
-def _is_summary_request(messages: Sequence[Any]) -> bool:
-    for message in messages:
-        for block in getattr(message, "content", ()) or ():
-            text = getattr(block, "text", None)
-            if isinstance(text, str) and text.startswith(_SUMMARY_MARK):
-                return True
-    return False
+def _is_summary_call(kwargs: Mapping[str, Any]) -> bool:
+    return getattr(kwargs.get("hints"), "purpose", None) == "compaction_summary"
 
 
 async def _summary_reply() -> AsyncIterator[TextDelta | Done]:

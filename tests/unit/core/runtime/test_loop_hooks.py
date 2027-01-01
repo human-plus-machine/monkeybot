@@ -25,7 +25,7 @@ from monkeybot.core.types.content_blocks import ContentBlock, Text, ToolResponse
 from monkeybot.core.types.types_tools import ToolDef
 from testkit.context import _ctx
 from testkit.executors import RecordingExecutor
-from testkit.history import HookFakeHistory as FakeHistory
+from testkit.history import FakeHistory
 from testkit.inspectors import AllowInspector
 from testkit.provider import CapturingProvider
 

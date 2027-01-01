@@ -10,6 +10,7 @@ from monkeybot.core.llm.provider import (
 )
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._openai_compat import (
+    configured_max_concurrency,
     count_input_tokens_tiktoken,
     stream_chat_completions_with_tool_fallback,
     warm_openai_compat_connection,
@@ -18,6 +19,32 @@ from monkeybot.providers.request_budget import configured_request_byte_budget
 from monkeybot.providers.sampling import resolve_model_sampling
 
 _DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+_DEFAULT_MAX_CONCURRENCY = 4
+
+
+def is_nvidia_rate_limit_error(exc: BaseException) -> bool:
+    msg = str(exc).lower()
+    return any(
+        phrase in msg
+        for phrase in (
+            "resourceexhausted",
+            "worker local total request limit",
+        )
+    )
+
+
+def is_nvidia_server_error(exc: BaseException) -> bool:
+    try:
+        from openai import APIError, APIStatusError  # noqa: PLC0415
+
+        if isinstance(exc, APIStatusError):
+            return False
+        if isinstance(exc, APIError):
+            msg = str(getattr(exc, "message", None) or exc).lower()
+            return "internal server error" in msg
+    except ImportError:
+        pass
+    return False
 
 
 class NvidiaProvider:
@@ -100,6 +127,9 @@ class NvidiaProvider:
             max_tokens=self._max_tokens,
             reasoning_effort=self._reasoning_effort,
             max_request_bytes=configured_request_byte_budget(provider=self.name),
+            max_concurrency=configured_max_concurrency(default=_DEFAULT_MAX_CONCURRENCY),
+            rate_limit_classifier=is_nvidia_rate_limit_error,
+            server_error_classifier=is_nvidia_server_error,
             hints=hints,
         ):
             yield event

@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import os
 from pathlib import Path
 
+from monkeybot.core.git_env import sanitized_git_env
 from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 from monkeybot.core.subprocess_groups import (
     SUPPORTS_PROCESS_GROUPS,
@@ -17,18 +17,6 @@ logger = logging.getLogger(__name__)
 
 GIT_STATUS_TIMEOUT_S = 1.0
 _MAX_LISTED_PATHS = 5
-_GIT_REPO_ENV = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_COMMON_DIR",
-        "GIT_NAMESPACE",
-        "GIT_PREFIX",
-    }
-)
 
 
 def _display_path(raw: str) -> str:
@@ -72,10 +60,7 @@ def format_git_status(porcelain: str) -> str | None:
 
 
 def git_workspace_env() -> dict[str, str]:
-    env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
-    env["GIT_OPTIONAL_LOCKS"] = "0"
-    env["LC_ALL"] = "C"
-    return env
+    return sanitized_git_env()
 
 
 async def git_status_note(

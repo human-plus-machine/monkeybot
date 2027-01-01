@@ -876,6 +876,42 @@ def test_managed_runtime_retires_existing_dir_instead_of_rmtree(
     assert (retired[0] / "bin" / "python").read_text() == "#!/bin/sh\n# stale\n"
 
 
+def test_cleanup_retired_runtime_dirs_is_age_gated_and_tolerates_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    from monkeybot_cli.runtime_python import cleanup_retired_runtime_dirs
+
+    root = tmp_path / "runtimes"
+    root.mkdir()
+    fresh = root / ".memory-1.retired-fresh"
+    stale = root / ".memory-1.retired-stale"
+    locked = root / ".memory-1.retired-locked"
+    for d in (fresh, stale, locked):
+        d.mkdir()
+    now = time.time()
+    os.utime(fresh, (now - 60, now - 60))
+    os.utime(stale, (now - 200_000, now - 200_000))
+    os.utime(locked, (now - 200_000, now - 200_000))
+
+    real_rmtree = __import__("shutil").rmtree
+
+    def _flaky_rmtree(path: Path) -> None:
+        if Path(path) == locked:
+            raise OSError("busy")
+        real_rmtree(path)
+
+    monkeypatch.setattr("monkeybot_cli.runtime_python.shutil.rmtree", _flaky_rmtree)
+
+    removed = cleanup_retired_runtime_dirs(root, max_age_sec=86_400, now=now)
+    assert removed == [stale]
+    assert not stale.exists()
+    assert fresh.exists()
+    assert locked.exists()
+
+
 def test_managed_runtime_pins_the_running_core_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

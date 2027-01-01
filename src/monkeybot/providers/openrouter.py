@@ -10,6 +10,7 @@ from monkeybot.core.llm.provider import (
 )
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._openai_compat import (
+    configured_max_concurrency,
     count_input_tokens_tiktoken,
     stream_chat_completions_with_tool_fallback,
     warm_openai_compat_connection,
@@ -100,6 +101,7 @@ class OpenRouterProvider:
             max_tokens=self._max_tokens,
             reasoning_effort=self._reasoning_effort,
             max_request_bytes=configured_request_byte_budget(provider=self.name),
+            max_concurrency=configured_max_concurrency(),
             hints=hints,
         ):
             yield event

@@ -9,6 +9,10 @@ from typing import Any, Literal
 
 import yaml
 
+from monkeybot.core.config.cache_registry import (
+    invalidate_config_caches,
+    register_config_cache_invalidator,
+)
 from monkeybot.core.config.snapshot import current_env
 from monkeybot.core.tools.inspector import CommandTierConfigError
 
@@ -189,6 +193,9 @@ def cached_tool_output_policies() -> dict[str, ToolOutputBudget]:
     return load_tool_output_policies()
 
 
+register_config_cache_invalidator(cached_tool_output_policies.cache_clear)
+
+
 def register_mcp_tool_names(names: Iterable[str]) -> None:
     global _known_mcp_tools
     added = frozenset(n for n in names if n)
@@ -240,15 +247,6 @@ def validate_tool_output_budgets(
 def reset_tool_output_policy_cache_for_tests() -> None:
     cached_tool_output_policies.cache_clear()
     reset_mcp_tool_registry_for_tests()
-
-
-def invalidate_config_caches() -> None:
-    cached_tool_output_policies.cache_clear()
-    from monkeybot.core.tools.core_tool_executor import workspace_settings_from_config
-    from monkeybot.core.tools.spill_inventory import spill_budgets_from_window
-
-    workspace_settings_from_config.cache_clear()
-    spill_budgets_from_window.cache_clear()
 
 
 __all__ = [

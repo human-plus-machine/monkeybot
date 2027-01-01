@@ -30,6 +30,7 @@ from monkeybot_cli.runtime_python import (
     MANAGED_RUNTIME_SOURCE,
     MEMORY_PROBE,
     _probe,
+    cleanup_retired_runtime_dirs,
     resolve_runtime_python,
     run_probe,
 )
@@ -387,6 +388,7 @@ def run_doctor(args: argparse.Namespace) -> int:
         report.config_path = str(config_path.resolve())
 
     agent_root = resolve_agent_root(cwd=cwd, config_path=config_path)
+    cleanup_retired_runtime_dirs()
     layout = bootstrap_agent_layout(cwd=agent_root, config_path=config_path)
     _add_layout_checks(report, layout)
     if not args.json:

@@ -9,6 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from monkeybot.core.config.cache_registry import register_config_cache_invalidator
 from monkeybot.core.context.tool_shapers import (
     classify_content,
     shape_json,
@@ -77,6 +78,9 @@ def spill_budgets_from_window(window_tokens: int) -> SpillBudgets:
         inline_hard_cap=inline_hard_cap,
         summary_max_chars=summary_max_chars,
     )
+
+
+register_config_cache_invalidator(spill_budgets_from_window.cache_clear)
 
 
 def _line_count(text: str) -> int:

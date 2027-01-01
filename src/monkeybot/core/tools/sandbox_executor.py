@@ -68,7 +68,6 @@ class SandboxExecutor:
         self._jobs: SessionJobs = jobs or SessionJobs(max_jobs=max(1, config.max_background_jobs))
         if self._owns_session:
             self._session.bind_jobs(lambda: bool(self._jobs.running()))
-        self._lock = asyncio.Lock()
         self._allowed_commands: tuple[str, ...] = (
             tuple(allowed_commands) if allowed_commands is not None else tuple(ALLOWED_COMMANDS)
         )
@@ -320,15 +319,13 @@ class SandboxExecutor:
         return job
 
     async def get_status(self, job_id: str) -> BackgroundJob:
-        async with self._lock:
-            return await self._jobs.get_status(job_id)
+        return await self._jobs.get_status(job_id)
 
     async def read_output(self, job_id: str, cursor: int) -> tuple[str, int]:
         return await self._jobs.read_output(job_id, cursor)
 
     async def kill(self, job_id: str) -> BackgroundJob:
-        async with self._lock:
-            return await self._jobs.kill(job_id, reason="killed")
+        return await self._jobs.kill(job_id, reason="killed")
 
     async def aclose(self) -> list[BackgroundJob]:
         killed: list[BackgroundJob] = []

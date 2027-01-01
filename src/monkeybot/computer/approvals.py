@@ -125,16 +125,6 @@ def add_approval(path: Path, *, tool: str, resource: str, scope: Scope, created_
         _write_atomic(path, records)
 
 
-def remove_approval(path: Path, *, tool: str, resource: str) -> bool:
-    with _file_lock(path):
-        records = load_approvals(path)
-        remaining = [r for r in records if not (r.tool == tool and r.resource == resource)]
-        if len(remaining) == len(records):
-            return False
-        _write_atomic(path, remaining)
-        return True
-
-
 def to_permission_rules(records: list[ApprovalRecord]) -> list[tuple[str, str, str]]:
     triples: list[tuple[str, str, str]] = []
     for r in records:

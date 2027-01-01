@@ -5395,17 +5395,38 @@ async def test_task_exit_reason_is_completed_on_a_clean_child_run(
 async def test_task_exit_reason_distinguishes_max_turns_from_a_generic_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from monkeybot.core.runtime.events import Error
+    from monkeybot.core.runtime.events import (
+        ERROR_CODE_MAX_TURNS,
+        ERROR_CODE_SUBAGENT_CRASHED,
+        Error,
+    )
     from monkeybot.core.runtime.turn_loop import MAX_TURNS_ERROR
 
     max_turns = await _run_task_tool(
         tmp_path,
         monkeypatch,
-        child_events=[Error(request_id="r", error=MAX_TURNS_ERROR)],
+        child_events=[
+            Error(request_id="r", error=MAX_TURNS_ERROR, error_code=ERROR_CODE_MAX_TURNS)
+        ],
         args={"task": "do the thing"},
     )
     assert max_turns["ok"] is False
     assert max_turns["exit_reason"] == "max_turns"
+
+    crashed = await _run_task_tool(
+        tmp_path,
+        monkeypatch,
+        child_events=[
+            Error(
+                request_id="r",
+                error="subagent process exited with code 137",
+                error_code=ERROR_CODE_SUBAGENT_CRASHED,
+            )
+        ],
+        args={"task": "do the thing"},
+    )
+    assert crashed["ok"] is False
+    assert crashed["exit_reason"] == "crashed"
 
     other = await _run_task_tool(
         tmp_path,

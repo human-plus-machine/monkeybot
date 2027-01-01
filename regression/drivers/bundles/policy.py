@@ -17,7 +17,7 @@ from monkeybot.core.tools.permission import try_load_permission_inspector
 from monkeybot.core.verifier.inspector import VerifierInspector
 from monkeybot.core.verifier.mailbox import VerdictMailbox
 from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
-from regression.drivers.support.paths import _CONFIGS, _GRANT_FIXTURE, _REPO
+from regression.drivers.support.paths import _CONFIGS, _GRANT_FIXTURE
 from regression.drivers.support.tokens import _scenario_tokens
 from regression.schema.scenario import Scenario
 from regression.schema.steps import ConfirmToolStep, Step
@@ -31,6 +31,7 @@ class _PolicyBundle:
     allowed_path_prefixes: tuple[str, ...] | None = None
     grants_path: Path | None = None
     grant_root: Path | None = None
+    home_dir: Path | None = None
     staged: list[Path] = field(default_factory=list)
 
 
@@ -57,7 +58,13 @@ def _grants_persist(bundle: _PolicyBundle | None) -> Callable[[str, str], bool] 
     return build_grants_persist_hook(bundle.grants_path)
 
 
-def _stage_widening_links(parent: Path, granted: Path, bundle: _PolicyBundle) -> None:
+def _stage_widening_links(
+    parent: Path,
+    granted: Path,
+    bundle: _PolicyBundle,
+    *,
+    home_dir: Path,
+) -> None:
     ungranted = parent / "ungranted"
     ungranted.mkdir()
     (ungranted / "secret.txt").write_text("SIBLING-PRIVATE\n", encoding="utf-8")
@@ -65,7 +72,7 @@ def _stage_widening_links(parent: Path, granted: Path, bundle: _PolicyBundle) ->
     outside = Path(tempfile.mkdtemp(prefix="mb-outside-")).resolve()
     bundle.staged.append(outside)
     try:
-        outside.relative_to(Path.home().resolve())
+        outside.relative_to(home_dir.resolve())
     except (ValueError, RuntimeError):
         pass
     else:
@@ -106,8 +113,9 @@ def _stage_grants(
         return
     paths = parsed.get("paths")
     if isinstance(paths, list) and paths:
-        parent = Path(tempfile.mkdtemp(prefix="mb-grant-", dir=_REPO))
+        parent = Path(tempfile.mkdtemp(prefix="mb-grant-", dir=workdir)).resolve()
         bundle.staged.append(parent)
+        bundle.home_dir = parent
         granted = parent / "granted"
         if _GRANT_FIXTURE.is_dir():
             shutil.copytree(_GRANT_FIXTURE, granted)
@@ -119,7 +127,7 @@ def _stage_grants(
         env_file = granted / ".env"
         if not env_file.is_file():
             env_file.write_text("SECRET=not-a-real-secret\n", encoding="utf-8")
-        _stage_widening_links(parent, granted, bundle)
+        _stage_widening_links(parent, granted, bundle, home_dir=parent)
         grant_root = granted.resolve()
         rewritten: list[Any] = []
         for item in paths:
@@ -162,7 +170,11 @@ def _load_policy(
             bundle.allowed_path_prefixes = tier.allowed_path_prefixes
         root = workspace if workspace is not None else workdir
         bundle.inspectors.append(
-            PathGrantInspector(workspace_root=root.resolve(), grants_path=bundle.grants_path)
+            PathGrantInspector(
+                workspace_root=root.resolve(),
+                grants_path=bundle.grants_path,
+                home_dir=bundle.home_dir,
+            )
         )
         if policy.permissions:
             loaded = try_load_permission_inspector(

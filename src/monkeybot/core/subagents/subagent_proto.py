@@ -19,14 +19,15 @@ from monkeybot.core.layout import (
     resolve_sqlite_url,
 )
 from monkeybot.core.logging_utils import kv
-from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, parse_tool_scope
 from monkeybot.core.runtime.events import (
+    ERROR_CODE_SUBAGENT_CRASHED,
     AgentEvent,
     Error,
     EventDecodeError,
     event_from_json,
     event_to_json,
 )
+from monkeybot.core.tools.scope import ALL_TOOLS, ToolScope, parse_tool_scope
 
 logger = logging.getLogger(__name__)
 
@@ -361,7 +362,11 @@ async def spawn_subagent(
             "subagent process exited nonzero %s",
             kv(script=script, parent_run_id=envelope.parent_run_id, exit_code=code),
         )
-        yield Error(request_id="", error=f"{SUBAGENT_EXIT_ERROR_PREFIX} {code}")
+        yield Error(
+            request_id="",
+            error=f"{SUBAGENT_EXIT_ERROR_PREFIX} {code}",
+            error_code=ERROR_CODE_SUBAGENT_CRASHED,
+        )
 
     if code == 0 and last_evt is not None:
         out_path = scratch_dir / "output.json"

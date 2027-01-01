@@ -31,7 +31,3 @@ def mem_sub(root: Path) -> MemorySubsystem:
     return make_memory_subsystem(
         resolved.parent.parent / f"palace-{resolved.parent.name}-{resolved.name}"
     )
-
-
-def trace_mem_sub(root: Path) -> MemorySubsystem:
-    return make_memory_subsystem(root)

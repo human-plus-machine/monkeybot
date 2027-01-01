@@ -249,13 +249,13 @@ class MemPalaceAdapter:
 
     @contextmanager
     def acquire_write_lock(self) -> Iterator[None]:
-        from mempalace.palace import mine_palace_lock  # type: ignore[attr-defined]
+        from mempalace.palace import mine_palace_lock
 
         with palace_volume_lock(self.palace_path), mine_palace_lock(str(self.palace_path)):
             yield
 
     def _collection(self, *, create: bool = True) -> Any:
-        from mempalace.palace import get_collection  # type: ignore[attr-defined]
+        from mempalace.palace import get_collection
 
         return get_collection(str(self.palace_path), create=create)
 

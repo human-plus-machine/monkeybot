@@ -82,6 +82,7 @@ from .doom_loop import (
 from .error_text import CONTEXT_OVERFLOW_ERROR as CONTEXT_OVERFLOW_ERROR
 from .error_text import client_error_text
 from .events import (
+    ERROR_CODE_MAX_TURNS,
     AgentEvent,
     AssistantDelta,
     AssistantTextEnded,
@@ -2919,4 +2920,8 @@ async def _run_inner_core(
             inner_turn=state.turn_index,
             detail=MAX_TURNS_ERROR,
         )
-        yield Error(request_id=state.ctx.request_id, error=MAX_TURNS_ERROR)
+        yield Error(
+            request_id=state.ctx.request_id,
+            error=MAX_TURNS_ERROR,
+            error_code=ERROR_CODE_MAX_TURNS,
+        )

@@ -25,7 +25,7 @@ id: 8
 data: {"type":"ToolCallStarted","request_id":"r1","tool":"todo_list","label":"todo_list","args":{"action":"add","text":"Write release notes"},"call_id":"c1"}
 
 id: 9
-data: {"type":"ToolCallResult","request_id":"r1","tool":"todo_list","result":"{\"ok\": true, \"action\": \"add\", \"items\": [{\"id\": \"t1\", \"text\": \"Write release notes\", \"status\": \"pending\"}], \"item\": {\"id\": \"t1\", \"text\": \"Write release notes\", \"status\": \"pending\"}, \"added\": [{\"id\": \"t1\", \"text\": \"Write release notes\", \"status\": \"pending\"}]}","error":null,"call_id":"c1"}
+data: {"type":"ToolCallResult","request_id":"r1","tool":"todo_list","result":"{\"ok\": true, \"action\": \"add\", \"items\": [{\"id\": \"t1\", \"text\": \"Write release notes\", \"status\": \"pending\"}], \"added\": [{\"id\": \"t1\", \"text\": \"Write release notes\", \"status\": \"pending\"}]}","error":null,"call_id":"c1"}
 
 id: 10
 data: {"type":"ContextUsage","request_id":"r1","estimated_tokens":0,"context_window_tokens":200000}

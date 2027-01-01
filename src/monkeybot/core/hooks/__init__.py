@@ -73,11 +73,19 @@ _DEFAULT_TIMEOUT_S = 2.0
 
 class HookManager:
     def __init__(self) -> None:
-        self._handlers: dict[HookEvent, list[HookFn]] = {}
+        self._handlers: dict[HookEvent, list[tuple[int, int, HookFn]]] = {}
+        self._seq = 0
         self._pending: set[asyncio.Task[None]] = set()
 
-    def register(self, event: HookEvent, fn: HookFn) -> None:
-        self._handlers.setdefault(event, []).append(fn)
+    def register(self, event: HookEvent, fn: HookFn, *, priority: int = 0) -> None:
+        self._handlers.setdefault(event, []).append((priority, self._seq, fn))
+        self._seq += 1
+
+    def _ordered_handlers(self, event: HookEvent) -> list[HookFn]:
+        entries = self._handlers.get(event)
+        if not entries:
+            return []
+        return [fn for _, _, fn in sorted(entries, key=lambda item: (item[0], item[1]))]
 
     def clear(self, event: HookEvent | None = None) -> None:
         if event is None:
@@ -95,7 +103,7 @@ class HookManager:
             _log.debug("hook re-entrancy blocked for event=%s", payload.event)
             return payload
 
-        handlers = self._handlers.get(payload.event)
+        handlers = self._ordered_handlers(payload.event)
         if not handlers:
             return payload
 

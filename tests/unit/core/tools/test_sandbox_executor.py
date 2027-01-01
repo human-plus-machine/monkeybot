@@ -859,3 +859,49 @@ class TestSandboxExecutorWorkspaceMount:
         _, cc_kwargs = osb.config.ConnectionConfig.call_args
         assert cc_kwargs.get("api_key") is None
         assert cc_kwargs.get("use_server_proxy") is True
+
+
+@pytest.mark.asyncio
+async def test_slow_get_status_does_not_block_kill(tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from monkeybot.core.tools.background_jobs import JobStatus
+
+    cfg = SandboxConfig(
+        enabled=True,
+        server_url="http://localhost:8080",
+        api_key=None,
+        image="python:3.12",
+        ttl_seconds=1800,
+    )
+    executor = SandboxExecutor(cfg, tmp_path)
+    job = executor._jobs.allocate(
+        "sleep", ["60"], effective=60, hit_ceiling=False, log_dir=tmp_path
+    )
+    job.remote_id = "remote-1"
+
+    poll_started = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    class _SlowDriver:
+        async def status(self, _remote_id: str) -> object:
+            poll_started.set()
+            await asyncio.sleep(30)
+            return SimpleNamespace(running=True, exit_code=None, error=None)
+
+        async def pull_logs(self, _job: object) -> None:
+            return None
+
+        async def interrupt(self, _remote_id: str) -> None:
+            interrupted.set()
+
+    await executor._jobs.adopt_remote(job, _SlowDriver(), poll_interval=60.0)
+    status_task = asyncio.create_task(executor.get_status(job.job_id))
+    await asyncio.wait_for(poll_started.wait(), timeout=2.0)
+
+    killed = await asyncio.wait_for(executor.kill(job.job_id), timeout=2.0)
+    await asyncio.wait_for(status_task, timeout=2.0)
+
+    assert interrupted.is_set()
+    assert killed.status is JobStatus.KILLED

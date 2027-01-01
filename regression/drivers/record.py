@@ -25,12 +25,17 @@ class EvalHook:
         self.record = record if record is not None else EvalRecord()
 
     def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.PRE_TURN, self._on_pre_turn)
-        manager.register(HookEvent.POST_TURN, self._on_post_turn)
+        manager.register(HookEvent.PRE_TURN, self._on_pre_turn, priority=10)
+        manager.register(HookEvent.POST_TOOL, self._on_post_tool, priority=10)
+        manager.register(HookEvent.POST_TURN, self._on_post_turn, priority=10)
 
     async def _on_pre_turn(self, p: HookPayload) -> None:
         if p.inject_memory_lines:
             self.record.memory_injected_lines.extend(p.inject_memory_lines)
+
+    async def _on_post_tool(self, p: HookPayload) -> None:
+        if isinstance(p.tool_name, str) and p.tool_name:
+            self.record.tool_calls.append(p.tool_name)
 
     async def _on_post_turn(self, p: HookPayload) -> None:
         del p

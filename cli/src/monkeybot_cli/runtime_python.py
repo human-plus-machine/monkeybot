@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import uuid
 from collections.abc import Iterator, Sequence
@@ -527,7 +528,44 @@ def provision_managed_memory_runtime(
         cached = _managed_if_ready(runtime_dir, agent_root, checkout)
         if cached is not None:
             return cached
-        return _install_managed_runtime(runtime_dir, agent_root, requirements, checkout)
+        ready = _install_managed_runtime(runtime_dir, agent_root, requirements, checkout)
+        cleanup_retired_runtime_dirs(runtime_dir.parent)
+        return ready
+
+
+_RETIRED_RUNTIME_MAX_AGE_SEC = 24 * 60 * 60
+
+
+def cleanup_retired_runtime_dirs(
+    runtimes_root: Path | None = None,
+    *,
+    max_age_sec: float = _RETIRED_RUNTIME_MAX_AGE_SEC,
+    now: float | None = None,
+) -> list[Path]:
+    root = runtimes_root if runtimes_root is not None else _cache_root() / "monkeybot" / "runtimes"
+    if not root.is_dir():
+        return []
+    cutoff = (time.time() if now is None else now) - max_age_sec
+    removed: list[Path] = []
+    try:
+        entries = list(root.glob(".*.retired-*"))
+    except OSError:
+        return []
+    for entry in entries:
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        if mtime > cutoff:
+            continue
+        try:
+            shutil.rmtree(entry)
+        except OSError:
+            continue
+        removed.append(entry)
+    return removed
 
 
 def _retire_runtime_dir(runtime_dir: Path) -> None:

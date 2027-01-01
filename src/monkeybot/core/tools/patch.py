@@ -121,42 +121,83 @@ def _bad_hunk_line(path: str, line: str) -> PatchError:
     )
 
 
+def _normalize_update_hunk_lines(
+    lines: list[str], start_idx: int, path: str
+) -> tuple[list[str], int]:
+    raw_lines: list[str] = []
+    i = start_idx
+    while i < len(lines):
+        line = lines[i]
+        if line == _EOF_MARKER:
+            raw_lines.append(line)
+            i += 1
+            continue
+        if line.startswith("***"):
+            break
+        raw_lines.append(line)
+        i += 1
+
+    normalized: list[str] = []
+    in_chunk = False
+    trailing_blanks = 0
+
+    for line in raw_lines:
+        if line.startswith("@@"):
+            if in_chunk and trailing_blanks:
+                del normalized[-trailing_blanks:]
+            trailing_blanks = 0
+            normalized.append(line)
+            in_chunk = True
+            continue
+        if line == _EOF_MARKER:
+            trailing_blanks = 0
+            normalized.append(line)
+            in_chunk = False
+            continue
+        if not in_chunk:
+            if not line.strip():
+                continue
+            if line[0] in " -+":
+                normalized.append("@@")
+                in_chunk = True
+            else:
+                raise _bad_hunk_line(path, line)
+        if line == "":
+            normalized.append(" ")
+            trailing_blanks += 1
+            continue
+        trailing_blanks = 0
+        if line[0] not in " -+":
+            raise _bad_hunk_line(path, line)
+        normalized.append(line)
+
+    if in_chunk and trailing_blanks:
+        del normalized[-trailing_blanks:]
+
+    return normalized, i
+
+
 def _parse_update_chunks(
     lines: list[str], start_idx: int, path: str = ""
 ) -> tuple[list[UpdateChunk], int]:
+    normalized, next_idx = _normalize_update_hunk_lines(lines, start_idx, path)
     chunks: list[UpdateChunk] = []
-    i = start_idx
-    while i < len(lines) and not lines[i].startswith("***"):
-        header = lines[i]
-        if header.startswith("@@"):
-            context_line = header[2:].strip()
-            i += 1
-        elif not header.strip():
-            i += 1
-            continue
-        elif header[0] in " -+":
-            context_line = ""
-        else:
+    i = 0
+    while i < len(normalized):
+        header = normalized[i]
+        if not header.startswith("@@"):
             raise _bad_hunk_line(path, header)
+        context_line = header[2:].strip()
+        i += 1
         old_lines: list[str] = []
         new_lines: list[str] = []
         is_eof = False
-        trailing_blank = 0
-        while i < len(lines) and not lines[i].startswith("@@"):
-            change = lines[i]
+        while i < len(normalized) and not normalized[i].startswith("@@"):
+            change = normalized[i]
             if change == _EOF_MARKER:
                 is_eof = True
                 i += 1
                 break
-            if change.startswith("***"):
-                break
-            if change == "":
-                old_lines.append("")
-                new_lines.append("")
-                trailing_blank += 1
-                i += 1
-                continue
-            trailing_blank = 0
             if change.startswith(" "):
                 content = change[1:]
                 old_lines.append(content)
@@ -168,9 +209,6 @@ def _parse_update_chunks(
             else:
                 raise _bad_hunk_line(path, change)
             i += 1
-        if trailing_blank and not is_eof:
-            del old_lines[-trailing_blank:]
-            del new_lines[-trailing_blank:]
         chunks.append(
             UpdateChunk(
                 old_lines=tuple(old_lines),
@@ -179,7 +217,7 @@ def _parse_update_chunks(
                 is_end_of_file=is_eof,
             )
         )
-    return chunks, i
+    return chunks, next_idx
 
 
 def parse_patch(patch_text: str) -> list[Hunk]:

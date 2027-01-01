@@ -69,11 +69,16 @@ class TurnComplete:
     trace_id: str | None = None
 
 
+ERROR_CODE_MAX_TURNS = "max_turns"
+ERROR_CODE_SUBAGENT_CRASHED = "subagent_crashed"
+
+
 @dataclass(frozen=True)
 class Error:
     kind: Literal["Error"] = "Error"
     request_id: str = ""
     error: str = ""
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
@@ -964,6 +969,8 @@ def event_to_json(event: AgentEvent) -> str:
             payload["trace_id"] = event.trace_id
     elif isinstance(event, Error):
         payload = {**base, "error": event.error}
+        if event.error_code:
+            payload["error_code"] = event.error_code
     elif isinstance(event, HarnessIntervention):
         payload = {
             **base,
@@ -1150,7 +1157,15 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
     if t == "Error":
         err_raw = payload.get("error", "")
         err = err_raw if isinstance(err_raw, str) else ""
-        return Error(request_id=rid, error=err)
+        error_code_raw = payload.get("error_code")
+        error_code: str | None
+        if error_code_raw is None:
+            error_code = None
+        elif isinstance(error_code_raw, str) and error_code_raw:
+            error_code = error_code_raw
+        else:
+            raise EventDecodeError("Error error_code must be a non-empty string")
+        return Error(request_id=rid, error=err, error_code=error_code)
     if t == "HarnessIntervention":
         name_raw = payload.get("intervention", "")
         detail_raw = payload.get("detail", "")

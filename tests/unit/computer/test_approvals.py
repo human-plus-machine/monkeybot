@@ -12,7 +12,6 @@ from monkeybot.computer import approvals as approvals_module
 from monkeybot.computer.approvals import (
     add_approval,
     load_approvals,
-    remove_approval,
     to_permission_rules,
 )
 
@@ -62,16 +61,23 @@ def test_add_two_different_resources(tmp_path: Path) -> None:
     assert {r.resource for r in records} == {"/x", "/y"}
 
 
-def test_remove_existing(tmp_path: Path) -> None:
+def test_approvals_json_schema_contract_and_external_removal(tmp_path: Path) -> None:
     path = tmp_path / "approvals.json"
     add_approval(path, tool="computer_open", resource="/x", scope="resource", created_at="t1")
-    assert remove_approval(path, tool="computer_open", resource="/x") is True
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload == {
+        "version": 1,
+        "approvals": [
+            {
+                "tool": "computer_open",
+                "resource": "/x",
+                "scope": "resource",
+                "created_at": "t1",
+            }
+        ],
+    }
+    path.write_text(json.dumps({"version": 1, "approvals": []}), encoding="utf-8")
     assert load_approvals(path) == []
-
-
-def test_remove_missing_returns_false(tmp_path: Path) -> None:
-    path = tmp_path / "approvals.json"
-    assert remove_approval(path, tool="computer_open", resource="/x") is False
 
 
 def test_written_file_is_valid_pretty_json(tmp_path: Path) -> None:

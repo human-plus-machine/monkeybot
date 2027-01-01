@@ -166,6 +166,10 @@ def test_event_to_json_includes_cache_keys() -> None:
 def test_agent_event_roundtrip_error() -> None:
     ev = Error(request_id="r1", error="boom")
     assert event_from_json(event_to_json(ev)) == ev
+    assert "error_code" not in event_to_json(ev)
+
+    coded = Error(request_id="r2", error="Max turns exceeded", error_code="max_turns")
+    assert event_from_json(event_to_json(coded)) == coded
 
 
 def test_agent_event_roundtrip_context_summarizing() -> None:
