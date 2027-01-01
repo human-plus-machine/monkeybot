@@ -598,13 +598,18 @@ class ComputerTrashTool:
         },
     )
 
+    def __init__(self, *, home_root: Path | None = None) -> None:
+        self._home_root = home_root
+
     async def execute(self, args: dict[str, object]) -> str:
         def body() -> str:
             raw_path = args.get("path")
             if not isinstance(raw_path, str):
                 return _err("validation", "path is required", "Pass the item to trash.")
-            resolved = safety.resolve_user_path(raw_path, must_exist=True)
-            dest = safety.trash_path(resolved)
+            resolved = safety.resolve_user_path(
+                raw_path, must_exist=True, home_root=self._home_root
+            )
+            dest = safety.trash_path(resolved, home_root=self._home_root)
             return _ok(path=str(resolved), trashed_to=str(dest))
 
         return await _run(body)

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import os
 import socket
@@ -80,6 +81,7 @@ class SubagentSpawn:
 class _Run:
     spawn: SubagentSpawn
     kill: asyncio.Event = field(default_factory=asyncio.Event)
+    started: asyncio.Event = field(default_factory=asyncio.Event)
     finished: asyncio.Event = field(default_factory=asyncio.Event)
     task: asyncio.Task[dict[str, Any]] | None = None
     payload: dict[str, Any] | None = None
@@ -113,6 +115,8 @@ class SubagentSupervisor:
         self._lease_ms = max(1000, lease_ms)
         self._owner = owner_id or process_owner_id()
         self._run_inline = run_inline
+        params = inspect.signature(run_inline).parameters
+        self._supports_on_started = "on_started" in params
         self._on_wake = on_wake
         self._wake_budget = wake_budget if wake_budget is not None else WakeBudget()
         self._wake_debounce_s = wake_debounce_s
@@ -243,6 +247,8 @@ class SubagentSupervisor:
                 owner_id=self._owner,
             )
         run.task = asyncio.create_task(self._drive(run), name=f"subagent-{spec.run_id}")
+        if self._supports_on_started:
+            await run.started.wait()
 
     async def await_run(
         self,
@@ -354,6 +360,9 @@ class SubagentSupervisor:
                 self._heartbeat(spec.run_id), name=f"lease-{spec.run_id}"
             )
         try:
+            extra_kwargs: dict[str, Any] = {}
+            if self._supports_on_started:
+                extra_kwargs["on_started"] = run.started.set
             payload = await self._run_inline(
                 script=spec.script,
                 envelope=spec.envelope,
@@ -371,6 +380,7 @@ class SubagentSupervisor:
                 cancelled=run.kill,
                 cancel_message=_KILL_MESSAGE,
                 cancel_exit_reason="killed",
+                **extra_kwargs,
             )
             if spec.artifact_check is not None and not run.kill.is_set():
                 try:
@@ -403,6 +413,7 @@ class SubagentSupervisor:
             await self._record_terminal(run, payload)
             return payload
         finally:
+            run.started.set()
             if heartbeat is not None:
                 heartbeat.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):

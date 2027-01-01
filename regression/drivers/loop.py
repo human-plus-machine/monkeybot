@@ -36,10 +36,8 @@ from regression.drivers.bundles.session import (
 )
 from regression.drivers.bundles.store import apply_turn_usage
 from regression.drivers.bundles.subagents import (
-    _HeldCancel,
     _subagent_run_dir,
     _SubagentPublisher,
-    _task_cancel_step,
 )
 from regression.drivers.bundles.verifier import verifier_store_snapshot
 from regression.drivers.bundles.workspace import resolve_workspace
@@ -201,8 +199,6 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
         clock = FakeClock()
         _expand_scenario_env(ctx.env, ctx.workspace)
         ctx.cfg = refresh_scenario_env(ctx.cfg, ctx.env)
-        if isinstance(ctx.executor, _ObservedExecutor):
-            ctx.executor._inner._config = ctx.cfg
         groups = _session_groups(scenario, ctx.messages, ctx.workspace, ctx.tokens)
         with _pushed_env(ctx.env), _installed_secret_scanner(ctx.scanner_mode):
             events, slices = await _drive(
@@ -211,6 +207,7 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
                 provider=provider,
                 history=history,
                 executor=ctx.executor,
+                executor_factory=ctx.executor_factory,
                 manager=manager,
                 live=_LiveConfig(
                     cfg=ctx.cfg,
@@ -282,6 +279,7 @@ async def _drive(
     provider: ScriptedProvider,
     history: FakeHistory,
     executor: RecordingExecutor | _ObservedExecutor,
+    executor_factory: Callable[[Any, Path], Any] | None = None,
     manager: HookManager,
     live: _LiveConfig,
     workspace: Path | None,
@@ -313,15 +311,9 @@ async def _drive(
         isinstance(step, (SteerStep, QueueFollowUpStep, PromoteFollowUpStep))
         for step in scenario.steps
     )
-    cancelled: asyncio.Event | None
-    if _task_cancel_step(scenario):
-        held = _HeldCancel()
-        held.hold = True
-        cancelled = held
-    elif any(isinstance(step, CancelStep) for step in scenario.steps):
-        cancelled = asyncio.Event()
-    else:
-        cancelled = None
+    cancelled: asyncio.Event | None = (
+        asyncio.Event() if any(isinstance(step, CancelStep) for step in scenario.steps) else None
+    )
     admission = InputAdmission()
     bus = PresetPendingBus() if needs_bus else None
     if bus is not None:
@@ -351,12 +343,7 @@ async def _drive(
         memory_lines=memory_lines,
     )
     schedule = StepSchedule(list(scenario.steps), bindings)
-    publisher = _SubagentPublisher(
-        events,
-        schedule,
-        cancelled if isinstance(cancelled, _HeldCancel) else None,
-        workspace,
-    )
+    publisher = _SubagentPublisher(events, schedule)
 
     def on_publish(raw: str) -> None:
         event = event_from_json(raw)
@@ -423,7 +410,10 @@ async def _drive(
                     "loop-scenario" if len(session_messages) == 1 else f"loop-scenario-{nth}"
                 )
             bindings.request_id = request_id
-            discovered = message_skills(executor, live.workdir, live.merged, live.env)
+            skills_path, discovered = message_skills(live.workdir, live.merged, live.env)
+            if isinstance(executor, _ObservedExecutor) and executor_factory is not None:
+                await executor.rebuild(executor_factory(live.cfg, skills_path))
+                live.dirty = False
             turn = replace(
                 turn,
                 request_id=request_id,
@@ -457,8 +447,6 @@ async def _drive(
                     _SessionSlice(events=list(events[start:]), history=list(active_history.rows))
                 )
     await manager.drain_settlement()
-    if publisher.watch is not None:
-        await publisher.watch
     leftover = schedule.pending()
     if leftover:
         summary = ", ".join(

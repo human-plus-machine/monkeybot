@@ -144,11 +144,16 @@ def require_macos() -> None:
         )
 
 
-def _expand_tilde(raw: str) -> Path:
+def _effective_home(home_root: Path | None = None) -> Path:
+    return (home_root if home_root is not None else Path.home()).resolve()
+
+
+def _expand_tilde(raw: str, *, home_root: Path | None = None) -> Path:
+    home = home_root if home_root is not None else Path.home()
     if raw == "~":
-        return Path.home()
+        return home
     if raw.startswith("~/"):
-        return Path.home() / raw[2:]
+        return home / raw[2:]
     return Path(raw)
 
 
@@ -169,8 +174,8 @@ def _app_home() -> Path | None:
         return None
 
 
-def _denied_dirs() -> tuple[Path, ...]:
-    home = Path.home().resolve()
+def _denied_dirs(*, home_root: Path | None = None) -> tuple[Path, ...]:
+    home = _effective_home(home_root)
     dirs = [(home / rel).resolve() for rel in _DENIED_HOME_SUBDIRS]
     app_home = _app_home()
     if app_home is not None:
@@ -203,8 +208,8 @@ def is_workspace_path(path: Path) -> bool:
     return path == root or is_within(path, root)
 
 
-def _allowed_roots() -> tuple[Path, ...]:
-    return (Path.home().resolve(),)
+def _allowed_roots(*, home_root: Path | None = None) -> tuple[Path, ...]:
+    return (_effective_home(home_root),)
 
 
 def is_within(candidate: Path, root: Path) -> bool:
@@ -226,14 +231,19 @@ def _check_filename_denied(path: Path) -> None:
             )
 
 
-def _check_denied_dirs(path: Path, *, allow_workspace: bool = False) -> None:
+def _check_denied_dirs(
+    path: Path,
+    *,
+    allow_workspace: bool = False,
+    home_root: Path | None = None,
+) -> None:
     workspace_root = _configured_workspace_root()
     under_workspace = bool(
         allow_workspace
         and workspace_root is not None
         and (path == workspace_root or is_within(path, workspace_root))
     )
-    for denied_root in _denied_dirs():
+    for denied_root in _denied_dirs(home_root=home_root):
         if (
             under_workspace
             and workspace_root is not None
@@ -265,20 +275,24 @@ def resolve_user_path(
     *,
     must_exist: bool = False,
     allow_workspace: bool = False,
+    home_root: Path | None = None,
 ) -> Path:
     if not raw or not raw.strip():
         raise ComputerToolError("validation", "path is required", "Pass a non-empty path.")
 
-    resolved = _expand_tilde(raw.strip()).resolve()
+    resolved = _expand_tilde(raw.strip(), home_root=home_root).resolve()
 
-    if not any(is_within(resolved, root) or resolved == root for root in _allowed_roots()):
+    if not any(
+        is_within(resolved, root) or resolved == root
+        for root in _allowed_roots(home_root=home_root)
+    ):
         raise ComputerToolError(
             "policy",
             f"Path is outside allowed locations: {resolved}",
             "computer_* tools only operate within the user's home directory.",
         )
 
-    _check_denied_dirs(resolved, allow_workspace=allow_workspace)
+    _check_denied_dirs(resolved, allow_workspace=allow_workspace, home_root=home_root)
     _check_filename_denied(resolved)
 
     if must_exist and not resolved.exists():
@@ -585,8 +599,8 @@ def _count_items(path: Path, cap: int) -> int:
     return count
 
 
-def check_trashable_cheap(path: Path) -> None:
-    home = Path.home().resolve()
+def check_trashable_cheap(path: Path, *, home_root: Path | None = None) -> None:
+    home = _effective_home(home_root)
     if path == home:
         raise ComputerToolError(
             "policy", "Refusing to trash the home directory.", "Pick a specific item."
@@ -603,8 +617,8 @@ def check_trashable_cheap(path: Path) -> None:
         )
 
 
-def check_trashable(path: Path) -> None:
-    check_trashable_cheap(path)
+def check_trashable(path: Path, *, home_root: Path | None = None) -> None:
+    check_trashable_cheap(path, home_root=home_root)
     if _count_items(path, _TRASH_MAX_ITEMS) > _TRASH_MAX_ITEMS:
         raise ComputerToolError(
             "policy",
@@ -613,10 +627,10 @@ def check_trashable(path: Path) -> None:
         )
 
 
-def trash_path(path: Path) -> Path:
-    check_trashable(path)
+def trash_path(path: Path, *, home_root: Path | None = None) -> Path:
+    check_trashable(path, home_root=home_root)
 
-    home_trash = (Path.home() / ".Trash").resolve()
+    home_trash = (_effective_home(home_root) / ".Trash").resolve()
     home_trash.mkdir(exist_ok=True)
     dest = home_trash / path.name
     if dest.exists():
@@ -646,7 +660,12 @@ def _str_arg(args: dict[str, object], key: str) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
 
 
-def precheck_policy(tool: str, args: dict[str, object]) -> ComputerToolError | None:
+def precheck_policy(
+    tool: str,
+    args: dict[str, object],
+    *,
+    home_root: Path | None = None,
+) -> ComputerToolError | None:
 
     def _policy_error_from_path(
         raw: str,
@@ -657,13 +676,17 @@ def precheck_policy(tool: str, args: dict[str, object]) -> ComputerToolError | N
         workspace_dirs: bool = False,
     ) -> ComputerToolError | None:
         try:
-            resolved = resolve_user_path(raw, allow_workspace=allow_workspace)
+            resolved = resolve_user_path(
+                raw,
+                allow_workspace=allow_workspace,
+                home_root=home_root,
+            )
             if exec_surface:
                 check_not_exec_surface(resolved)
             if allow_workspace and is_workspace_path(resolved):
                 check_workspace_document(resolved, allow_dir=workspace_dirs)
             if trashable:
-                check_trashable_cheap(resolved)
+                check_trashable_cheap(resolved, home_root=home_root)
         except ComputerToolError as e:
             return e if e.kind == "policy" else None
         return None

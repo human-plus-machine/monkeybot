@@ -45,11 +45,17 @@ def _load_ruleset_fail_open(path: Path) -> PermissionRuleset:
 
 class ComputerAwarePermissionInspector:
     def __init__(
-        self, *, base_ruleset: PermissionRuleset, approvals_path: Path, allow_ask: bool = True
+        self,
+        *,
+        base_ruleset: PermissionRuleset,
+        approvals_path: Path,
+        allow_ask: bool = True,
+        home_root: Path | None = None,
     ) -> None:
         self._base_ruleset = base_ruleset
         self._approvals_path = approvals_path
         self._allow_ask = allow_ask
+        self._home_root = home_root
         self._overlay_rules: tuple[PermissionRule, ...] = ()
         self._overlay_stamp: tuple[int, int, int] | None = None
 
@@ -80,7 +86,7 @@ class ComputerAwarePermissionInspector:
         self._overlay_stamp = stamp
 
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
-        precheck_error = precheck_policy(call.name, call.args)
+        precheck_error = precheck_policy(call.name, call.args, home_root=self._home_root)
         if precheck_error is not None:
             return Decision(
                 kind="deny",
@@ -116,11 +122,18 @@ class ComputerAwarePermissionInspector:
 
 
 def build_computer_permission_inspector(
-    permission_config_path: Path, approvals_path: Path, *, allow_ask: bool = True
+    permission_config_path: Path,
+    approvals_path: Path,
+    *,
+    allow_ask: bool = True,
+    home_root: Path | None = None,
 ) -> ComputerAwarePermissionInspector:
     base_ruleset = _load_ruleset_fail_open(permission_config_path)
     return ComputerAwarePermissionInspector(
-        base_ruleset=base_ruleset, approvals_path=approvals_path, allow_ask=allow_ask
+        base_ruleset=base_ruleset,
+        approvals_path=approvals_path,
+        allow_ask=allow_ask,
+        home_root=home_root,
     )
 
 

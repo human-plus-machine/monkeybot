@@ -588,3 +588,27 @@ class TestTrash:
         result = json.loads(await ComputerTrashTool().execute({"path": str(target)}))
         assert result["ok"] is False
         assert result["error_kind"] == "policy"
+
+    @pytest.mark.asyncio
+    async def test_injected_home_root_isolates_trash_and_precheck(self, tmp_path: Path) -> None:
+        injected = tmp_path / "custom-home"
+        target = injected / "Downloads" / "note.txt"
+        target.parent.mkdir(parents=True)
+        target.write_text("isolated")
+
+        assert (
+            safety.precheck_policy("computer_trash", {"path": str(target)}, home_root=injected)
+            is None
+        )
+        top_err = safety.precheck_policy(
+            "computer_trash", {"path": str(injected / "Downloads")}, home_root=injected
+        )
+        assert top_err is not None and top_err.kind == "policy"
+
+        result = json.loads(
+            await ComputerTrashTool(home_root=injected).execute({"path": str(target)})
+        )
+        assert result["ok"] is True
+        trashed = Path(result["trashed_to"])
+        assert trashed.parent == (injected / ".Trash").resolve()
+        assert trashed.read_text() == "isolated"

@@ -124,8 +124,23 @@ class GoalLedger:
         self._generations: dict[str, int] = {}
         self._closed = False
 
-    def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.USER_MESSAGE, self.on_user_message)
+    def register(
+        self,
+        manager: HookManager,
+        *,
+        priority: int = 0,
+        settle: bool = False,
+        settle_timeout_s: float = 5.0,
+    ) -> None:
+        if not settle:
+            manager.register(HookEvent.USER_MESSAGE, self.on_user_message, priority=priority)
+            return
+
+        async def _on_user_message_settled(payload: HookPayload) -> None:
+            await self.on_user_message(payload)
+            await self.wait_idle(payload.thread_id, timeout_s=settle_timeout_s)
+
+        manager.register(HookEvent.USER_MESSAGE, _on_user_message_settled, priority=priority)
 
     async def on_user_message(self, payload: HookPayload) -> None:
         text = (payload.user_message or "").strip()

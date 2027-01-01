@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 
 from monkeybot.core.llm.realtime_provider import (
@@ -7,18 +8,35 @@ from monkeybot.core.llm.realtime_provider import (
     RealtimeEvent,
     RealtimeSession,
     RealtimeSessionConfig,
+    RealtimeTextDelta,
+    RealtimeTurnBoundary,
 )
+
+_STOP_SIGNALS = frozenset({"interrupt", "close"})
 
 
 class ScriptedRealtimeSession:
     def __init__(
         self,
-        events: list[RealtimeEvent],
+        events: Sequence[RealtimeEvent] = (),
         *,
+        turns: Sequence[Sequence[RealtimeEvent]] | None = None,
+        pause_after_text: bool = False,
         input_format: AudioFormat | None = None,
         output_format: AudioFormat | None = None,
     ) -> None:
-        self._events = list(events)
+        self._turns: list[list[RealtimeEvent]] | None = (
+            [list(turn) for turn in turns] if turns is not None else None
+        )
+        self._events = (
+            [event for turn in self._turns for event in turn]
+            if self._turns is not None
+            else list(events)
+        )
+        self._pause_after_text = pause_after_text
+        self._pace_queue: asyncio.Queue[str] | None = None
+        self._interrupted = False
+        self._finished_turns = 0
         self._input_format = input_format or AudioFormat(
             encoding="pcm_s16le", sample_rate_hz=24000, channels=1, frame_ms=200
         )
@@ -33,6 +51,37 @@ class ScriptedRealtimeSession:
         self._interrupt_count = 0
         self._closed = False
         self._close_reason: str | None = None
+
+    @classmethod
+    def paced(
+        cls,
+        turns: Sequence[Sequence[RealtimeEvent]],
+        *,
+        pause_after_text: bool = False,
+        input_format: AudioFormat | None = None,
+        output_format: AudioFormat | None = None,
+    ) -> ScriptedRealtimeSession:
+        return cls(
+            turns=turns,
+            pause_after_text=pause_after_text,
+            input_format=input_format,
+            output_format=output_format,
+        )
+
+    def _queue(self) -> asyncio.Queue[str]:
+        if self._pace_queue is None:
+            self._pace_queue = asyncio.Queue()
+        return self._pace_queue
+
+    @property
+    def finished_turns(self) -> int:
+        return self._finished_turns
+
+    @property
+    def remaining_turns(self) -> int:
+        if self._turns is None:
+            return 0
+        return max(0, len(self._turns) - self._finished_turns)
 
     @property
     def input_format(self) -> AudioFormat:
@@ -50,6 +99,8 @@ class ScriptedRealtimeSession:
 
     async def send_text(self, text: str) -> None:
         self._text_sent.append(text)
+        if self._turns is not None:
+            await self._queue().put("text")
 
     async def send_context(self, text: str) -> None:
         self._context_sent.append(text)
@@ -59,20 +110,50 @@ class ScriptedRealtimeSession:
         results: Sequence[tuple[str, str, dict[str, object], bool]],
     ) -> None:
         self._tool_results_sent.extend(results)
+        if self._turns is not None:
+            await self._queue().put("tools")
 
     async def interrupt(self) -> None:
         self._interrupt_count += 1
+        self._interrupted = True
+        if self._turns is not None:
+            await self._queue().put("interrupt")
 
     def events(self) -> AsyncIterator[RealtimeEvent]:
-        async def _gen() -> AsyncIterator[RealtimeEvent]:
-            for ev in list(self._events):
-                yield ev
+        if self._turns is None:
 
-        return _gen()
+            async def _gen() -> AsyncIterator[RealtimeEvent]:
+                for ev in list(self._events):
+                    yield ev
+
+            return _gen()
+
+        turns = self._turns
+
+        async def _paced_gen() -> AsyncIterator[RealtimeEvent]:
+            while True:
+                signal = await self._queue().get()
+                if signal in _STOP_SIGNALS or self._interrupted:
+                    return
+                if self._finished_turns >= len(turns):
+                    continue
+                for event in turns[self._finished_turns]:
+                    if isinstance(event, RealtimeTurnBoundary):
+                        self._finished_turns += 1
+                    yield event
+                    if not self._pause_after_text or not isinstance(event, RealtimeTextDelta):
+                        continue
+                    nxt = await self._queue().get()
+                    if nxt in _STOP_SIGNALS or self._interrupted:
+                        return
+
+        return _paced_gen()
 
     async def close(self, *, reason: str = "session_end") -> None:
         self._closed = True
         self._close_reason = reason
+        if self._turns is not None:
+            await self._queue().put("close")
 
     def audio_sent(self) -> list[bytes]:
         return list(self._audio_sent)

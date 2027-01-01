@@ -7,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 
 from monkeybot.core.config.snapshot import RuntimeConfig
-from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
+from monkeybot.core.hooks import HookManager
 from monkeybot.core.persistence.branches import ROOT_BRANCH_ID, BranchRecord, branch_thread_id
 from monkeybot.core.persistence.runs import make_run_id
 from monkeybot.core.persistence.sqlite_backend import SQLiteStorageBackend
@@ -18,7 +18,7 @@ from monkeybot.core.verifier.ledger import GoalLedger
 from monkeybot.core.verifier.mailbox import VerdictMailbox
 from monkeybot.core.verifier.rewrite_effects import VerifierRewriteEffects
 from monkeybot.core.verifier.tracker import ProgressTracker
-from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
+from regression.drivers.bundles.protocol import Bundle, RunCtx
 from regression.schema.assertions import StoreView
 from regression.schema.scenario import Scenario
 from testkit.verifier import ScriptedClassifier, ScriptedJudge
@@ -35,19 +35,6 @@ class _VerifierRuntime:
 
 def _ledger_store_needed(hook_names: Sequence[str], cfg: RuntimeConfig) -> bool:
     return "verifier" in hook_names and cfg.verifier.enabled and cfg.verifier.ledger.enabled
-
-
-def _register_goal_ledger(manager: HookManager, ledger: GoalLedger) -> None:
-    async def _on_user_message(payload: HookPayload) -> None:
-        await ledger.on_user_message(payload)
-        try:
-            await ledger.wait_idle(payload.thread_id)
-        except TimeoutError as exc:
-            raise LoopDriverError(
-                "goal ledger classifier did not finish before the next provider call"
-            ) from exc
-
-    manager.register(HookEvent.USER_MESSAGE, _on_user_message, priority=20)
 
 
 def _install_verifier(
@@ -69,7 +56,7 @@ def _install_verifier(
                 classifier,
                 max_entries_per_thread=cfg.verifier.ledger.max_entries_per_thread,
             )
-            _register_goal_ledger(manager, runtime.ledger)
+            runtime.ledger.register(manager, priority=20, settle=True)
     if not cfg.verifier.tracker.enabled:
         return runtime
     runtime.mailbox = VerdictMailbox()

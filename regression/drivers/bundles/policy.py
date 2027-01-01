@@ -190,8 +190,7 @@ def _load_policy(
 
 
 class _ScenarioConfirmInspector:
-    def __init__(self, steps: Sequence[Step], *, computer_tools_ask: bool = False) -> None:
-        self._computer_tools_ask = computer_tools_ask
+    def __init__(self, steps: Sequence[Step]) -> None:
         confirm_all = False
         ids: set[str] = set()
         for step in steps:
@@ -213,9 +212,6 @@ class _ScenarioConfirmInspector:
 
     async def check(self, call: object, ctx: object) -> Decision:
         del ctx
-        name = getattr(call, "name", None)
-        if self._computer_tools_ask and isinstance(name, str) and name.startswith("computer_"):
-            return Decision(kind="allow")
         call_id = getattr(call, "call_id", None)
         if self._all or (isinstance(call_id, str) and call_id in self._ids):
             return Decision(kind="confirm", message="scenario confirmation")
@@ -238,12 +234,7 @@ def _inspectors(
         or (step.when is not None and step.when.event == "tool_confirmation")
         for step in scenario.steps
     ):
-        inspectors.append(
-            _ScenarioConfirmInspector(
-                scenario.steps,
-                computer_tools_ask=computer_inspector is not None,
-            )
-        )
+        inspectors.append(_ScenarioConfirmInspector(scenario.steps))
     else:
         inspectors.append(AllowInspector())
     if mailbox is not None:

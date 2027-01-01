@@ -51,13 +51,19 @@ def _take_session_id(env: dict[str, str]) -> str:
     return text
 
 
-def _install_patch_rollback_fault(executor: CoreToolExecutor, env: dict[str, str]) -> None:
+def _take_patch_rollback_mode(env: dict[str, str]) -> str | None:
     raw = env.pop(_PATCH_FAIL_ENV, None)
     if raw is None:
-        return
+        return None
     mode = raw.strip()
     if mode != "rollback":
         raise LoopDriverError(f"{_PATCH_FAIL_ENV} must be 'rollback' when set, not {mode!r}")
+    return mode
+
+
+def _install_patch_rollback_fault(executor: CoreToolExecutor, mode: str | None) -> None:
+    if mode is None:
+        return
     workspace = executor._workspace
     real_write = workspace.write_file
     writes = {"n": 0}
@@ -284,25 +290,35 @@ class _SessionBundle(Bundle):
             run_inline=_run_inline_subagent_with_progress,
         )
         await _seed_goal(ctx)
-        tool_executor = CoreToolExecutor(
-            workspace_root=ctx.workspace,
-            memory=tool_memory,
-            skills_path=skills_path,
-            mcp=ctx.mcp_client if ctx.mcp_client is not None else NoMCP(),
-            extra_tools=extra_tools or None,
-            attachment_store=ctx.attachment_store,
-            scheduled_loop_store=ctx.loop_store,
-            run_store=ctx.backend.runs() if ctx.backend is not None else None,
-            subagent_registry=get_subagent_registry(config=ctx.cfg),
-            subagent_supervisor=supervisor,
-            read_ledger=ctx.read_ledger,
-            config=ctx.cfg,
-            completion_verifier=_scripted_completion_verifier(ctx),
-            workspace_settings=workspace_settings_for_env(ctx.env),
-            **policy_kwargs,
-        )
-        _install_patch_rollback_fault(tool_executor, ctx.env)
-        ctx.executor = _ObservedExecutor(tool_executor)
+        workspace = ctx.workspace
+        mcp = ctx.mcp_client if ctx.mcp_client is not None else NoMCP()
+        run_store = ctx.backend.runs() if ctx.backend is not None else None
+        completion_verifier = _scripted_completion_verifier(ctx)
+        patch_fail_mode = _take_patch_rollback_mode(ctx.env)
+
+        def _build_executor(cfg: Any, turn_skills_path: Path) -> CoreToolExecutor:
+            built = CoreToolExecutor(
+                workspace_root=workspace,
+                memory=tool_memory,
+                skills_path=turn_skills_path,
+                mcp=mcp,
+                extra_tools=extra_tools or None,
+                attachment_store=ctx.attachment_store,
+                scheduled_loop_store=ctx.loop_store,
+                run_store=run_store,
+                subagent_registry=get_subagent_registry(config=cfg),
+                subagent_supervisor=supervisor,
+                read_ledger=ctx.read_ledger,
+                config=cfg,
+                completion_verifier=completion_verifier,
+                workspace_settings=workspace_settings_for_env(ctx.env),
+                **policy_kwargs,
+            )
+            _install_patch_rollback_fault(built, patch_fail_mode)
+            return built
+
+        ctx.executor_factory = _build_executor
+        ctx.executor = _ObservedExecutor(_build_executor(ctx.cfg, skills_path))
 
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
         register_memory_index(manager, ctx)
