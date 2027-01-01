@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor, SpanExportResult
 from opentelemetry.trace import Status, StatusCode
 
@@ -298,15 +298,26 @@ def test_idempotent_reexport(tmp_path: Path) -> None:
         span.set_attribute("openinference.span.kind", "CHAIN")
         span.set_attribute("input.value", "v1")
     finished = list(mem.get_finished_spans())
-    span_id = format(finished[0].context.span_id, "016x")
-    trace_id = format(finished[0].context.trace_id, "032x")
+    original = finished[0]
+    span_id = format(original.context.span_id, "016x")
+    trace_id = format(original.context.trace_id, "032x")
 
-    sqlite.export(finished)
-    finished[0]._attributes = {  # type: ignore[attr-defined]
-        **dict(finished[0].attributes or {}),
-        "input.value": "v2",
-    }
-    sqlite.export(finished)
+    sqlite.export([original])
+    updated = ReadableSpan(
+        name=original.name,
+        context=original.context,
+        parent=original.parent,
+        resource=original.resource,
+        attributes={**dict(original.attributes or {}), "input.value": "v2"},
+        events=original.events,
+        links=original.links,
+        kind=original.kind,
+        status=original.status,
+        start_time=original.start_time,
+        end_time=original.end_time,
+        instrumentation_scope=original.instrumentation_scope,
+    )
+    sqlite.export([updated])
     sqlite.shutdown()
 
     conn = sqlite3.connect(db_path)

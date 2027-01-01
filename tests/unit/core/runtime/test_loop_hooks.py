@@ -85,7 +85,7 @@ async def test_user_message_pre_turn_and_post_turn_all_fire() -> None:
     ):
         pass
 
-    await asyncio.sleep(0.02)
+    await mgr.drain_settlement()
     assert set(fired) == {
         HookEvent.USER_MESSAGE,
         HookEvent.PRE_TURN,
@@ -211,7 +211,7 @@ async def test_pre_turn_inject_memory_lines_appear_in_context() -> None:
     ):
         pass
 
-    await asyncio.sleep(0.02)
+    await mgr.drain_settlement()
     assert seen_indexes == [["- pref: dark mode", "- name: Karthik"]]
 
 
@@ -247,7 +247,7 @@ async def test_pre_tool_fires_before_post_tool_and_carries_args() -> None:
     ):
         pass
 
-    await asyncio.sleep(0.02)
+    await mgr.drain_settlement()
     pre = [f for f in fired if f[0] == HookEvent.PRE_TOOL]
     post = [f for f in fired if f[0] == HookEvent.POST_TOOL]
     assert len(pre) == 1 and len(post) == 1
@@ -404,7 +404,7 @@ async def test_post_tool_payload_contains_result_text() -> None:
     ):
         pass
 
-    await asyncio.sleep(0.02)
+    await mgr.drain_settlement()
     assert seen == [("RESULTBODY", None)]
 
 
@@ -507,7 +507,7 @@ async def test_after_provider_response_fires_with_usage() -> None:
     ):
         pass
 
-    await asyncio.sleep(0.02)
+    await mgr.drain_settlement()
     assert len(seen) == 1
     assert seen[0].assistant_text == "hello world"
     assert seen[0].provider_error is None

@@ -1336,12 +1336,20 @@ def _cmdline(pid: int) -> str:
 async def test_autoconnect_servers_connect_in_parallel(tmp_path: Path) -> None:
     cfg = tmp_path / "mcp.json"
     _autoconnect_config(cfg, ["a", "b", "c"])
-    client = MCPClient(hooks=_stub_hooks(_slow_session(delay=0.1)))
-    started = time.perf_counter()
-    await client.load_from_config(cfg, raise_on_error=True)
-    elapsed = time.perf_counter() - started
+    barrier = asyncio.Barrier(3)
+    arrivals = 0
+
+    async def _initialize() -> None:
+        nonlocal arrivals
+        arrivals += 1
+        await barrier.wait()
+
+    sess = _slow_session(delay=0)
+    sess.initialize = _initialize
+    client = MCPClient(hooks=_stub_hooks(sess))
+    await asyncio.wait_for(client.load_from_config(cfg, raise_on_error=True), timeout=5)
     try:
-        assert elapsed < 0.2
+        assert arrivals == 3
         assert sorted(client._servers) == ["a", "b", "c"]
         assert {tool.name for tool in client.all_tools()} == {"a__ping", "b__ping", "c__ping"}
     finally:

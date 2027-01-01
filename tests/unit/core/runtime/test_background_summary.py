@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator, Sequence
+from typing import Any
 
 import pytest
 
@@ -259,12 +260,6 @@ class _BlockingFirst:
         yield Done()
 
 
-async def _run_until_blocked(task: asyncio.Task[object]) -> None:
-    for _ in range(10):
-        await asyncio.sleep(0)
-    assert not task.done()
-
-
 async def test_overgrown_tail_falls_back_without_waiting() -> None:
     history = MemoryHistory()
     provider = _BlockingFirst()
@@ -285,18 +280,30 @@ async def test_overgrown_tail_falls_back_without_waiting() -> None:
     )
 
 
-async def test_row_appended_while_streaming_is_kept_when_the_tail_still_fits() -> None:
+async def test_row_appended_while_streaming_is_kept_when_the_tail_still_fits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     history = MemoryHistory()
     provider = _BlockingFirst()
     ctx = _ctx()
     await maybe_start(ctx, history, provider, _IN_BAND)  # type: ignore[arg-type]
     await provider.entered.wait()
 
+    entered_take = asyncio.Event()
+    real_take = bg.take
+
+    async def spy_take(*args: Any, **kwargs: Any) -> Any:
+        entered_take.set()
+        return await real_take(*args, **kwargs)
+
+    monkeypatch.setattr(bg, "take", spy_take)
+
     async def _apply() -> int:
         return await _compact(history, provider, ctx)
 
     applying = asyncio.create_task(_apply())
-    await _run_until_blocked(applying)
+    await asyncio.wait_for(entered_take.wait(), timeout=2)
+    assert not applying.done()
     await history.append(ctx.thread_id, Message(role="user", content=[Text(text="kept-during")]))
     provider.release.set()
     turns = await asyncio.wait_for(applying, timeout=2)
@@ -359,14 +366,26 @@ async def test_cancelled_background_job_falls_back_to_inline() -> None:
     assert "bg-summary" not in _summary_text(history.rows)
 
 
-async def test_wait_idle_propagates_waiter_cancellation() -> None:
+async def test_wait_idle_propagates_waiter_cancellation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     history = MemoryHistory()
     provider = _BlockingFirst()
     ctx = _ctx()
     await maybe_start(ctx, history, provider, _IN_BAND)  # type: ignore[arg-type]
     await provider.entered.wait()
+
+    entered_shield = asyncio.Event()
+    real_shield = asyncio.shield
+
+    def spy_shield(arg: Any) -> Any:
+        entered_shield.set()
+        return real_shield(arg)
+
+    monkeypatch.setattr(asyncio, "shield", spy_shield)
     waiter = asyncio.create_task(wait_idle(ctx.thread_id))
-    await _run_until_blocked(waiter)
+    await asyncio.wait_for(entered_shield.wait(), timeout=2)
+    assert not waiter.done()
     waiter.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiter
