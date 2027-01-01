@@ -14,6 +14,14 @@ UNSUPPORTED_SAMPLING_PARAMS: dict[str, frozenset[str]] = {
 BEDROCK_GEO_PREFIXES: frozenset[str] = frozenset(
     {"us", "eu", "apac", "ap", "global", "au", "jp", "ca", "us-gov"}
 )
+GLOBAL_VERTEX_MODEL_IDS: frozenset[str] = frozenset({"gemini-3-flash-preview"})
+
+
+def requires_global_vertex_location(model: str) -> bool:
+    tail = model.split("/")[-1].strip().lower()
+    return tail in GLOBAL_VERTEX_MODEL_IDS
+
+
 _BEDROCK_SLASH = re.compile(r"^bedrock/", re.IGNORECASE)
 _BEDROCK_GEO = re.compile(
     r"^(?:"

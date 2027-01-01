@@ -9,10 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from monkeybot.core.config.yaml_loader import (
-    load_monkeybot_yaml_dict,
-    resolve_monkeybot_config_path,
-)
+from monkeybot.core.config.yaml_loader import load_monkeybot_yaml_dict
 from monkeybot.core.llm.provider import Provider
 from monkeybot.core.tools.scope import (
     ALL_TOOLS,
@@ -27,7 +24,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _warned_legacy_transcript_env = False
-_transcript_enabled_cache: tuple[tuple[str | None, int | None, int | None], bool] | None = None
 
 _LAZY_PROVIDER_EXPORTS: dict[str, tuple[str, str]] = {
     "ClaudeProvider": ("monkeybot.providers.claude", "ClaudeProvider"),
@@ -1752,45 +1748,28 @@ def _bool_config_flag(
     raise ConfigError(f"{label} must be true or false, got {raw!r}")
 
 
-def _transcript_enabled_stamp(
-    config_path: str | None,
-) -> tuple[str | None, int | None, int | None]:
-    path = resolve_monkeybot_config_path(config_path)
-    if path is None:
-        return (None, None, None)
-    try:
-        st = path.stat()
-        return (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return (str(path), None, None)
-
-
-def reset_transcript_enabled_cache_for_tests() -> None:
-    global _transcript_enabled_cache
-    _transcript_enabled_cache = None
-
-
 def transcript_enabled_from_config(config_path: str | None = None) -> bool:
-    global _warned_legacy_transcript_env, _transcript_enabled_cache
+    global _warned_legacy_transcript_env
     leftover = os.environ.get("MONKEYBOT_TRANSCRIPT_ENABLED", "").strip()
     if leftover and not _warned_legacy_transcript_env:
         _warned_legacy_transcript_env = True
         logger.warning(
             "MONKEYBOT_TRANSCRIPT_ENABLED is ignored — set runtime.transcript_enabled in monkeybot.yaml"
         )
-    stamp = _transcript_enabled_stamp(config_path)
-    if _transcript_enabled_cache is not None and _transcript_enabled_cache[0] == stamp:
-        return _transcript_enabled_cache[1]
+    if config_path is None:
+        from monkeybot.core.config.snapshot import get_config_store
+
+        cfg = get_config_store().current_or_none()
+        if cfg is not None:
+            return cfg.gateway.transcript_enabled
     _, doc = load_monkeybot_yaml_dict(config_path)
-    value = _bool_config_flag(
+    return _bool_config_flag(
         doc,
         "runtime",
         "transcript_enabled",
         default=False,
         label="runtime.transcript_enabled",
     )
-    _transcript_enabled_cache = (stamp, value)
-    return value
 
 
 def ollama_options_from_config(config_path: str | None = None) -> tuple[str | None, int | None]:

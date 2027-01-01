@@ -5,7 +5,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from monkeybot.core.coding.git_context_hook import GitContextHook, git_workspace_env
-from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.hooks import HookManager
 from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
 from regression.drivers.support.paths import _GIT_FIXTURE_ENV, _WORKSPACE_TOKEN
@@ -67,7 +66,7 @@ def _prepare_git_context(
 
 class _GitBundle(Bundle):
     order = 50
-    hooks = ("git_context", "read_ledger_compaction")
+    hooks = ("git_context",)
 
     async def prepare(self, ctx: RunCtx) -> None:
         _prepare_git_context(ctx.workspace, ctx.env, ctx.hook_names)
@@ -75,8 +74,6 @@ class _GitBundle(Bundle):
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
         if "git_context" in ctx.hook_names:
             GitContextHook().register(manager)
-        if "read_ledger_compaction" in ctx.hook_names:
-            ReadLedgerCompactionHook().register(manager)
 
 
 BUNDLE = _GitBundle()

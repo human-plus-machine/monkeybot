@@ -152,8 +152,15 @@ class SandboxSession:
         self._used = True
         self._last_activity = self._clock()
 
-    async def ensure(self, *, prewarm: bool = False) -> tuple[Any, bool, bool, bool]:
+    async def ensure(
+        self,
+        *,
+        prewarm: bool = False,
+        started: asyncio.Event | None = None,
+    ) -> tuple[Any, bool, bool, bool]:
         async with self._lock:
+            if started is not None:
+                started.set()
             if self._closed:
                 raise RuntimeError("sandbox session is closed")
             if self._sandbox is not None and self._applied != self._desired:
@@ -173,11 +180,14 @@ class SandboxSession:
         async with self._lock:
             await self._kill_unlocked()
 
-    async def prewarm(self) -> None:
+    async def prewarm(self, *, started: asyncio.Event | None = None) -> None:
         try:
-            await self.ensure(prewarm=True)
+            await self.ensure(prewarm=True, started=started)
         except Exception:
             logger.warning("sandbox prewarm failed", exc_info=True)
+        finally:
+            if started is not None:
+                started.set()
 
     def poke_renew(self) -> None:
         if self._renew_task is not None and not self._renew_task.done():

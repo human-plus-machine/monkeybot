@@ -10,7 +10,6 @@ from typing import Any
 
 from monkeybot.core.attachments.catalog import SessionAttachmentCatalog
 from monkeybot.core.attachments.freeze import freeze_attachments_in_history
-from monkeybot.core.attachments.store import AttachmentStore
 from monkeybot.core.context import (
     PendingResponseBusPort,
     TurnContext,
@@ -470,7 +469,6 @@ async def run_realtime_turn(
     tool_executor: ToolExecutorPort,
     inspectors: Sequence[Any] | None = None,
     hook_manager: HookManager | None = None,
-    attachment_store: AttachmentStore | None = None,
     attachment_catalog: SessionAttachmentCatalog | None = None,
     transcript_writer: TranscriptWriter | None = None,
     tool_results_out: list[ContentBlock] | None = None,
@@ -479,7 +477,6 @@ async def run_realtime_turn(
     provider: Provider | None = None,
 ) -> AsyncIterator[AgentEvent]:
     usage = UsageTotals()
-    _ = attachment_store
     blocks = [Text(text=user_content)] if isinstance(user_content, str) else list(user_content)
     user_text = _user_text_from_content(blocks)
 

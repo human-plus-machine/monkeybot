@@ -22,7 +22,6 @@ from monkeybot.core.attachments.config import attachments_enabled_from_env
 from monkeybot.core.attachments.store import AttachmentStore, FilesystemAttachmentStore
 from monkeybot.core.coding.diagnostics import DiagnosticsService
 from monkeybot.core.coding.git_context_hook import GitContextHook
-from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.coding.verification_gate import VerificationGate
 from monkeybot.core.config.runtime_env import (
     CODING_DIFF_KEY,
@@ -519,7 +518,6 @@ class GatewayRuntime:
             self.nudge_actuator.register(mgr)
         GitContextHook().register(mgr)
         UndoNoteHook().register(mgr)
-        ReadLedgerCompactionHook().register(mgr)
         if cfg is not None and cfg.coding.verification_gate.enabled:
             VerificationGate(cfg.coding.verification_gate).register(mgr)
         if cfg is not None and cfg.coding.diagnostics.enabled:
@@ -1376,17 +1374,18 @@ async def _ensure_sandbox_session(
     return session
 
 
-def _schedule_sandbox_prewarm(bus: Any, cfg: Any, session: Any | None) -> bool:
+def _schedule_sandbox_prewarm(bus: Any, cfg: Any, session: Any | None) -> asyncio.Event | None:
     del bus
     if session is None or not session.used or session.alive or session.closed:
-        return False
+        return None
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
 
     if not SandboxConfig.from_env(cfg).prewarm:
-        return False
-    task = asyncio.create_task(session.prewarm(), name="sandbox-prewarm")
+        return None
+    started = asyncio.Event()
+    task = asyncio.create_task(session.prewarm(started=started), name="sandbox-prewarm")
     session.note_prewarm_task(task)
-    return True
+    return started
 
 
 def _resolve_swarm_bus_provider(
@@ -1841,8 +1840,9 @@ class GatewayLoopPort:
                 sandbox_session=sandbox_session,
                 diagnostics=gateway_runtime.diagnostics_service,
             )
-            if _schedule_sandbox_prewarm(bus, cfg, sandbox_session):
-                await asyncio.sleep(0)
+            prewarm_started = _schedule_sandbox_prewarm(bus, cfg, sandbox_session)
+            if prewarm_started is not None:
+                await prewarm_started.wait()
             if transcript_writer is not None:
                 await transcript_writer.write_user_message(
                     request_id=request_id,

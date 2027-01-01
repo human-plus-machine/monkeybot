@@ -19,7 +19,6 @@ def test_discovered_hooks_are_the_hooks_the_driver_allows() -> None:
             "memory",
             "verifier",
             "git_context",
-            "read_ledger_compaction",
             "evidence_guard",
             "secret_scanner",
         }

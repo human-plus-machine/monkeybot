@@ -33,6 +33,7 @@ from monkeybot.core.config.runtime_env import (
     TODO_LIST_ENABLED_DIFF_KEY,
     TODO_LIST_MIRROR_DIFF_KEY,
     TOOLS_DENIED_PATTERNS_DIFF_KEY,
+    TRANSCRIPT_ENABLED_DIFF_KEY,
     VERIFIER_DIFF_KEY,
     WEB_SEARCH_BACKEND_DIFF_KEY,
     WEB_SEARCH_MAX_RESULTS_DIFF_KEY,
@@ -67,6 +68,7 @@ from monkeybot.core.config.settings import (
     SubagentSettings,
     VerifierConfig,
     WspConfig,
+    _bool_config_flag,
     _coding_section,
     _commands_section,
     _goals_section,
@@ -196,6 +198,7 @@ class GatewayConfig:
     cors_allow_origins: str | None = None
     emission_style: str | None = None
     harness_mode: str | None = None
+    transcript_enabled: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,7 +582,10 @@ def build_runtime_config(
             env_values, fake_provider_events=_fake_provider_events_from_doc(merged)
         ),
         paths=_paths_from_env(env_values, content),
-        gateway=_gateway_from_env(env_values),
+        gateway=_gateway_from_env(
+            env_values,
+            transcript_enabled=_transcript_enabled_from_doc(merged),
+        ),
         tools=_tools_from_env(
             env_values,
             denied_patterns=_denied_patterns_from_doc(merged),
@@ -702,6 +708,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.realtime.model != new.realtime.model:
         changed_content.add("realtime_model")
         changed_env.add(REALTIME_MODEL_DIFF_KEY)
+    if old.gateway.transcript_enabled != new.gateway.transcript_enabled:
+        changed_content.add("transcript_enabled")
+        changed_env.add(TRANSCRIPT_ENABLED_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -739,6 +748,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.HOT)
     if REALTIME_MODEL_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
+    if TRANSCRIPT_ENABLED_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.HOT)
     return ConfigDiff(
         noop=False,
         changed_env_keys=frozenset(changed_env),
@@ -927,7 +938,10 @@ def _snapshot_with_env(
         digest=_digest_with_env(base_digest, merged),
         model=_model_from_env(merged, fake_provider_events=cfg.model.fake_provider_events),
         paths=_paths_from_env(merged, _paths_content(cfg.paths)),
-        gateway=_gateway_from_env(merged),
+        gateway=_gateway_from_env(
+            merged,
+            transcript_enabled=cfg.gateway.transcript_enabled,
+        ),
         tools=_tools_from_env(
             merged,
             denied_patterns=cfg.tools.denied_patterns,
@@ -1005,7 +1019,17 @@ def _paths_from_env(env: Mapping[str, str], content: Mapping[str, str | None]) -
     )
 
 
-def _gateway_from_env(env: Mapping[str, str]) -> GatewayConfig:
+def _transcript_enabled_from_doc(doc: Mapping[str, Any]) -> bool:
+    return _bool_config_flag(
+        dict(doc),
+        "runtime",
+        "transcript_enabled",
+        default=False,
+        label="runtime.transcript_enabled",
+    )
+
+
+def _gateway_from_env(env: Mapping[str, str], *, transcript_enabled: bool = False) -> GatewayConfig:
     return GatewayConfig(
         log_level=env.get("LOG_LEVEL"),
         port=env.get("PORT"),
@@ -1017,6 +1041,7 @@ def _gateway_from_env(env: Mapping[str, str]) -> GatewayConfig:
         cors_allow_origins=env.get("MONKEYBOT_CORS_ALLOW_ORIGINS"),
         emission_style=env.get("MONKEYBOT_EMISSION_STYLE"),
         harness_mode=env.get("MONKEYBOT_HARNESS_MODE"),
+        transcript_enabled=transcript_enabled,
     )
 
 

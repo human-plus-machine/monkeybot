@@ -32,7 +32,6 @@ HOOK_BUNDLES: frozenset[str] = frozenset(
         "secret_scanner",
         "verifier",
         "git_context",
-        "read_ledger_compaction",
         "memory",
     }
 )

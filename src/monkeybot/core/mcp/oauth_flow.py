@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import contextvars
 import fcntl
 import hashlib
 import json
@@ -467,15 +468,44 @@ def _oauth_flow_message(exc: BaseException) -> str | None:
     return None
 
 
+_QUIET_SDK_LOGS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "monkeybot_quiet_mcp_sdk_logs",
+    default=False,
+)
+
+
+class _QuietMcpLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not _QUIET_SDK_LOGS.get():
+            return True
+        if record.name == "mcp" or record.name.startswith("mcp."):
+            return record.levelno >= logging.CRITICAL
+        return True
+
+
+_QUIET_SDK_LOG_FILTER = _QuietMcpLogFilter()
+
+
+def _install_quiet_sdk_log_filter() -> None:
+    targets: list[logging.Filterer] = [logging.getLogger("mcp")]
+    for name, entry in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(entry, logging.Logger) and name.startswith("mcp."):
+            targets.append(entry)
+    for logger_obj in (logging.getLogger("mcp"), logging.getLogger()):
+        targets.extend(logger_obj.handlers)
+    for target in targets:
+        if _QUIET_SDK_LOG_FILTER not in target.filters:
+            target.addFilter(_QUIET_SDK_LOG_FILTER)
+
+
 @contextlib.contextmanager
 def _quiet_sdk_logs() -> Iterator[None]:
-    sdk_logger = logging.getLogger("mcp")
-    previous = sdk_logger.level
-    sdk_logger.setLevel(logging.CRITICAL)
+    _install_quiet_sdk_log_filter()
+    token = _QUIET_SDK_LOGS.set(True)
     try:
         yield
     finally:
-        sdk_logger.setLevel(previous)
+        _QUIET_SDK_LOGS.reset(token)
 
 
 class _StagedTokenStorage:

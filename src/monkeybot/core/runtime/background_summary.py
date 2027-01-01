@@ -14,7 +14,7 @@ from monkeybot.core.persistence.backends import HistoryStore
 from monkeybot.core.runtime.context_budget import PRESSURE_MODERATE_RATIO, SUMMARY_TRIGGER_RATIO
 from monkeybot.core.stream_marks import suppress_stream_marks
 
-from .history_compaction import (
+from .compaction_core import (
     SUMMARY_KEEP_TAIL_RATIO,
     _estimate_message_tokens,
     _finalize_summary_row,

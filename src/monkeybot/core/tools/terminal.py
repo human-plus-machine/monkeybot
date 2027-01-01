@@ -753,9 +753,9 @@ class TerminalExecutor:
     ) -> None:
         from monkeybot.computer.safety import (
             _configured_workspace_root,
-            credential_name_rules,
             is_credential_path,
         )
+        from monkeybot.core.tools.credential_rules import credential_name_rules
 
         ws_root = self._workspace_root
         env_ws_root = _configured_workspace_root()

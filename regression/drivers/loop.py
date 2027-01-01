@@ -87,7 +87,6 @@ _HISTORICAL_HOOKS = (
     "memory",
     "verifier",
     "git_context",
-    "read_ledger_compaction",
     "evidence_guard",
     "secret_scanner",
 )
