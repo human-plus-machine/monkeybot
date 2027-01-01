@@ -269,3 +269,15 @@ async def test_quiet_sdk_logs_is_context_scoped_and_preserves_logger_level() -> 
     assert "hidden-child" not in messages
     assert "shown-critical" in messages
     assert "visible-other-task" in messages
+
+
+def test_token_lock_registry_is_scoped_and_no_global_locks(tmp_path: Path) -> None:
+    import monkeybot.core.mcp.oauth_flow as oauth_flow
+
+    assert not hasattr(oauth_flow, "_TOKEN_LOCKS")
+    registry_a = oauth_flow.TokenLockRegistry()
+    registry_b = oauth_flow.TokenLockRegistry()
+    token_path = tmp_path / "tok.json"
+    same_path = tmp_path / "sub" / ".." / "tok.json"
+    assert registry_a.for_path(token_path) is registry_a.for_path(same_path)
+    assert registry_a.for_path(token_path) is not registry_b.for_path(token_path)

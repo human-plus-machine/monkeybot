@@ -8,6 +8,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from monkeybot.core.config.store import (
+    current_env_or_none,
+    get_config_store,
+    load_into_store,
+    overlay_env_values,
+)
 from monkeybot.core.memory.uri import (
     DEFAULT_LOCAL_MEMORY_RELPATH,
     object_store_memory_scheme,
@@ -17,8 +23,6 @@ _log = logging.getLogger(__name__)
 
 
 def _env_value(name: str, default: str | None = None) -> str | None:
-    from monkeybot.core.config.snapshot import current_env_or_none
-
     val = current_env_or_none(name)
     if val is not None:
         return val
@@ -258,12 +262,6 @@ class AgentLayout:
         if memory_enabled_from_config():
             values["MEMPALACE_PALACE_PATH"] = self.memory_storage_uri.removeprefix("local://")
             values["MEMPALACE_BACKEND"] = _env_value("MEMPALACE_BACKEND") or "chroma"
-        from monkeybot.core.config.snapshot import (
-            get_config_store,
-            load_into_store,
-            overlay_env_values,
-        )
-
         if get_config_store().current_or_none() is None:
             load_into_store(config_path=self.config_path, agent_root=self.agent_root)
         overlay_env_values(values)

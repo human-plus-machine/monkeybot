@@ -27,7 +27,7 @@ from monkeybot.providers._sdk_client import (
     session_affinity_headers,
 )
 from monkeybot.providers._utils import suppress_thinking_for_auxiliary_call
-from monkeybot.providers.model_capabilities import supports_param
+from monkeybot.providers.model_capabilities import supports_param, supports_vision
 from monkeybot.providers.rejected_sampling import omit_known_rejected
 from monkeybot.providers.request_budget import (
     configured_request_byte_budget,
@@ -86,7 +86,9 @@ class OpenAIProvider:
             known_bytes=size,
         )
         enc = await asyncio.to_thread(tiktoken_encoding_for_model, model)
-        return await count_openai_compat_input_tokens(enc, msgs, tools, hints=hints)
+        return await count_openai_compat_input_tokens(
+            enc, msgs, tools, hints=hints, supports_vision=supports_vision(model)
+        )
 
     async def warm_connection(self) -> None:
         await warm_openai_connection()
@@ -112,7 +114,9 @@ class OpenAIProvider:
             known_bytes=size,
         )
 
-        system, oai_messages = await messages_to_openai(msgs, hints=hints)
+        system, oai_messages = await messages_to_openai(
+            msgs, hints=hints, supports_vision=supports_vision(model)
+        )
         if system:
             oai_messages = [{"role": "system", "content": system}, *oai_messages]
 

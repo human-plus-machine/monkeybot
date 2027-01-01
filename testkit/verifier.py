@@ -6,7 +6,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.hooks import HookEvent, HookPayload
 from monkeybot.core.llm.provider import Done, Message, TextDelta, UsageEvent
 from monkeybot.core.persistence.goal_ledger import (
@@ -286,7 +286,7 @@ def _tracker_ctx() -> TurnContext:
         agent_md="# Agent",
         memory_index=[],
         skills=[],
-        tools=[ToolDef("write_file", "w", {})],
+        tools=ActiveToolSet([ToolDef("write_file", "w", {})]),
         user_id=None,
         parent_run_id=None,
         model="gemini-2.5-flash",

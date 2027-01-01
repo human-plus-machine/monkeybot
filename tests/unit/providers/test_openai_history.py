@@ -463,3 +463,28 @@ async def test_openai_tool_only_assistant() -> None:
     assert row.get("content") is None
     assert len(row.get("tool_calls") or []) == 1
     assert row["tool_calls"][0]["id"] == "c2"
+
+
+async def test_openai_text_only_model_replaces_images_with_placeholders() -> None:
+    from monkeybot.core.types.content_blocks import Image
+
+    msgs = [
+        Message(
+            role="user",
+            content=[
+                Text(text="describe this"),
+                Image(mime_type="image/png", data="aW1n"),
+            ],
+        ),
+        *typed_messages_four_turn_image_tool_result()[1:],
+    ]
+    _sys, rows = await messages_to_openai(msgs, supports_vision=False)
+    assert all(
+        not (isinstance(block, dict) and block.get("type") == "image_url")
+        for row in rows
+        if isinstance(row.get("content"), list)
+        for block in row["content"]
+    )
+    assert [r["role"] for r in rows] == ["user", "assistant", "tool", "assistant"]
+    assert "does not support image inputs" in rows[0]["content"][1]["text"]
+    assert "pixels omitted" in rows[2]["content"]

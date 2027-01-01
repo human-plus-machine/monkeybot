@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
+from monkeybot.core.config.store import env_value_or_current, get_config_store
 from monkeybot.core.config.yaml_loader import load_monkeybot_yaml_dict
 from monkeybot.core.llm.provider import Provider
 from monkeybot.core.tools.scope import (
@@ -441,8 +442,6 @@ class ProviderConfig:
 
 
 def _resolve_gcp_project_id(config: RuntimeConfig | None = None) -> str:
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     return (
         env_value_or_current(config, "GCP_PROJECT_ID").strip()
         or env_value_or_current(config, "VERTEX_AI_PROJECT_ID").strip()
@@ -454,8 +453,6 @@ def _resolve_gcp_project_id(config: RuntimeConfig | None = None) -> str:
 def _agent_model_name(cfg: RuntimeConfig | None, model_name: str | None = None) -> str:
     if model_name and model_name.strip():
         return model_name.strip()
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     name = env_value_or_current(cfg, "MODEL_NAME")
     return name.strip() if name.strip() else _DEFAULT_MODEL_NAME
 
@@ -469,8 +466,6 @@ def get_provider_config(
     reasoning_effort: str | None = None,
     config: RuntimeConfig | None = None,
 ) -> ProviderConfig:
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     raw_provider = str(
         provider or env_value_or_current(config, "MODEL_PROVIDER") or "google_vertexai"
     )
@@ -1757,8 +1752,6 @@ def transcript_enabled_from_config(config_path: str | None = None) -> bool:
             "MONKEYBOT_TRANSCRIPT_ENABLED is ignored — set runtime.transcript_enabled in monkeybot.yaml"
         )
     if config_path is None:
-        from monkeybot.core.config.snapshot import get_config_store
-
         cfg = get_config_store().current_or_none()
         if cfg is not None:
             return cfg.gateway.transcript_enabled

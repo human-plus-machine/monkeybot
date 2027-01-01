@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 
 
@@ -14,7 +14,7 @@ def _payload(event: HookEvent = HookEvent.PRE_TURN, **kw: Any) -> HookPayload:
         agent_md="agent",
         memory_index=[],
         skills=[],
-        tools=[],
+        tools=ActiveToolSet(),
         user_id=None,
         parent_run_id=None,
         model="m",

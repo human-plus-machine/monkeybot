@@ -60,6 +60,7 @@ from monkeybot.core.config.snapshot import (
     resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import (
+    ActiveToolSet,
     LoopsToolRegistry,
     TurnContext,
     build_context,
@@ -1125,7 +1126,7 @@ async def _record_user_prompt_after_setup_failure(
                 agent_md="",
                 memory_index=[],
                 skills=[],
-                tools=[],
+                tools=ActiveToolSet(),
                 user_id=None,
                 parent_run_id=None,
                 model=model,
@@ -2552,6 +2553,9 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
         await _registry.remove_all_async()
     except Exception:
         logger.warning("transcript analysis on shutdown failed", exc_info=True)
+    from monkeybot.core.subprocess_groups import reap_registered_subagents
+
+    reap_registered_subagents()
 
     mcp = gateway_runtime.mcp
     if mcp is not None:

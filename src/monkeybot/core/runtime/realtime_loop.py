@@ -18,7 +18,7 @@ from monkeybot.core.context import (
     refresh_tools_after_mcp_change,
 )
 from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
-from monkeybot.core.llm.provider import Message, Provider, ToolCall
+from monkeybot.core.llm.provider import Message, Provider, ToolCall, normalize_tool_call_args
 from monkeybot.core.llm.realtime_provider import RealtimeToolCall
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.mcp.session_visibility import servers_used_by_calls
@@ -528,6 +528,13 @@ def _realtime_tool_call_to_tool_call(call: RealtimeToolCall) -> ToolCall:
     )
 
 
+def _thread_write_lock(history: HistoryStore, thread_id: str) -> Any:
+    import contextlib
+
+    lock_fn = getattr(history, "thread_write_lock", None)
+    return lock_fn(thread_id) if callable(lock_fn) else contextlib.nullcontext()
+
+
 async def run_realtime_turn(
     user_content: str | list[ContentBlock],
     assistant_text: str,
@@ -563,14 +570,15 @@ async def run_realtime_turn(
     try:
         if user_text or any(not isinstance(b, Text) for b in blocks):
             user_row_id = new_row_id()
-            await persist_message(
-                history,
-                Message(role="user", content=list(blocks), row_id=user_row_id),
-                thread_id=ctx.thread_id,
-                turn_id=ctx.request_id,
-                memory=ctx.memory,
-                ingest=True,
-            )
+            async with _thread_write_lock(history, ctx.thread_id):
+                await persist_message(
+                    history,
+                    Message(role="user", content=list(blocks), row_id=user_row_id),
+                    thread_id=ctx.thread_id,
+                    turn_id=ctx.request_id,
+                    memory=ctx.memory,
+                    ingest=True,
+                )
             await _fire_hook(
                 hook_manager,
                 event=HookEvent.USER_MESSAGE,
@@ -590,6 +598,7 @@ async def run_realtime_turn(
 
         yield Thinking(request_id=ctx.request_id)
 
+        schemas = {t.name: t.input_schema for t in ctx.tools}
         assistant_blocks: list[ContentBlock] = []
         if assistant_text.strip():
             assistant_blocks.append(Text(text=assistant_text.strip()))
@@ -597,29 +606,37 @@ async def run_realtime_turn(
             yield AssistantTextEnded(request_id=ctx.request_id, text=assistant_text.strip())
 
         tool_results: list[ContentBlock] = []
+        normalized_calls: list[RealtimeToolCall] = []
         for rtc in assistant_tool_calls:
+            norm_args = (
+                normalize_tool_call_args(rtc.args, schemas.get(rtc.name))
+                if rtc.parse_error is None
+                else dict(rtc.args)
+            )
+            normalized_calls.append(dataclasses.replace(rtc, args=norm_args))
             assistant_blocks.append(
                 ToolRequest(
                     id=rtc.call_id,
                     name=rtc.name,
-                    args=dict(rtc.args),
+                    args=dict(norm_args),
                     parse_error=rtc.parse_error,
                 )
             )
 
         if assistant_blocks:
-            await persist_message(
-                history,
-                Message(role="assistant", content=assistant_blocks),
-                thread_id=ctx.thread_id,
-                turn_id=ctx.request_id,
-                memory=ctx.memory,
-                ingest=bool(assistant_text.strip()) and not assistant_tool_calls,
-            )
+            async with _thread_write_lock(history, ctx.thread_id):
+                await persist_message(
+                    history,
+                    Message(role="assistant", content=assistant_blocks),
+                    thread_id=ctx.thread_id,
+                    turn_id=ctx.request_id,
+                    memory=ctx.memory,
+                    ingest=bool(assistant_text.strip()) and not normalized_calls,
+                )
 
         mcp_registry_mutated = False
         loops_registry_mutated = False
-        pending_calls = [_realtime_tool_call_to_tool_call(rtc) for rtc in assistant_tool_calls]
+        pending_calls = [_realtime_tool_call_to_tool_call(rtc) for rtc in normalized_calls]
         _record_realtime_mcp_use(ctx, tool_executor, pending_calls)
         reject_batch = _should_reject_tool_batch(pending_calls, truncated=False)
         if reject_batch:
@@ -783,10 +800,11 @@ async def run_realtime_turn(
                 inject_texts_out.append(_REALTIME_LOOPS_NEW_SESSION_NOTE)
 
         if tool_results:
-            await history.append(
-                ctx.thread_id,
-                Message(role="user", content=tool_results),
-            )
+            async with _thread_write_lock(history, ctx.thread_id):
+                await history.append(
+                    ctx.thread_id,
+                    Message(role="user", content=tool_results),
+                )
 
         descriptor_events = await freeze_attachments_in_history(
             thread_id=ctx.thread_id,

@@ -141,14 +141,17 @@ async def test_inspector_argv_used_for_deny_check(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_inspector_argv_json_string_coerced_for_deny_check(tmp_path: Path) -> None:
+    from monkeybot.core.llm.provider import normalize_tool_call_args
+
     p = _write_policy(tmp_path)
     inspector = CommandTierInspector(p)
-    call = InspectorToolCall(
-        "1",
-        "run_command",
-        {"argv": '["curl", "http://x"]'},
-    )
-    d = await inspector.check(call, _minimal_ctx())
+    schema = {"type": "object", "properties": {"argv": {"type": "array"}}}
+    raw_args = {"argv": '["curl", "http://x"]'}
+    direct = await inspector.check(InspectorToolCall("1", "run_command", raw_args), _minimal_ctx())
+    assert direct.kind == "deny"
+    assert direct.message == "argv must be an array of strings, got str"
+    normalized = normalize_tool_call_args(raw_args, schema)
+    d = await inspector.check(InspectorToolCall("1", "run_command", normalized), _minimal_ctx())
     assert d.kind == "deny"
     assert d.message == "denied by run_command deny_patterns policy"
 

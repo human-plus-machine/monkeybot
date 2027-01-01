@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from monkeybot.core.config.settings import ConfigError, normalize_model_provider
+from monkeybot.providers.model_capabilities import REALTIME_SUPPORTED_PROVIDERS, supports_realtime
 from monkeybot.providers.pricing import parse_pricing_section
 
 SUPPORTED_MEMORY_BACKENDS = frozenset({"local", "gcs", "drive"})
@@ -188,13 +189,19 @@ def _validate_realtime_config(doc: dict[str, Any]) -> None:
     if mode != "realtime":
         return
 
+    realtime_model_raw = realtime_raw.get("model")
+    realtime_model: dict[str, Any] = (
+        realtime_model_raw if isinstance(realtime_model_raw, dict) else {}
+    )
     model_raw = doc.get("model")
     model: dict[str, Any] = model_raw if isinstance(model_raw, dict) else {}
-    provider = str(model.get("provider", "gemini")).strip().lower()
-    if provider not in {"gemini", "vertex", "google_vertexai", "google_genai"}:
+    raw_provider = realtime_model.get("provider") or model.get("provider") or "google_vertexai"
+    provider = normalize_model_provider(str(raw_provider))
+    if not supports_realtime(provider):
+        supported = ", ".join(sorted(REALTIME_SUPPORTED_PROVIDERS))
         raise ConfigError(
-            "harness.mode is 'realtime' but model.provider is not a Gemini family provider. "
-            "Realtime v1 only supports google_vertexai or google_genai (Gemini Live)."
+            f"harness.mode is 'realtime' but provider '{provider}' does not support realtime mode. "
+            f"Supported realtime providers: {supported}."
         )
 
 

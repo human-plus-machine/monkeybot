@@ -12,6 +12,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Protocol
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.memory.ids import utc_now_iso
 from monkeybot.core.memory.ingest import is_synthetic_wake_text
 from monkeybot.core.memory.observability import log_event
@@ -537,8 +538,6 @@ def create_palace(
     backend: str | None = None,
     embedding_model: str | None = None,
 ) -> PalacePort:
-    from monkeybot.core.config.snapshot import current_env
-
     path = palace_path_from_uri(memory_uri)
     be = (backend or current_env("MEMPALACE_BACKEND") or DEFAULT_BACKEND).strip()
     model = (

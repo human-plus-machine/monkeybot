@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from monkeybot.core.config.store import current_env
 import contextlib
 import fnmatch
 import os
@@ -192,8 +193,6 @@ def _denied_dirs(*, home_root: Path | None = None) -> tuple[Path, ...]:
 
 
 def _configured_workspace_root() -> Path | None:
-    from monkeybot.core.config.snapshot import current_env
-
     workspace_root = current_env("MONKEYBOT_WORKSPACE_ROOT", "")
     if not workspace_root:
         return None

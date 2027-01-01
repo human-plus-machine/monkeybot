@@ -31,8 +31,13 @@ from monkeybot.core.tools.fs_isolation import (
     jailed_argv,
 )
 from monkeybot.core.tools.memory_guard import MemoryKill, start_memory_guard, stop_memory_guard
-from monkeybot.core.tools.session_jobs import SessionJobs
+from monkeybot.core.tools.session_jobs import (
+    SessionJobs,
+    spawn_subprocess_with_exit_event,
+)
 from monkeybot.core.tools.session_jobs import wait_for_exit as _wait_for_exit
+
+_spawn_subprocess = spawn_subprocess_with_exit_event
 
 logger = logging.getLogger(__name__)
 
@@ -432,7 +437,7 @@ class TerminalExecutor:
         )
 
         try:
-            process = await asyncio.create_subprocess_exec(
+            process, exited_event = await _spawn_subprocess(
                 executable,
                 *exec_args,
                 stdout=asyncio.subprocess.PIPE,
@@ -478,11 +483,11 @@ class TerminalExecutor:
         )
         timed_out = False
         try:
-            if await _wait_for_exit(process, timeout):
+            if await _wait_for_exit(process, timeout, exited=exited_event):
                 timed_out = True
                 kill_process_group(pgid, process)
                 with contextlib.suppress(ProcessLookupError):
-                    await _wait_for_exit(process, _STREAM_DRAIN_TIMEOUT_SEC)
+                    await _wait_for_exit(process, _STREAM_DRAIN_TIMEOUT_SEC, exited=exited_event)
             await stop_memory_guard(guard)
 
             drained_clean = await _drain_pumps(stdout_task, stderr_task)
@@ -491,7 +496,7 @@ class TerminalExecutor:
             stdout_task.cancel()
             stderr_task.cancel()
             with contextlib.suppress(ProcessLookupError, asyncio.CancelledError):
-                await _wait_for_exit(process, _STREAM_DRAIN_TIMEOUT_SEC)
+                await _wait_for_exit(process, _STREAM_DRAIN_TIMEOUT_SEC, exited=exited_event)
             with contextlib.suppress(asyncio.CancelledError):
                 await _drain_pumps(stdout_task, stderr_task)
             raise
@@ -499,6 +504,8 @@ class TerminalExecutor:
             await stop_memory_guard(guard)
         if not drained_clean:
             kill_process_group(pgid, process)
+            with contextlib.suppress(TimeoutError, ProcessLookupError):
+                await asyncio.wait_for(process.wait(), timeout=_STREAM_DRAIN_TIMEOUT_SEC)
 
         stdout_raw = self._truncate_output(
             b"".join(stdout_chunks), "stdout", original_size=stdout_total[0]

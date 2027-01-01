@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from contextlib import aclosing
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Protocol, TypeAlias, cast
 
+from monkeybot.core.config.store import env_value
 from monkeybot.core.types.content_blocks import ContentBlock, Text, ToolRequest, ToolResponse
 from monkeybot.core.types.types_tools import ToolDef
 
@@ -104,8 +107,6 @@ class ProviderCallHints:
 
 
 def cache_retention_from_env(cfg: Any | None = None) -> Literal["none", "short", "long"]:
-    from monkeybot.core.config.snapshot import env_value
-
     raw = env_value(cfg, "MODEL_CACHE_RETENTION", "short").strip().lower()
     if raw in ("none", "short", "long"):
         return raw  # type: ignore[return-value]
@@ -170,6 +171,63 @@ async def provider_count_input_tokens(
     return await provider.count_input_tokens(messages, tools, **kwargs)
 
 
+def _schema_accepts_array(prop: object) -> bool:
+    if not isinstance(prop, Mapping):
+        return False
+    prop_type = prop.get("type")
+    if prop_type == "array":
+        return True
+    if isinstance(prop_type, list) and "array" in prop_type:
+        return True
+    for branch_key in ("anyOf", "oneOf"):
+        branches = prop.get(branch_key)
+        if isinstance(branches, list) and any(_schema_accepts_array(b) for b in branches):
+            return True
+    return False
+
+
+def normalize_tool_call_args(
+    args: Mapping[str, object],
+    input_schema: Mapping[str, object] | None,
+) -> dict[str, object]:
+    raw_props = input_schema.get("properties") if isinstance(input_schema, Mapping) else None
+    if not isinstance(raw_props, Mapping):
+        return dict(args)
+    out = dict(args)
+    for key, value in args.items():
+        if not isinstance(value, str) or not _schema_accepts_array(raw_props.get(key)):
+            continue
+        stripped = value.strip()
+        if not (stripped.startswith("[") and stripped.endswith("]")):
+            continue
+        try:
+            parsed: object = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(parsed, list):
+            out[key] = parsed
+    return out
+
+
+async def _normalize_stream_tool_calls(
+    stream: AsyncIterator[ProviderEvent],
+    tools: Sequence[ToolDef],
+) -> AsyncIterator[ProviderEvent]:
+    schemas: dict[str, dict[str, object]] = {
+        t.name: t.input_schema for t in tools if isinstance(t.input_schema, Mapping)
+    }
+    async with aclosing(stream):  # type: ignore[type-var]
+        async for event in stream:
+            if isinstance(event, ToolCall) and event.parse_error is None:
+                schema = schemas.get(event.name)
+                if schema is not None:
+                    normalized = normalize_tool_call_args(event.args, schema)
+                    if normalized != event.args:
+                        yield replace(event, args=normalized)
+                        continue
+            yield event
+
+
 def provider_stream(
     provider: Provider,
     messages: Sequence[Message],
@@ -184,11 +242,15 @@ def provider_stream(
     kwargs.update(gemini_extra_kwargs(provider, vertex_google_search=vertex_google_search))
     kwargs.update(provider_call_hints_kwargs(provider, hints))
     if kwargs.keys() - {"model", "thinking_budget"}:
-        return cast(
+        raw = cast(
             AsyncIterator[ProviderEvent],
             cast(Any, provider).stream(messages, tools, **kwargs),
         )
-    return provider.stream(messages, tools, **kwargs)
+    else:
+        raw = provider.stream(messages, tools, **kwargs)
+    if not tools:
+        return raw
+    return _normalize_stream_tool_calls(raw, tools)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)

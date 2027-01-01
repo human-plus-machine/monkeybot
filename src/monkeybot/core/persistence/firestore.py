@@ -38,7 +38,7 @@ from monkeybot.core.memory.outbox import (
     is_permanent_error,
 )
 from monkeybot.core.persistence.archive import archived_row, kept_row_ids, unmatched_indexes
-from monkeybot.core.persistence.backends import ArchivedRow, FirestoreConfig
+from monkeybot.core.persistence.backends import ArchivedRow, FirestoreConfig, _ThreadMutationTracker
 from monkeybot.core.persistence.branches import (
     BRANCH_COLUMNS,
     ROOT_BRANCH_ID,
@@ -215,8 +215,9 @@ def _warn_legacy_unscoped_history_possible() -> None:
     )
 
 
-class FirestoreHistoryStore:
+class FirestoreHistoryStore(_ThreadMutationTracker):
     def __init__(self, client: AsyncClient, prefix: str, agent_scope: str = "") -> None:
+        super().__init__()
         self._client = client
         self._prefix = prefix
         self._collection = _collection_name(prefix, "conversation_history")
@@ -313,6 +314,7 @@ class FirestoreHistoryStore:
                     merge=True,
                 )
             await batch.commit()
+            self._bump_thread_version(thread_id)
             return
 
         legacy_task = asyncio.create_task(self._message_id_taken(message_id))
@@ -320,14 +322,17 @@ class FirestoreHistoryStore:
             _history_document_id(message_id)
         )
         summary_fields = _thread_summary_update(thread_id, created_at, payload, self._agent_scope)
+        wrote: list[bool] = [False]
 
         async def _append_body(txn: firestore.AsyncTransaction) -> None:
+            wrote[0] = False
             snapshot = await hist_ref.get(transaction=txn)
             if snapshot.exists or await legacy_task:
                 return
             txn.set(hist_ref, history_data)
             if not is_hidden:
                 txn.set(self._summary_ref(thread_id), summary_fields, merge=True)
+            wrote[0] = True
 
         append_txn = cast(
             Callable[[firestore.AsyncTransaction], Awaitable[None]],
@@ -337,6 +342,8 @@ class FirestoreHistoryStore:
             await append_txn(self._client.transaction())
         finally:
             await _await_finished(legacy_task)
+        if wrote[0]:
+            self._bump_thread_version(thread_id)
 
     async def append_with_outbox(
         self,
@@ -402,7 +409,10 @@ class FirestoreHistoryStore:
         outbox_ref = _memory_outbox_collection(self._client, self._prefix).document(outbox_row_id)
         is_hidden = is_hidden_thread_id(thread_id)
 
+        wrote: list[bool] = [False]
+
         async def _append_body(txn: firestore.AsyncTransaction) -> None:
+            wrote[0] = False
             snaps = await self._transaction_snapshots(txn, [hist_ref, outbox_ref])
             history_snapshot = snaps[hist_ref.path]
             outbox_snapshot = snaps[outbox_ref.path]
@@ -410,6 +420,7 @@ class FirestoreHistoryStore:
                 txn.set(hist_ref, history_data)
                 if not is_hidden:
                     txn.set(self._summary_ref(thread_id), summary_fields, merge=True)
+                wrote[0] = True
             if not outbox_snapshot.exists:
                 txn.set(outbox_ref, outbox_data)
 
@@ -433,6 +444,8 @@ class FirestoreHistoryStore:
                 raise AmbiguousCommitError(str(extra)) from extra
         finally:
             await _await_finished(legacy_task)
+        if wrote[0]:
+            self._bump_thread_version(thread_id)
 
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
         if limit is not None:
@@ -679,11 +692,13 @@ class FirestoreHistoryStore:
         staged = archive + mutations + deletions + tail
         if len(staged) <= _FIRESTORE_BATCH_LIMIT:
             await self._commit_writes(staged)
+            self._bump_thread_version(thread_id)
             return
         await self._commit_writes(archive)
         await self._commit_writes(mutations)
         await self._commit_writes(deletions)
         await self._commit_writes(tail)
+        self._bump_thread_version(thread_id)
 
     async def _commit_writes(self, ops: list[_Write]) -> None:
         for start in range(0, len(ops), _FIRESTORE_BATCH_LIMIT):
@@ -869,6 +884,8 @@ class FirestoreHistoryStore:
         legacy = await legacy_task
         if deleted and not is_hidden_thread_id(thread_id):
             await self._refresh_thread_summary(thread_id, kept, legacy)
+        if deleted:
+            self._bump_thread_version(thread_id)
         return deleted
 
     async def _refresh_thread_summary(

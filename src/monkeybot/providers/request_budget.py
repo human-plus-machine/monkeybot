@@ -5,6 +5,7 @@ import json
 import logging
 from collections.abc import Sequence
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import Message
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.loop_yield import LoopYield
@@ -32,8 +33,6 @@ def configured_request_byte_budget(
     *,
     provider: str | None = None,
 ) -> int:
-    from monkeybot.core.config.snapshot import current_env
-
     if default is None:
         default = _PROVIDER_DEFAULT_MAX_REQUEST_BYTES.get(
             provider or "", _DEFAULT_MAX_REQUEST_BYTES

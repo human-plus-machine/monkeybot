@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, cast
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import Message, ProviderCallHints, ProviderEvent
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.types.types_tools import ToolDef
@@ -45,8 +46,6 @@ class VertexClaudeProvider:
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
     ) -> None:
-        from monkeybot.core.config.snapshot import current_env
-
         self._project_id = (project_id or "").strip() or current_env(
             "ANTHROPIC_VERTEX_PROJECT_ID", ""
         ).strip()

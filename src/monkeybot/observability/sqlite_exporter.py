@@ -15,7 +15,8 @@ from typing import Any
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from monkeybot.core.context.secret_egress import SecretScanner, WITHHELD_TEXT, get_scanner
+from monkeybot.core.context.secret_egress import WITHHELD_TEXT, SecretScanner, get_scanner
+from monkeybot.core.persistence.sqlite_pragma import open_sync_sqlite
 from monkeybot.observability.spans import (
     is_attr_truncation_exempt,
     is_denied_attribute_key,
@@ -32,7 +33,6 @@ _SKIPPED_ATTR_PREFIX = "langfuse."
 _SCHEMA_VERSION = "1"
 _RETENTION_INTERVAL_SEC = 60.0
 _CONNECT_TIMEOUT_SEC = 5.0
-_WAL_RETRY_DELAYS_MS = (0, 5, 10, 25, 50, 100)
 
 _SCHEMA_DDLS: tuple[str, ...] = (
     """create table if not exists schema_meta (
@@ -471,22 +471,6 @@ def _immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
         raise
 
 
-def _set_wal_mode(conn: sqlite3.Connection) -> None:
-    last_err: sqlite3.OperationalError | None = None
-    for delay_ms in _WAL_RETRY_DELAYS_MS:
-        if delay_ms:
-            time.sleep(delay_ms / 1000.0)
-        try:
-            row = conn.execute("pragma journal_mode = WAL").fetchone()
-            if row is not None and str(row[0]).lower() == "wal":
-                return
-        except sqlite3.OperationalError as exc:
-            last_err = exc
-    if last_err is not None:
-        raise last_err
-    raise sqlite3.OperationalError("failed to set journal_mode=WAL")
-
-
 class SqliteSpanExporter(SpanExporter):
     def __init__(self, config: SqliteExporterConfig) -> None:
         self._config = config
@@ -497,25 +481,19 @@ class SqliteSpanExporter(SpanExporter):
         self._disabled = False
         self._export_error_logged = False
 
+    def initialize(self) -> None:
+        with self._lock:
+            conn = self._ensure_connection()
+            self._ensure_schema(conn)
+
     def _ensure_connection(self) -> sqlite3.Connection:
         if self._conn is not None:
             return self._conn
-        db_path = self._config.db_path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(
-            db_path,
-            check_same_thread=False,
-            timeout=_CONNECT_TIMEOUT_SEC,
-            isolation_level=None,
+        conn = open_sync_sqlite(
+            self._config.db_path,
+            timeout_sec=_CONNECT_TIMEOUT_SEC,
+            busy_timeout_ms=5000,
         )
-        try:
-            conn.row_factory = sqlite3.Row
-            conn.execute("pragma busy_timeout = 5000")
-            _set_wal_mode(conn)
-            conn.execute("pragma synchronous = NORMAL")
-        except Exception:
-            conn.close()
-            raise
         self._conn = conn
         return conn
 

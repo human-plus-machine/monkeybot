@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from monkeybot.core.config.store import current_env_or_none
 import asyncio
 import builtins
 import json
@@ -604,8 +605,6 @@ def scripted_provider_from_env(
     name: str = "fake",
     supports_streaming: bool = True,
 ) -> ScriptedProvider | None:
-    from monkeybot.core.config.snapshot import current_env_or_none
-
     pinned = current_env_or_none(_SCRIPT_ENV)
     path = pinned.strip() if pinned is not None else os.environ.get(_SCRIPT_ENV, "").strip()
     if not path:

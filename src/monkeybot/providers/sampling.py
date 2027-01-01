@@ -3,6 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from monkeybot.core.config.store import env_value_or_current
+
 if TYPE_CHECKING:
     from monkeybot.core.config.snapshot import RuntimeConfig
 
@@ -39,8 +41,6 @@ def resolve_model_sampling(
     reasoning_effort: str | None = None,
     config: RuntimeConfig | None = None,
 ) -> ModelSamplingConfig:
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     resolved_temperature = (
         float(temperature)
         if temperature is not None

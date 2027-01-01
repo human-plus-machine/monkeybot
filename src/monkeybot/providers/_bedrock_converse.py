@@ -39,7 +39,13 @@ from monkeybot.providers._utils import (
     split_leading_system,
     split_system_prompt_for_cache,
 )
-from monkeybot.providers.model_capabilities import BEDROCK_GEO_PREFIXES, supports_param
+from monkeybot.providers.model_capabilities import (
+    BEDROCK_GEO_PREFIXES,
+    normalize_model,
+    supports_param,
+)
+from monkeybot.providers.rejected_sampling import was_rejected
+from monkeybot.providers.sampling import normalize_reasoning_effort
 
 _log = logging.getLogger(__name__)
 
@@ -398,6 +404,103 @@ def _exc_blames_cache(exc: BaseException) -> bool:
     return _CACHE_BLAME_RE.search(str(exc)) is not None
 
 
+_EFFORT_TO_ANTHROPIC_BUDGET: dict[str, int] = {
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+    "max": 32768,
+}
+
+
+def _effort_for_thinking_budget(thinking_budget: int | None) -> str | None:
+    if thinking_budget is None or thinking_budget < 0:
+        return None
+    if thinking_budget == 0:
+        return "none"
+    if thinking_budget <= 2048:
+        return "low"
+    if thinking_budget <= 8192:
+        return "medium"
+    return "high"
+
+
+def _normalize_standard_effort(effort: str | None) -> str | None:
+    if effort is None:
+        return None
+    if effort == "minimal":
+        return "low"
+    if effort == "max":
+        return "high"
+    if effort in {"low", "medium", "high"}:
+        return effort
+    return None
+
+
+def _converse_reasoning_fields(
+    *,
+    model: str,
+    max_tokens: int,
+    thinking_budget: int | None,
+    reasoning_effort: str | None,
+) -> tuple[dict[str, Any], bool]:
+    effort = normalize_reasoning_effort(reasoning_effort)
+    if effort is None and thinking_budget is None:
+        return {}, False
+    effective_effort = (
+        effort if effort is not None else _effort_for_thinking_budget(thinking_budget)
+    )
+    vendor = bedrock_vendor(model)
+    norm = normalize_model(model).lower()
+
+    if vendor == "anthropic":
+        if effective_effort == "none" or thinking_budget == 0:
+            return {"thinking": {"type": "disabled"}}, False
+        if (
+            thinking_budget is not None
+            and thinking_budget > 0
+            and supports_param(model, "thinking")
+        ):
+            if max_tokens <= 1024:
+                return {}, False
+            budget = max(1024, min(thinking_budget, max_tokens - 1))
+            return {"thinking": {"type": "enabled", "budget_tokens": budget}}, True
+        if effective_effort in {"low", "medium", "high", "max"}:
+            if not supports_param(model, "thinking"):
+                return {
+                    "thinking": {"type": "adaptive"},
+                    "output_config": {"effort": effective_effort},
+                }, True
+            if max_tokens <= 1024:
+                return {}, False
+            budget = max(1024, min(_EFFORT_TO_ANTHROPIC_BUDGET[effective_effort], max_tokens - 1))
+            return {"thinking": {"type": "enabled", "budget_tokens": budget}}, True
+        return {}, False
+
+    if vendor == "amazon" and "nova-2" in norm:
+        if effective_effort == "none":
+            return {"reasoningConfig": {"type": "disabled"}}, False
+        mapped = _normalize_standard_effort(effective_effort)
+        if mapped is not None:
+            return {
+                "reasoningConfig": {"type": "enabled", "maxReasoningEffort": mapped}
+            }, mapped == "high"
+        return {}, False
+
+    if vendor == "openai":
+        mapped = _normalize_standard_effort(effective_effort)
+        if mapped is not None:
+            return {"reasoning_effort": mapped}, False
+        return {}, False
+
+    if (vendor == "qwen" and "qwen3" in norm) or (vendor == "deepseek" and "v3" in norm):
+        mapped = _normalize_standard_effort(effective_effort)
+        if mapped is not None:
+            return {"reasoning_config": mapped}, False
+        return {}, False
+
+    return {}, False
+
+
 def converse_request_kwargs(
     *,
     model: str,
@@ -406,16 +509,30 @@ def converse_request_kwargs(
     max_tokens: int,
     temperature: float,
     cache_retention: Literal["none", "short", "long"] = "short",
+    thinking_budget: int | None = None,
+    reasoning_effort: str | None = None,
+    provider: str = "bedrock",
 ) -> dict[str, Any]:
     system, converse_msgs = messages_to_converse(messages)
+    extra_fields: dict[str, Any] = {}
+    drop_temperature = False
+    if not was_rejected(provider, model, "additionalModelRequestFields"):
+        extra_fields, drop_temperature = _converse_reasoning_fields(
+            model=model,
+            max_tokens=max_tokens,
+            thinking_budget=thinking_budget,
+            reasoning_effort=reasoning_effort,
+        )
     inference: dict[str, Any] = {"maxTokens": max_tokens}
-    if supports_param(model, "temperature"):
+    if not drop_temperature and supports_param(model, "temperature"):
         inference["temperature"] = temperature
     kwargs: dict[str, Any] = {
         "modelId": _strip_bedrock_prefix(model),
         "messages": converse_msgs,
         "inferenceConfig": inference,
     }
+    if extra_fields:
+        kwargs["additionalModelRequestFields"] = extra_fields
     if system:
         kwargs["system"] = _converse_system_blocks(system, cache_retention=cache_retention)
     tool_config = converse_tools(tools)
@@ -431,24 +548,36 @@ def _copy_stream_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     infer = out.get("inferenceConfig")
     if isinstance(infer, dict):
         out["inferenceConfig"] = dict(infer)
+    extra = out.get("additionalModelRequestFields")
+    if isinstance(extra, dict):
+        out["additionalModelRequestFields"] = dict(extra)
     return out
 
 
 def _strip_unsupported_inference(kwargs: dict[str, Any], exc: Exception) -> list[str]:
-    match = _UNSUPPORTED_FIELD_RE.search(str(exc))
-    if not match:
-        return []
-    field = match.group(1)
-    infer = kwargs.get("inferenceConfig")
-    if not isinstance(infer, dict):
-        return []
-    for key in infer:
-        if key.lower() == field.lower():
-            updated = dict(infer)
-            del updated[key]
-            kwargs["inferenceConfig"] = updated
-            return [key]
-    return []
+    text = str(exc)
+    text_lower = text.lower()
+    dropped: list[str] = []
+    extra = kwargs.get("additionalModelRequestFields")
+    if isinstance(extra, dict) and (
+        "additionalmodelrequestfields" in text_lower
+        or any(key.lower() in text_lower for key in extra)
+    ):
+        del kwargs["additionalModelRequestFields"]
+        dropped.append("additionalModelRequestFields")
+    match = _UNSUPPORTED_FIELD_RE.search(text)
+    if match:
+        field = match.group(1)
+        infer = kwargs.get("inferenceConfig")
+        if isinstance(infer, dict):
+            for key in infer:
+                if key.lower() == field.lower():
+                    updated = dict(infer)
+                    del updated[key]
+                    kwargs["inferenceConfig"] = updated
+                    dropped.append(key)
+                    break
+    return dropped
 
 
 def _tool_input_fragment(raw: Any) -> str:
@@ -691,7 +820,7 @@ async def iter_converse_stream(
             lambda kw: _stream_converse_once(client, kw, provider=provider),
             kwargs,
             strip_rejected=_strip_unsupported_inference,
-            max_attempts=2,
+            max_attempts=3,
             provider=provider,
             error_message=error_message,
             model=kwargs.get("modelId"),

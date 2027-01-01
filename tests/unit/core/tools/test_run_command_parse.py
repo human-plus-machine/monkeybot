@@ -14,11 +14,10 @@ def test_parse_run_command_argv_list() -> None:
     assert argv == ["-R", "."]
 
 
-def test_parse_run_command_argv_json_string() -> None:
+def test_parse_run_command_argv_string_raises() -> None:
     raw = json.dumps(["git", "-C", "repos/foo", "grep", "-n", "retry", "file.py"])
-    cmd, argv = _parse_run_command({"argv": raw})
-    assert cmd == "git"
-    assert argv == ["-C", "repos/foo", "grep", "-n", "retry", "file.py"]
+    with pytest.raises(ValueError, match="argv must be an array"):
+        _parse_run_command({"argv": raw})
 
 
 def test_parse_run_command_argv_invalid_string_raises() -> None:
@@ -26,16 +25,66 @@ def test_parse_run_command_argv_invalid_string_raises() -> None:
         _parse_run_command({"argv": "git status"})
 
 
-def test_coerce_run_command_argv_list_and_json_string() -> None:
+def test_coerce_run_command_argv_list_only() -> None:
     assert coerce_run_command_argv(["ls", "."]) == ["ls", "."]
-    assert coerce_run_command_argv('["grep", "-n", "foo", "a.py"]') == [
-        "grep",
-        "-n",
-        "foo",
-        "a.py",
-    ]
     assert coerce_run_command_argv(None) is None
     assert coerce_run_command_argv([]) is None
+    with pytest.raises(ValueError, match="argv must be an array"):
+        coerce_run_command_argv('["grep", "-n", "foo", "a.py"]')
+
+
+@pytest.mark.asyncio
+async def test_provider_stream_normalizes_stringified_array_args() -> None:
+    from monkeybot.core.llm.provider import (
+        Done,
+        ToolCall,
+        normalize_tool_call_args,
+        provider_stream,
+    )
+    from monkeybot.core.types.types_tools import ToolDef
+
+    schema: dict[str, object] = {
+        "type": "object",
+        "properties": {
+            "argv": {"type": "array", "items": {"type": "string"}},
+            "note": {"type": "string"},
+            "maybe_list": {"anyOf": [{"type": "array"}, {"type": "null"}]},
+        },
+    }
+    normalized = normalize_tool_call_args(
+        {
+            "argv": '["git", "status"]',
+            "note": '["keep", "as-string"]',
+            "maybe_list": '["a", "b"]',
+        },
+        schema,
+    )
+    assert normalized == {
+        "argv": ["git", "status"],
+        "note": '["keep", "as-string"]',
+        "maybe_list": ["a", "b"],
+    }
+    bad = normalize_tool_call_args({"argv": "[not json]"}, schema)
+    assert bad == {"argv": "[not json]"}
+
+    class _FakeProv:
+        name = "fake"
+        supports_streaming = True
+
+        async def count_input_tokens(self, *a: object, **kw: object) -> int:
+            return 0
+
+        async def stream(self, *a: object, **kw: object):
+            yield ToolCall(call_id="1", name="run_command", args={"argv": '["echo", "hi"]'})
+            yield Done()
+
+    tools = [ToolDef("run_command", "Run command", schema)]
+    events = [
+        ev
+        async for ev in provider_stream(_FakeProv(), [], tools, model="fake")  # type: ignore[arg-type]
+    ]
+    assert isinstance(events[0], ToolCall)
+    assert events[0].args == {"argv": ["echo", "hi"]}
 
 
 def test_parse_run_command_command_with_args() -> None:

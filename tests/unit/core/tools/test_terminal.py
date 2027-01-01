@@ -317,9 +317,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute("echo", ["hi"], cwd=workspace)
         assert seen_env["GOOGLE_APPLICATION_CREDENTIALS"] == str(creds.resolve())
 
@@ -348,9 +350,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute("echo", ["hi"], cwd=workspace)
         import os
         import sys
@@ -384,9 +388,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute("bash", ["-c", "echo safe"], cwd=tmp_path)
 
         assert "MEMPALACE_PALACE_PATH" not in seen_env
@@ -415,9 +421,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute(
             "mempalace",
             ["search", "query"],
@@ -451,9 +459,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         monkeypatch.setattr(
             "monkeybot.core.tools.terminal.shutil.which",
             lambda name, path=None: "/opt/bin/mempalace" if name == "mempalace" else None,
@@ -481,9 +491,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         monkeypatch.setattr("monkeybot.core.tools.terminal.shutil.which", lambda *a, **k: None)
         await executor.execute("mempalace", ["search", "q"], cwd=tmp_path)
         assert seen[0][0] == sys.executable

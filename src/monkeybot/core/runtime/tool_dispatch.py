@@ -59,11 +59,7 @@ from .events import (
     ToolCallStarted,
     ToolConfirmationRequestEvent,
 )
-from .history_compaction import (
-    HISTORY_LOAD_MAX,
-    _append_budgeted_tool_responses,
-    truncate_history_preserving_pins,
-)
+from .history_compaction import _append_budgeted_tool_responses
 from .loop_hooks import (
     _HOOK_PRE_TOOL_TIMEOUT_S,
     _fire_hook,
@@ -1055,19 +1051,6 @@ async def _post_batch_budget_and_registry(
             budget_used = fast_budget
         else:
             chat_for_budget = await _load_agent_chat_history(history, ctx.thread_id)
-            if len(chat_for_budget) > HISTORY_LOAD_MAX:
-                logger.warning(
-                    "post-batch budget history exceeds load max; recounting tail only %s",
-                    kv(
-                        request_id=ctx.request_id,
-                        thread_id=ctx.thread_id,
-                        message_count=len(chat_for_budget),
-                        load_max=HISTORY_LOAD_MAX,
-                    ),
-                )
-                chat_for_budget = truncate_history_preserving_pins(
-                    chat_for_budget, max_rows=HISTORY_LOAD_MAX
-                )
             budget_used = prompt_tokens if prompt_tokens > 0 else usage.estimated_prompt_tokens
             try:
                 budget_used = await _prompt_input_tokens_for_history(

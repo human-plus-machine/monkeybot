@@ -3,10 +3,10 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, overload, runtime_checkable
 
 import yaml
 
@@ -72,6 +72,53 @@ class SkillRef:
     mcp_uri: str | None = None
 
 
+class ActiveToolSet(Sequence[ToolDef]):
+    __slots__ = ("_tools", "_version")
+
+    def __init__(self, tools: Sequence[ToolDef] = ()) -> None:
+        self._tools: list[ToolDef] = list(tools)
+        self._version: int = 0
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def replace_all(self, tools: Sequence[ToolDef]) -> None:
+        self._tools = list(tools)
+        self._version += 1
+
+    def __iter__(self) -> Iterator[ToolDef]:
+        return iter(self._tools)
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    @overload
+    def __getitem__(self, index: int) -> ToolDef: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[ToolDef]: ...
+
+    def __getitem__(self, index: int | slice) -> ToolDef | list[ToolDef]:
+        return self._tools[index]
+
+    def __contains__(self, item: object) -> bool:
+        return item in self._tools
+
+    def __bool__(self) -> bool:
+        return bool(self._tools)
+
+    def __repr__(self) -> str:
+        return f"ActiveToolSet({self._tools!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, ActiveToolSet):
+            return self._tools == other._tools
+        if isinstance(other, list):
+            return self._tools == other
+        return NotImplemented
+
+
 @dataclass(frozen=True)
 class TurnContext:
     thread_id: str
@@ -79,7 +126,7 @@ class TurnContext:
     agent_md: str
     memory_index: list[str]
     skills: list[SkillRef]
-    tools: list[ToolDef]
+    tools: ActiveToolSet
     user_id: str | None
     parent_run_id: str | None
     model: str
@@ -171,6 +218,10 @@ class TurnContext:
     active_plan_path: str | None = None
     """Session-selected workspace-relative plan path (used by ``PlanContextHook``)."""
     swarm_prompt_block: str | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.tools, ActiveToolSet):
+            object.__setattr__(self, "tools", ActiveToolSet(self.tools))
 
     @property
     def session_id(self) -> str:
@@ -478,7 +529,9 @@ def refresh_tools_after_mcp_change(
     rebuilt = kept + _visible_mcp_tools(mcp_client, ctx.mcp_visibility)
     if _any_mcp_connected(mcp_client, ctx.mcp_visibility):
         rebuilt.extend(MCP_PROGRESSIVE_META_TOOL_DEFS)
-    ctx.tools[:] = filter_tools(rebuilt, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    ctx.tools.replace_all(
+        filter_tools(rebuilt, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    )
     return ctx
 
 
@@ -502,7 +555,9 @@ def refresh_tools_after_loops_change(
     kept = [t for t in ctx.tools if t.name not in SCHEDULED_LOOP_TOOL_NAMES]
     if loops_advertised:
         kept.extend(SCHEDULED_LOOP_TOOL_DEFS)
-    ctx.tools[:] = filter_tools(kept, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    ctx.tools.replace_all(
+        filter_tools(kept, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    )
     return ctx
 
 
@@ -1479,7 +1534,7 @@ async def build_context(
         agent_md=agent_md,
         memory_index=memory_index,
         skills=skills,
-        tools=tools,
+        tools=ActiveToolSet(tools),
         user_id=user_id,
         parent_run_id=parent_run_id,
         model=model,

@@ -45,26 +45,54 @@ class RemoteJobDriver(Protocol):
     async def interrupt(self, remote_id: str) -> None: ...
 
 
-async def wait_for_exit(process: asyncio.subprocess.Process, timeout: float) -> bool:
+class ExitTrackingSubprocessProtocol(asyncio.subprocess.SubprocessStreamProtocol):
+    def __init__(self, limit: int, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(limit=limit, loop=loop)
+        self.exited = asyncio.Event()
+
+    def process_exited(self) -> None:
+        super().process_exited()
+        self.exited.set()
+
+
+async def spawn_subprocess_with_exit_event(
+    *cmd: str,
+    stdin: Any = None,
+    stdout: Any = None,
+    stderr: Any = None,
+    limit: int = 65536,
+    **kwargs: Any,
+) -> tuple[asyncio.subprocess.Process, asyncio.Event]:
+    loop = asyncio.get_running_loop()
+
+    def _factory() -> ExitTrackingSubprocessProtocol:
+        return ExitTrackingSubprocessProtocol(limit=limit, loop=loop)
+
+    transport, protocol = await loop.subprocess_exec(
+        _factory,
+        *cmd,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        **kwargs,
+    )
+    return asyncio.subprocess.Process(transport, protocol, loop), protocol.exited
+
+
+async def wait_for_exit(
+    process: asyncio.subprocess.Process,
+    timeout: float,
+    *,
+    exited: asyncio.Event | None = None,
+) -> bool:
     if process.returncode is not None:
         return False
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    wait_task = asyncio.create_task(process.wait())
+    waiter = exited.wait() if exited is not None else process.wait()
     try:
-        while process.returncode is None:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                return True
-            await asyncio.wait({wait_task}, timeout=min(remaining, 0.1))
-            if wait_task.done() and process.returncode is None:
-                await wait_task
+        await asyncio.wait_for(waiter, timeout=timeout)
         return False
-    finally:
-        if not wait_task.done():
-            wait_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await wait_task
+    except TimeoutError:
+        return True
 
 
 @dataclass

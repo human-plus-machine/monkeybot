@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from monkeybot.core.context import SkillRef, TurnContext
+from monkeybot.core.context import ActiveToolSet, SkillRef, TurnContext
 from monkeybot.core.types.types_tools import ToolDef
 
 
@@ -20,7 +20,7 @@ def _ctx(
         agent_md="# Agent",
         memory_index=[],
         skills=[],
-        tools=[ToolDef("run_command", "Run shell", {})],
+        tools=ActiveToolSet([ToolDef("run_command", "Run shell", {})]),
         user_id=None,
         parent_run_id=None,
         model=model,
@@ -41,10 +41,12 @@ def _ctx_with_task(
         agent_md="# Agent",
         memory_index=[],
         skills=[],
-        tools=[
-            ToolDef("task", "Spawn subagent", {}),
-            ToolDef("run_command", "Run shell", {}),
-        ],
+        tools=ActiveToolSet(
+            [
+                ToolDef("task", "Spawn subagent", {}),
+                ToolDef("run_command", "Run shell", {}),
+            ]
+        ),
         user_id=None,
         parent_run_id=None,
         model=model,
@@ -87,7 +89,7 @@ def _minimal_ctx(
         agent_md=agent_md,
         memory_index=memory_index or [],
         skills=skills or [],
-        tools=tools or [],
+        tools=ActiveToolSet(tools or []),
         user_id=None,
         parent_run_id=None,
         model="gemini-2.5-flash",

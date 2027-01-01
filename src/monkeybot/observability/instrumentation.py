@@ -4,7 +4,7 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.llm.provider import (
     Message,
     Provider,
@@ -96,7 +96,7 @@ class ObservingProvider:
             agent_md="",
             memory_index=[],
             skills=[],
-            tools=[],
+            tools=ActiveToolSet(),
             user_id=None,
             parent_run_id=None,
             model=model,

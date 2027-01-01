@@ -70,6 +70,7 @@ from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.core.verifier.intervention import correction_text
 from monkeybot.core.verifier.mailbox import VerdictMailbox
 from monkeybot.core.verifier.severity import cap_severity
+from monkeybot.providers._openai_compat import note_openai_compat_token_estimate_observation
 from monkeybot.providers._utils import note_anthropic_token_estimate_observation
 from monkeybot.providers.pricing import estimate_cost
 
@@ -153,6 +154,7 @@ from .prompt_ledger import PromptTokenLedger
 from .provider_retry import (
     RESUME_NOTE,
     RESUME_NOTICE,
+    RetryPolicy,
     classify,
     idle_timeout_s,
     policy_for,
@@ -165,6 +167,17 @@ from .tool_dispatch import ToolBatchState, dispatch_tool_batch
 logger = logging.getLogger("monkeybot.core.runtime.loop.turn_loop")
 
 MAX_TURNS_ERROR = "Max turns exceeded"
+_OPENAI_COMPAT_CALIBRATED_PROVIDERS = frozenset(
+    {
+        "fireworks",
+        "openrouter",
+        "nvidia",
+        "huggingface",
+        "ollama",
+        "ollama-cloud",
+        "ollama-local",
+    }
+)
 _TRUNCATED_TEXT_CONTINUES = 2
 TRUNCATED_ANSWER_NOTICE = "This answer was cut off at the model's output limit."
 
@@ -242,6 +255,8 @@ async def _run_inner(
     vertex_google_search: bool = False,
     input_admission: InputAdmission | None = None,
     input_provenance: str = "human",
+    retry_policy: RetryPolicy | None = None,
+    stream_idle_timeout_s: float | None = None,
 ) -> AsyncIterator[AgentEvent]:
     from monkeybot.observability.spans import set_run_output, span_run
 
@@ -269,6 +284,8 @@ async def _run_inner(
                 input_admission=input_admission,
                 input_provenance=input_provenance,
                 summary_token=summary_token,
+                retry_policy=retry_policy,
+                stream_idle_timeout_s=stream_idle_timeout_s,
             ):
                 yield evt
         finally:
@@ -636,6 +653,8 @@ class _TurnState:
     tools_schema_hash: str = ""
     tools_schema_chars: int = 0
     media_memo: MediaMemo = dataclasses.field(default_factory=dict)
+    retry_policy: RetryPolicy | None = None
+    stream_idle_timeout_s: float | None = None
 
 
 async def _reload_project_instructions(ctx: TurnContext) -> TurnContext:
@@ -1515,8 +1534,8 @@ async def _consume_provider_stream_body(
         _provider_call_hints(state.ctx),
         max_tokens=state.output_cap_override,
     )
-    policy = policy_for(state.ctx.config)
-    idle = idle_timeout_s(state.ctx.config)
+    policy = policy_for(state.ctx.config, override=state.retry_policy)
+    idle = idle_timeout_s(state.ctx.config, override=state.stream_idle_timeout_s)
     stream_mapper = ProviderStreamMapper(state.ctx.request_id)
     retries_used = 0
     stall_retries_used = 0
@@ -1639,15 +1658,19 @@ async def _consume_provider_stream_body(
                     ),
                 )
             if state.last_preflight_tokens > 0 and actual_prompt > 0:
-                if state.prompt_ledger.last_preflight_was_real and provider.name in (
-                    "bedrock",
-                    "claude",
-                    "vertex-claude",
-                ):
-                    note_anthropic_token_estimate_observation(
-                        estimated=state.last_preflight_tokens,
-                        actual=actual_prompt,
-                    )
+                if state.prompt_ledger.last_preflight_was_real:
+                    if provider.name in ("bedrock", "claude", "vertex-claude"):
+                        note_anthropic_token_estimate_observation(
+                            estimated=state.last_preflight_tokens,
+                            actual=actual_prompt,
+                        )
+                    elif provider.name in _OPENAI_COMPAT_CALIBRATED_PROVIDERS:
+                        note_openai_compat_token_estimate_observation(
+                            provider=provider.name,
+                            model=state.ctx.model,
+                            estimated=state.last_preflight_tokens,
+                            actual=actual_prompt,
+                        )
                 logger.debug(
                     "prompt token preflight vs actual %s",
                     kv(
@@ -2541,6 +2564,8 @@ async def _run_inner_core(
     input_admission: InputAdmission | None = None,
     input_provenance: str = "human",
     summary_token: list[Any] | None = None,
+    retry_policy: RetryPolicy | None = None,
+    stream_idle_timeout_s: float | None = None,
 ) -> AsyncIterator[AgentEvent]:
     from monkeybot.observability.spans import (
         begin_turn_span,
@@ -2558,6 +2583,8 @@ async def _run_inner_core(
             threshold=_effective_doom_loop_threshold(),
             exempt_names=_doom_loop_exempt_names(ctx.tools),
         ),
+        retry_policy=retry_policy,
+        stream_idle_timeout_s=stream_idle_timeout_s,
     )
 
     def _transcript_view() -> list[Message]:

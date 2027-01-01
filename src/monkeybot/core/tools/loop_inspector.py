@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from monkeybot.core.context import TurnContext
-from monkeybot.core.tools.inspector import Decision, InspectorToolCall, ToolInspector
+from monkeybot.core.tools.inspector import Decision, InspectorToolCall
 
 
 class LoopStartInspector:
