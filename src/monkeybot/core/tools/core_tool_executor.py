@@ -131,6 +131,7 @@ from monkeybot.core.tools.grant_store import (
     GrantStoreCache,
 )
 from monkeybot.core.tools.inspector import norm_run_command_line, parse_run_command
+from monkeybot.core.tools.path_args import DIR_PATH_ARGS, FILE_PATH_ARGS, GREP_ROOT_ARGS
 from monkeybot.core.tools.read_ledger import FileReadLedger, WriteProblem, stamp_of
 from monkeybot.core.tools.sandbox_executor import SandboxConfig, SandboxExecutor
 from monkeybot.core.tools.scope import ALL_TOOLS
@@ -161,6 +162,7 @@ from monkeybot.core.tools.workspace_service import (
     expand_user_path,
 )
 from monkeybot.core.types.content_blocks import File, Image
+from monkeybot.core.types.thread_ids import SUBAGENT_THREAD_ID_PREFIX
 from monkeybot.scheduler.interval import parse_interval_ms, parse_optional_duration_ms
 
 logger = logging.getLogger(__name__)
@@ -854,10 +856,7 @@ _EGRESS_SCAN_BROWSER_EXEMPT = frozenset(
 
 
 def _bare_tool_name(name: str, mcp: MCPClientPort) -> str:
-    split = getattr(mcp, "split_prefixed_tool", None)
-    if split is None:
-        return name
-    pair = split(name)
+    pair = mcp.split_prefixed_tool(name)
     return pair[1] if pair is not None else name
 
 
@@ -1386,7 +1385,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 )
                 return cast(ToolExecutionResult, loaded)
             if name == "read_file":
-                mcp_skill = _match_mcp_skill_path(_str_arg(args, "path", "file_path", "file"), ctx)
+                mcp_skill = _match_mcp_skill_path(_str_arg(args, *FILE_PATH_ARGS), ctx)
                 if mcp_skill is not None:
                     return await self._tool_read_mcp_skill(mcp_skill, ctx)
                 result_text, err_text = await self._off_loop(
@@ -1638,7 +1637,7 @@ class CoreToolExecutor(ToolExecutorPort):
             return result_text
         touched: list[str] = []
         if name in ("write_file", "replace_in_file"):
-            p = payload.get("path") or _str_arg(args, "path", "file_path", "file")
+            p = payload.get("path") or _str_arg(args, *FILE_PATH_ARGS)
             if isinstance(p, str) and p.strip():
                 touched.append(p.strip())
         elif name == "apply_patch":
@@ -1676,7 +1675,7 @@ class CoreToolExecutor(ToolExecutorPort):
 
     def _tool_load_file(self, args: dict[str, Any], ctx: TurnContext) -> ToolExecutionResult:
         attachment_id = _str_arg(args, "attachment_id", "id")
-        path = _str_arg(args, "path", "file_path", "file")
+        path = _str_arg(args, *FILE_PATH_ARGS)
         if attachment_id and path:
             return ToolExecutionResult.err(
                 "load_file accepts either attachment_id or path, not both"
@@ -1788,7 +1787,7 @@ class CoreToolExecutor(ToolExecutorPort):
     def _tool_read_file(
         self, args: dict[str, Any], ctx: TurnContext
     ) -> tuple[str | None, str | None]:
-        path = _str_arg(args, "path", "file_path", "file")
+        path = _str_arg(args, *FILE_PATH_ARGS)
         if not path:
             return (
                 None,
@@ -1818,7 +1817,7 @@ class CoreToolExecutor(ToolExecutorPort):
             return (None, _workspace_error_envelope(exc))
 
     def _tool_write_file(self, args: dict[str, Any]) -> tuple[str | None, str | None]:
-        path = _str_arg(args, "path", "file_path", "file")
+        path = _str_arg(args, *FILE_PATH_ARGS)
         if not path:
             return (
                 None,
@@ -1845,7 +1844,7 @@ class CoreToolExecutor(ToolExecutorPort):
             return (None, _workspace_error_envelope(exc))
 
     def _tool_replace_in_file(self, args: dict[str, Any]) -> tuple[str | None, str | None]:
-        path = _str_arg(args, "path", "file_path", "file")
+        path = _str_arg(args, *FILE_PATH_ARGS)
         if not path:
             return (
                 None,
@@ -1929,7 +1928,7 @@ class CoreToolExecutor(ToolExecutorPort):
         return None if problem is None else _read_ledger_error(problem, key)
 
     def _tool_list_dir(self, args: dict[str, Any]) -> tuple[str | None, str | None]:
-        path = _str_arg(args, "path", "root", "dir") or "."
+        path = _str_arg(args, *DIR_PATH_ARGS) or "."
         try:
             entries = self._ws().list_directory(path)
         except WorkspaceError as exc:
@@ -1992,7 +1991,7 @@ class CoreToolExecutor(ToolExecutorPort):
                     {"field": "pattern", "example": {"pattern": "def main", "file_glob": "*.py"}},
                 ),
             )
-        root = _str_arg(args, "root", "path")
+        root = _str_arg(args, *GREP_ROOT_ARGS)
         ignore_case = args.get("ignore_case", False)
         if not isinstance(ignore_case, bool):
             ignore_case = str(ignore_case).strip().lower() in ("1", "true", "yes", "on")
@@ -2347,7 +2346,7 @@ class CoreToolExecutor(ToolExecutorPort):
         parent_label = f"{ctx.request_id}:{call.call_id}"
         traceparent = _inject_subagent_traceparent()
         run_id = make_run_id()
-        child_thread_id = f"subagent:{ctx.session_id}:{uuid.uuid4().hex[:10]}"
+        child_thread_id = f"{SUBAGENT_THREAD_ID_PREFIX}{ctx.session_id}:{uuid.uuid4().hex[:10]}"
         envelope = SubagentEnvelope(
             task=task,
             context=context_val,

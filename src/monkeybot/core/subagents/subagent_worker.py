@@ -61,6 +61,7 @@ from monkeybot.core.tools.path_grant_inspector import PathGrantInspector
 from monkeybot.core.tools.permission import try_load_permission_inspector
 from monkeybot.core.tools.python_screen import PythonScreenInspector
 from monkeybot.core.tools.read_ledger import FileReadLedger
+from monkeybot.core.types.thread_ids import SUBAGENT_THREAD_ID_PREFIX
 
 if TYPE_CHECKING:
     from monkeybot.core.memory.subsystem import MemorySubsystem
@@ -419,7 +420,7 @@ async def _async_main() -> None:
             thread_id = envelope.child_thread_id
         else:
             spill_session = envelope.parent_session_id or envelope.parent_run_id
-            thread_id = f"subagent:{spill_session}:{uuid.uuid4().hex[:10]}"
+            thread_id = f"{SUBAGENT_THREAD_ID_PREFIX}{spill_session}:{uuid.uuid4().hex[:10]}"
         request_id = f"sub-{uuid.uuid4().hex[:12]}"
 
         cfg = get_config_store().current_or_none()
@@ -428,8 +429,12 @@ async def _async_main() -> None:
 
         extra_tools: list[Any] = []
         try:
-            from monkeybot.web_search import WebSearchTool  # noqa: PLC0415
-            from monkeybot.web_search import build_backend as _build_web_search_backend  # noqa: PLC0415
+            from monkeybot.web_search import (  # noqa: PLC0415
+                WebSearchTool,
+            )
+            from monkeybot.web_search import (
+                build_backend as _build_web_search_backend,  # noqa: PLC0415
+            )
 
             _ws_backend = _build_web_search_backend(cfg)
             if _ws_backend is not None:

@@ -79,6 +79,7 @@ from .doom_loop import (
     _DoomLoopTracker,
     _effective_doom_loop_threshold,
 )
+from .error_text import CONTEXT_OVERFLOW_ERROR as CONTEXT_OVERFLOW_ERROR
 from .error_text import client_error_text
 from .events import (
     AgentEvent,
@@ -163,9 +164,6 @@ from .tool_dispatch import ToolBatchState, dispatch_tool_batch
 logger = logging.getLogger("monkeybot.core.runtime.loop.turn_loop")
 
 MAX_TURNS_ERROR = "Max turns exceeded"
-CONTEXT_OVERFLOW_ERROR = (
-    "This request is too large for the model's context window. Send it in smaller pieces."
-)
 _TRUNCATED_TEXT_CONTINUES = 2
 TRUNCATED_ANSWER_NOTICE = "This answer was cut off at the model's output limit."
 

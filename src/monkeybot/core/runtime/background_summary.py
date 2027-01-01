@@ -12,6 +12,7 @@ from monkeybot.core.llm.provider import Message, Provider
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.persistence.backends import HistoryStore
 from monkeybot.core.runtime.context_budget import PRESSURE_MODERATE_RATIO, SUMMARY_TRIGGER_RATIO
+from monkeybot.core.stream_marks import suppress_stream_marks
 
 from .history_compaction import (
     SUMMARY_KEEP_TAIL_RATIO,
@@ -146,8 +147,6 @@ async def _run_job(
     intent_facts: str | None,
     thread_id: str,
 ) -> str | None:
-    from monkeybot.providers._stream_marks import suppress_stream_marks
-
     try:
         with suppress_stream_marks():
             return await _generate_summary_text(

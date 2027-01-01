@@ -11,6 +11,7 @@ from monkeybot.core.attachments.config import IMAGE_MIME_TYPES
 from monkeybot.core.attachments.store import attachment_workspace_path
 from monkeybot.core.llm.provider import Message
 from monkeybot.core.logging_utils import kv
+from monkeybot.core.tools.path_args import FILE_PATH_ARGS
 from monkeybot.core.tools.tool_hint import (
     tool_collapsed_title,
     truncate_detail,
@@ -25,6 +26,24 @@ from monkeybot.core.types.content_blocks import (
     Thinking,
     ToolRequest,
     ToolResponse,
+)
+from monkeybot.core.types.thread_ids import (
+    _RESERVED_THREAD_PREFIXES as _RESERVED_THREAD_PREFIXES,
+)
+from monkeybot.core.types.thread_ids import (
+    BRANCH_THREAD_ID_PREFIX as BRANCH_THREAD_ID_PREFIX,
+)
+from monkeybot.core.types.thread_ids import (
+    SUBAGENT_THREAD_ID_PREFIX as SUBAGENT_THREAD_ID_PREFIX,
+)
+from monkeybot.core.types.thread_ids import (
+    SWARM_WORKER_THREAD_ID_PREFIX as SWARM_WORKER_THREAD_ID_PREFIX,
+)
+from monkeybot.core.types.thread_ids import (
+    is_hidden_thread_id as is_hidden_thread_id,
+)
+from monkeybot.core.types.thread_ids import (
+    reserved_thread_id_error as reserved_thread_id_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -46,34 +65,7 @@ _IMAGE_CAPABLE_TOOLS = frozenset({"load_file"})
 
 _TASK_LINKAGE_KEYS: tuple[str, ...] = ("run_id", "child_thread_id", "subagent_type")
 
-SUBAGENT_THREAD_ID_PREFIX = "subagent:"
-
-BRANCH_THREAD_ID_PREFIX = "branch:"
-
-SWARM_WORKER_THREAD_ID_PREFIX = "swarm:"
-
-_RESERVED_THREAD_PREFIXES: tuple[tuple[str, str], ...] = (
-    (SUBAGENT_THREAD_ID_PREFIX, "subagent transcripts"),
-    (BRANCH_THREAD_ID_PREFIX, "conversation branches"),
-    (SWARM_WORKER_THREAD_ID_PREFIX, "swarm worker sessions"),
-)
-
 CONTEXT_SUMMARY_PREFIX = "[Context Summary]:"
-
-
-def is_hidden_thread_id(thread_id: str) -> bool:
-    return any(thread_id.startswith(prefix) for prefix, _ in _RESERVED_THREAD_PREFIXES)
-
-
-def reserved_thread_id_error(thread_id: str) -> str | None:
-    for prefix, used_for in _RESERVED_THREAD_PREFIXES:
-        if thread_id.startswith(prefix):
-            return (
-                f"session_id may not start with the reserved prefix "
-                f"{prefix!r} (used internally for {used_for}) — a session with "
-                "this id would be silently excluded from list_threads/--continue."
-            )
-    return None
 
 
 def is_user_text_row(message: Message) -> bool:
@@ -170,7 +162,7 @@ def _mime_for_path(path: str) -> str:
 
 
 def _path_from_tool_args(args: dict[str, Any]) -> str | None:
-    for key in ("path", "file_path", "file"):
+    for key in FILE_PATH_ARGS:
         raw = args.get(key)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()

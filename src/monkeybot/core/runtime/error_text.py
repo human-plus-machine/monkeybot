@@ -3,6 +3,10 @@ from __future__ import annotations
 from monkeybot.core.llm.context_overflow import is_context_overflow
 from monkeybot.core.runtime.provider_retry import classify, related_exceptions, status_code
 
+CONTEXT_OVERFLOW_ERROR = (
+    "This request is too large for the model's context window. Send it in smaller pieces."
+)
+
 _KIND_MESSAGE = {
     "stall": "The model provider stopped responding.",
     "rate_limit": "The model provider is rate-limiting requests. Wait a moment and try again.",
@@ -33,8 +37,6 @@ def client_error_text(exc: BaseException, *, request_id: str) -> str:
     if facing is not None:
         return facing
     if is_context_overflow(exc):
-        from monkeybot.core.runtime.turn_loop import CONTEXT_OVERFLOW_ERROR
-
         return CONTEXT_OVERFLOW_ERROR
     failure = classify(exc)
     message = _KIND_MESSAGE.get(failure.kind)
