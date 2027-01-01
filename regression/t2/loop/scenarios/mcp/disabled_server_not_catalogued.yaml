@@ -29,9 +29,12 @@ assertions:
     - disabled_fixture__echo
     system_contains: '`fixture`'
     system_not_contains: '`disabled_fixture`'
-  event_fields:
-    ToolCallResult:
-      tool: enable_mcp
-      error: "Unknown MCP server 'disabled_fixture'. Known configured servers: fixture"
+  events_sequence:
+  - type: ToolCallResult
+    call_id: c1
+    tool: enable_mcp
+    error_kind: runtime
+    error:
+      regex: "Unknown MCP server 'disabled_fixture'\\. Known configured servers: fixture"
   turn_completed: true
   no_errors: true

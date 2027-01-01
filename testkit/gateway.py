@@ -41,6 +41,10 @@ _ISOLATION: dict[str, str] = {
 }
 _DROP = (
     "MONKEYBOT_WORKSPACE_ROOT_OVERRIDE",
+    "MONKEYBOT_WORKSPACE_ROOT",
+    "AGENT_MD",
+    "MCP_CONFIG",
+    "SKILLS_PATH",
     "MONKEYBOT_FAKE_PROVIDER_EVENTS",
     "MONKEYBOT_AGENT_ID",
     "ARTIFACTS_PATH",
@@ -147,10 +151,6 @@ async def open_gateway(
         else:
             updates["DB_URL"] = "sqlite:///data/monkeybot.db"
         updates["MONKEYBOT_FAKE_PROVIDER_SCRIPT"] = str(script_path)
-        updates["AGENT_MD"] = str(config_dir / "AGENT.md")
-        updates["MCP_CONFIG"] = str(config_dir / "mcp.json")
-        updates["SKILLS_PATH"] = str(root / "skills")
-        updates["MONKEYBOT_WORKSPACE_ROOT"] = str(root / "workspace")
         previous = _push_env(updates, drop)
         reset_runtime_env_state_for_tests()
         app = create_app()

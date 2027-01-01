@@ -1672,13 +1672,23 @@ class CoreToolExecutor(ToolExecutorPort):
         path = _str_arg(args, *FILE_PATH_ARGS)
         if attachment_id and path:
             return ToolExecutionResult.err(
-                "load_file accepts either attachment_id or path, not both"
+                _built_in_tool_error(
+                    "validation",
+                    "load_file accepts either attachment_id or path, not both",
+                    "Pass only attachment_id or only path.",
+                )
             )
         if attachment_id:
             return self._load_file_from_attachment(attachment_id, ctx)
         if path:
             return self._load_file_from_path(path, ctx)
-        return ToolExecutionResult.err("load_file requires attachment_id or path")
+        return ToolExecutionResult.err(
+            _built_in_tool_error(
+                "validation",
+                "load_file requires attachment_id or path",
+                "Pass an attachment_id from the turn or a workspace file path.",
+            )
+        )
 
     @staticmethod
     def _media_result(raw: bytes, mime: str, meta: dict[str, object]) -> ToolExecutionResult:
@@ -1686,7 +1696,13 @@ class CoreToolExecutor(ToolExecutorPort):
             try:
                 preview_bytes, preview_mime = make_provider_preview(raw, mime)
             except ImagePreviewError as exc:
-                return ToolExecutionResult.err(f"Could not prepare image for the provider: {exc}")
+                return ToolExecutionResult.err(
+                    _built_in_tool_error(
+                        "runtime",
+                        f"Could not prepare image for the provider: {exc}",
+                        "Verify the image file is valid and try again.",
+                    )
+                )
             data_b64 = base64.b64encode(preview_bytes).decode("ascii")
             preview_meta = provider_preview_metadata(
                 meta,
@@ -1703,14 +1719,30 @@ class CoreToolExecutor(ToolExecutorPort):
         self, attachment_id: str, ctx: TurnContext
     ) -> ToolExecutionResult:
         if self._attachment_store is None:
-            return ToolExecutionResult.err("Attachments are not enabled for this session")
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "policy",
+                    "Attachments are not enabled for this session",
+                    "Use a workspace file path or enable attachments in config.",
+                )
+            )
         if not self._attachment_store.exists(ctx.session_id, attachment_id):
-            return ToolExecutionResult.err(f"Unknown attachment_id: {attachment_id}")
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "validation",
+                    f"Unknown attachment_id: {attachment_id}",
+                    "Check the attachment_id from the user message and try again.",
+                )
+            )
         try:
             raw, mime, filename = self._attachment_store.read(ctx.session_id, attachment_id)
         except FileNotFoundError:
             return ToolExecutionResult.err(
-                f"Attachment {attachment_id} expired or removed; ask user to re-upload"
+                _built_in_tool_error(
+                    "runtime",
+                    f"Attachment {attachment_id} expired or removed; ask user to re-upload",
+                    "Ask the user to upload the file again.",
+                )
             )
         meta: dict[str, object] = {
             "attachment_id": attachment_id,
@@ -1725,11 +1757,23 @@ class CoreToolExecutor(ToolExecutorPort):
         except WorkspaceError as exc:
             return ToolExecutionResult.err(_workspace_error_envelope(exc))
         if not fp.is_file():
-            return ToolExecutionResult.err(f"Not a file: {path}")
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "validation",
+                    f"Not a file: {path}",
+                    "Pass the path to an existing image or PDF file.",
+                )
+            )
         try:
             raw = fp.read_bytes()
         except OSError as exc:
-            return ToolExecutionResult.err(f"Failed to read file at {path}: {exc}")
+            return ToolExecutionResult.err(
+                _built_in_tool_error(
+                    "runtime",
+                    f"Failed to read file at {path}: {exc}",
+                    "Check the file path and permissions.",
+                )
+            )
 
         mime = sniff_mime(raw[:512])
         if mime is None:
@@ -1744,14 +1788,22 @@ class CoreToolExecutor(ToolExecutorPort):
             mime = ext_map.get(fp.suffix.lower())
         if mime is None or mime == "text/plain" or mime not in ALLOWED_MIME_TYPES:
             return ToolExecutionResult.err(
-                "load_file supports images (png/jpeg/gif/webp) and PDF only; "
-                f"got {mime or 'unknown'}. For text files use read_file."
+                _built_in_tool_error(
+                    "validation",
+                    "load_file supports images (png/jpeg/gif/webp) and PDF only; "
+                    f"got {mime or 'unknown'}. For text files use read_file.",
+                    "Use read_file for text files, or pass an image/PDF path to load_file.",
+                )
             )
 
         max_bytes = max_image_bytes() if mime in IMAGE_MIME_TYPES else max_pdf_bytes()
         if len(raw) > max_bytes:
             return ToolExecutionResult.err(
-                f"File too large ({len(raw)} bytes); max for {mime} is {max_bytes}"
+                _built_in_tool_error(
+                    "validation",
+                    f"File too large ({len(raw)} bytes); max for {mime} is {max_bytes}",
+                    "Resize or compress the file to fit within the limit.",
+                )
             )
 
         filename = fp.name
@@ -3084,16 +3136,39 @@ class CoreToolExecutor(ToolExecutorPort):
     ) -> tuple[str | None, str | None]:
         sname = _str_arg(args, "name")
         if not sname:
-            return (None, "enable_mcp requires name")
+            return (
+                None,
+                _built_in_tool_error(
+                    "validation",
+                    "enable_mcp requires name",
+                    "Pass a server name from the harness MCP list.",
+                ),
+            )
         already = self._mcp.is_connected(sname)
         try:
             defs = await self._mcp.connect_from_catalog(sname)
         except MCPDiagnosticError as exc:
             logger.warning("enable_mcp failed %s", kv(server=sname, error=str(exc)))
-            return (None, str(exc))
+            return (
+                None,
+                _built_in_tool_error(
+                    "runtime",
+                    str(exc),
+                    exc.remedy or "Check the MCP server configuration and retry.",
+                    {"server": sname},
+                ),
+            )
         except MCPConnectionError as exc:
             logger.warning("enable_mcp failed %s", kv(server=sname, error=str(exc)))
-            return (None, str(exc))
+            return (
+                None,
+                _built_in_tool_error(
+                    "runtime",
+                    str(exc),
+                    "Check the server name and MCP server availability, then retry.",
+                    {"server": sname},
+                ),
+            )
         status_snap = self._mcp.status(sname)
         _record_mcp_use(ctx, sname)
         skills_rows: list[dict[str, Any]] = []
