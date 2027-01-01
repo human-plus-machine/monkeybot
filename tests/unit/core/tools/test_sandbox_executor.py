@@ -338,18 +338,22 @@ class TestSandboxExecutorLayoutMounts:
         assert sandbox.commands.run.call_args.kwargs["opts"].working_directory == "/tmp"
 
     @pytest.mark.asyncio
-    async def test_remote_compute_mode_allows_default_workspace_cwd(self, tmp_path):
+    async def test_remote_compute_mode_allows_none_cwd_and_rejects_workspace_cwd(self, tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         cfg = SandboxConfig(
             True, "https://remote.example", None, "test", 30, shared_filesystem=False
         )
         executor = SandboxExecutor(cfg, workspace)
+        assert executor.shared_filesystem is False
         mock_cls, sandbox = _make_create_mock()
         osb = _make_opensandbox_module(mock_cls)
 
         with patch.dict(sys.modules, _opensandbox_sys_modules(osb)):
-            result = await executor.execute("python3", ["--version"], cwd=workspace)
+            with pytest.raises(SecurityError, match="compute-only"):
+                await executor.execute("python3", ["--version"], cwd=workspace)
+            mock_cls.create.assert_not_called()
+            result = await executor.execute("python3", ["--version"], cwd=None)
 
         assert result.exit_code == 0
         mock_cls.create.assert_called_once()

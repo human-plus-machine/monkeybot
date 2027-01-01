@@ -3767,6 +3767,69 @@ class TestCoreToolExecutorRunCommandWithSandbox:
         assert payload.get("ok") is False or "error" in payload or "denied" in str(payload).lower()
         mock_cls.create.assert_not_called()
 
+    @pytest.mark.asyncio
+    async def test_compute_only_sandbox_receives_cwd_none_when_omitted(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SANDBOX_ENABLED", "true")
+        monkeypatch.setenv("SANDBOX_SHARED_FILESYSTEM", "false")
+        mock_cls, sandbox = _make_mock_sandbox_cls()
+        _, patches = _osb_patches(mock_cls)
+
+        with patch.dict(sys.modules, patches):
+            ex = _make_executor(tmp_path)
+            assert isinstance(ex._terminal, SandboxExecutor)
+            assert ex._terminal.shared_filesystem is False
+            recorded_cwds: list[Path | str | None] = []
+            orig_execute = ex._terminal.execute
+
+            async def _spy_execute(*args, **kwargs):
+                recorded_cwds.append(kwargs.get("cwd"))
+                return await orig_execute(*args, **kwargs)
+
+            monkeypatch.setattr(ex._terminal, "execute", _spy_execute)
+
+            out, err = unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(
+                        call_id="1",
+                        name="run_command",
+                        args={"argv": ["python3", "--version"]},
+                    ),
+                    ctx=_ctx(),
+                )
+            )
+            assert err is None
+            assert json.loads(out)["ok"] is True
+
+            out_blank, err_blank = unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(
+                        call_id="2",
+                        name="run_command",
+                        args={"argv": ["python3", "--version"], "cwd": "   "},
+                    ),
+                    ctx=_ctx(),
+                )
+            )
+            assert err_blank is None
+            assert json.loads(out_blank)["ok"] is True
+
+            out_explicit, err_explicit = unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(
+                        call_id="3",
+                        name="run_command",
+                        args={"argv": ["python3", "--version"], "cwd": "."},
+                    ),
+                    ctx=_ctx(),
+                )
+            )
+            assert out_explicit is None
+            assert err_explicit is not None
+            assert "compute-only" in json.loads(err_explicit)["message"]
+
+        assert recorded_cwds == [None, None, tmp_path.resolve()]
+        assert sandbox.commands.run.call_args.kwargs["opts"].working_directory == "/tmp"
+
 
 @pytest.mark.asyncio
 async def test_task_background_requires_supervisor(

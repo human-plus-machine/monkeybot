@@ -1173,38 +1173,43 @@ def create_app(
             request_id=request_id,
             busy_is_error=True,
         )
-        if bus.current_request_id is not None:
-            if storage is not None:
-                await storage.session_turns().release(session_id, request_id)
-            raise APIError(
-                409,
-                "SESSION_BUSY",
-                "Session already processing a request",
-                uuid.uuid4().hex,
-            )
-        bus.current_request_id = request_id
-        if target_mode is not None and bus.active_mode != target_mode:
-            prev_mode = bus.active_mode
-            bus.active_mode = target_mode
-            await bus.publish_data(
-                event_to_json(
-                    SessionModeChanged(
-                        request_id=request_id,
-                        session_id=session_id,
-                        previous_mode=prev_mode,
-                        mode=target_mode,
-                        reason=f"command:{cmd_cfg.name}",
+        try:
+            if bus.current_request_id is not None:
+                raise APIError(
+                    409,
+                    "SESSION_BUSY",
+                    "Session already processing a request",
+                    uuid.uuid4().hex,
+                )
+            bus.current_request_id = request_id
+            if target_mode is not None and bus.active_mode != target_mode:
+                prev_mode = bus.active_mode
+                bus.active_mode = target_mode
+                await bus.publish_data(
+                    event_to_json(
+                        SessionModeChanged(
+                            request_id=request_id,
+                            session_id=session_id,
+                            previous_mode=prev_mode,
+                            mode=target_mode,
+                            reason=f"command:{cmd_cfg.name}",
+                        )
                     )
                 )
+            _schedule_turn(
+                bus=bus,
+                loop_ref=request.app.state.loop,
+                storage=storage,
+                session_id=session_id,
+                request_id=request_id,
+                user_content=[Text(text=prompt_text)],
             )
-        _schedule_turn(
-            bus=bus,
-            loop_ref=request.app.state.loop,
-            storage=storage,
-            session_id=session_id,
-            request_id=request_id,
-            user_content=[Text(text=prompt_text)],
-        )
+        except BaseException:
+            if bus.current_request_id == request_id:
+                bus.current_request_id = None
+            if storage is not None:
+                await storage.session_turns().release(session_id, request_id)
+            raise
         return ReplyResponse(request_id=request_id)
 
     @api.post("/sessions/{session_id}/reply", response_model=ReplyResponse)
@@ -1217,6 +1222,7 @@ def create_app(
         bus = _require_bus(reg_dep, session_id)
         modes_cfg = _current_modes_config()
         target_mode = _validate_mode_name(modes_cfg, body.mode) if body.mode is not None else None
+        user_content = _parse_user_content(body=body, session_id=session_id, request=request)
         storage = getattr(request.app.state, "storage", None)
         await _try_acquire_turn(
             bus=bus,
@@ -1225,36 +1231,42 @@ def create_app(
             request_id=body.request_id,
             busy_is_error=True,
         )
-        user_content = _parse_user_content(body=body, session_id=session_id, request=request)
-        if body.swarm_allowed_agents is not None:
-            bus.pending_swarm_allowed_agents = tuple(
-                item.strip()
-                for item in body.swarm_allowed_agents
-                if isinstance(item, str) and item.strip()
-            )
-        bus.current_request_id = body.request_id
-        if target_mode is not None and bus.active_mode != target_mode:
-            prev_mode = bus.active_mode
-            bus.active_mode = target_mode
-            await bus.publish_data(
-                event_to_json(
-                    SessionModeChanged(
-                        request_id=body.request_id,
-                        session_id=session_id,
-                        previous_mode=prev_mode,
-                        mode=target_mode,
-                        reason="reply",
+        try:
+            if body.swarm_allowed_agents is not None:
+                bus.pending_swarm_allowed_agents = tuple(
+                    item.strip()
+                    for item in body.swarm_allowed_agents
+                    if isinstance(item, str) and item.strip()
+                )
+            bus.current_request_id = body.request_id
+            if target_mode is not None and bus.active_mode != target_mode:
+                prev_mode = bus.active_mode
+                bus.active_mode = target_mode
+                await bus.publish_data(
+                    event_to_json(
+                        SessionModeChanged(
+                            request_id=body.request_id,
+                            session_id=session_id,
+                            previous_mode=prev_mode,
+                            mode=target_mode,
+                            reason="reply",
+                        )
                     )
                 )
+            _schedule_turn(
+                bus=bus,
+                loop_ref=request.app.state.loop,
+                storage=storage,
+                session_id=session_id,
+                request_id=body.request_id,
+                user_content=user_content,
             )
-        _schedule_turn(
-            bus=bus,
-            loop_ref=request.app.state.loop,
-            storage=storage,
-            session_id=session_id,
-            request_id=body.request_id,
-            user_content=user_content,
-        )
+        except BaseException:
+            if bus.current_request_id == body.request_id:
+                bus.current_request_id = None
+            if storage is not None:
+                await storage.session_turns().release(session_id, body.request_id)
+            raise
         return ReplyResponse(request_id=body.request_id)
 
     @api.post(

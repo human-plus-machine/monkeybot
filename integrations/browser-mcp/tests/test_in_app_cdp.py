@@ -21,9 +21,11 @@ def _reset_bh_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     original_bh = chat_context.shared().bh
     original_bound = chat_context.shared().bound_cdp
     original_env_flag = in_app_cdp._env_set_from_in_app_file
+    original_saved_env = in_app_cdp._saved_operator_env
     chat_context.shared().bh = None
     chat_context.shared().bound_cdp = None
     in_app_cdp._env_set_from_in_app_file = False
+    in_app_cdp._saved_operator_env = None
     monkeypatch.delenv("BU_CDP_URL", raising=False)
     monkeypatch.delenv("BU_CDP_WS", raising=False)
     monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", tmp_path / "in-app-cdp-url")
@@ -31,6 +33,7 @@ def _reset_bh_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     chat_context.shared().bh = original_bh
     chat_context.shared().bound_cdp = original_bound
     in_app_cdp._env_set_from_in_app_file = original_env_flag
+    in_app_cdp._saved_operator_env = original_saved_env
 
 
 def _install_fake_harness(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
@@ -296,10 +299,32 @@ def test_apply_in_app_cdp_url_preserves_operator_env_once_in_app_file_disappears
     monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", cdp_file)
 
     assert in_app_cdp._apply_in_app_cdp_url() == "ws://127.0.0.1:9333/devtools/browser/monkeybot"
+    assert "BU_CDP_URL" not in os.environ
+
+    cdp_file.write_text("http://127.0.0.1:9444", encoding="utf-8")
+    assert in_app_cdp._apply_in_app_cdp_url() == "ws://127.0.0.1:9444/devtools/browser/monkeybot"
 
     cdp_file.unlink()
 
-    assert in_app_cdp._apply_in_app_cdp_url() is None
+    assert in_app_cdp._apply_in_app_cdp_url() == "http://127.0.0.1:9222"
+    assert os.environ.get("BU_CDP_URL") == "http://127.0.0.1:9222"
+    assert "BU_CDP_WS" not in os.environ
+
+
+def test_apply_in_app_cdp_url_restores_operator_ws_once_in_app_file_disappears(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("BU_CDP_WS", "wss://cloud.example/cdp")
+    cdp_file = tmp_path / "in-app-cdp-url"
+    cdp_file.write_text("http://127.0.0.1:9333", encoding="utf-8")
+    monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", cdp_file)
+
+    assert in_app_cdp._apply_in_app_cdp_url() == "ws://127.0.0.1:9333/devtools/browser/monkeybot"
+
+    cdp_file.unlink()
+
+    assert in_app_cdp._apply_in_app_cdp_url() == "wss://cloud.example/cdp"
+    assert os.environ.get("BU_CDP_WS") == "wss://cloud.example/cdp"
     assert "BU_CDP_URL" not in os.environ
 
 

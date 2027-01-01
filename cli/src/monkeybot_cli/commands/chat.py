@@ -748,7 +748,9 @@ def run_chat(args: argparse.Namespace) -> int:
             return 1
         spawned = _spawn_gateway(config_path, agent_root, port)
         proc = spawned.proc
-        if not _wait_for_health(base, proc):
+
+    try:
+        if spawned is not None and proc is not None and not _wait_for_health(base, proc):
             print("Gateway failed to start.", file=sys.stderr)
             log_tail = _tail_gateway_log(spawned)
             if log_tail:
@@ -757,29 +759,26 @@ def run_chat(args: argparse.Namespace) -> int:
                 print(f"{_DIM}--- end log ---{_RESET}", file=sys.stderr)
             else:
                 print("Run `monkeybot run` to see logs.", file=sys.stderr)
-            stop_process_group(proc)
-            _cleanup_gateway_log(spawned)
             return 1
 
-    if getattr(args, "resume_last", False):
-        if getattr(args, "session", None):
-            print(f"{_DIM}--session was also passed — using it, ignoring --continue.{_RESET}")
-        else:
-            resolved = _resolve_continue_session_id(base)
-            if resolved:
-                print(f"{_DIM}Continuing session {resolved[:8]}…{_RESET}")
-                args.session = resolved
+        if getattr(args, "resume_last", False):
+            if getattr(args, "session", None):
+                print(f"{_DIM}--session was also passed — using it, ignoring --continue.{_RESET}")
             else:
-                print(f"{_DIM}No previous conversation found — starting a new session.{_RESET}")
+                resolved = _resolve_continue_session_id(base)
+                if resolved:
+                    print(f"{_DIM}Continuing session {resolved[:8]}…{_RESET}")
+                    args.session = resolved
+                else:
+                    print(f"{_DIM}No previous conversation found — starting a new session.{_RESET}")
 
-    provider, model = _model_banner_fields(args, config_path)
-    animations_enabled = not (
-        bool(getattr(args, "no_animations", False))
-        or os.environ.get("MONKEYBOT_CHAT_NO_ANIMATIONS", "").strip().lower()
-        in ("1", "true", "yes")
-    )
-    theme_choice = str(getattr(args, "theme", "auto") or "auto")
-    try:
+        provider, model = _model_banner_fields(args, config_path)
+        animations_enabled = not (
+            bool(getattr(args, "no_animations", False))
+            or os.environ.get("MONKEYBOT_CHAT_NO_ANIMATIONS", "").strip().lower()
+            in ("1", "true", "yes")
+        )
+        theme_choice = str(getattr(args, "theme", "auto") or "auto")
         if use_textual_tui():
             return run_chat_tui(
                 base=base,

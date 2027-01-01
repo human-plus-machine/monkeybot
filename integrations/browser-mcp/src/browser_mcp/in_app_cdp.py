@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 _IN_APP_CDP_URL_FILE = Path.home() / ".monkeybot" / "runtime" / "in-app-cdp-url"
 
 _env_set_from_in_app_file = False
+_saved_operator_env: tuple[str | None, str | None] | None = None
 _env_lock = threading.RLock()
 
 _IN_APP_BROWSER_WS_PATH = "/devtools/browser/monkeybot"
@@ -160,7 +161,9 @@ def _bind_in_app_endpoint(url: str, token: str | None) -> str:
 
 
 def _bind_in_app_endpoint_locked(url: str, token: str | None) -> str:
-    global _env_set_from_in_app_file
+    global _env_set_from_in_app_file, _saved_operator_env
+    if not _env_set_from_in_app_file:
+        _saved_operator_env = (os.environ.get("BU_CDP_URL"), os.environ.get("BU_CDP_WS"))
     endpoint = _in_app_ws_url(url, token)
     prev = os.environ.get("BU_CDP_WS")
     os.environ["BU_CDP_WS"] = endpoint
@@ -200,7 +203,7 @@ def _apply_in_app_cdp_url() -> str | None:
 
 
 def _apply_in_app_cdp_url_locked() -> str | None:
-    global _env_set_from_in_app_file
+    global _env_set_from_in_app_file, _saved_operator_env
 
     file_url = _read_in_app_cdp_file()
     token = _read_in_app_cdp_token()
@@ -208,8 +211,16 @@ def _apply_in_app_cdp_url_locked() -> str | None:
         return _bind_in_app_endpoint(file_url, token)
 
     if _env_set_from_in_app_file:
-        os.environ.pop("BU_CDP_WS", None)
-        os.environ.pop("BU_CDP_URL", None)
+        saved_url, saved_ws = _saved_operator_env or (None, None)
+        if saved_url is not None:
+            os.environ["BU_CDP_URL"] = saved_url
+        else:
+            os.environ.pop("BU_CDP_URL", None)
+        if saved_ws is not None:
+            os.environ["BU_CDP_WS"] = saved_ws
+        else:
+            os.environ.pop("BU_CDP_WS", None)
+        _saved_operator_env = None
         _env_set_from_in_app_file = False
 
     ws = (os.environ.get("BU_CDP_WS") or "").strip()

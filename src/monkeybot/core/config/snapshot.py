@@ -26,6 +26,7 @@ from monkeybot.core.config.runtime_env import (
     MEMORY_ENABLED_DIFF_KEY,
     MODES_DIFF_KEY,
     PLANS_DIFF_KEY,
+    REALTIME_MODEL_DIFF_KEY,
     RESUME_THINKING_BUDGET_DIFF_KEY,
     SCHEDULER_ENABLED_DIFF_KEY,
     SUBAGENTS_DIFF_KEY,
@@ -78,19 +79,19 @@ from monkeybot.core.config.settings import (
     _wsp_section,
 )
 from monkeybot.core.config.settings import (
+    coding_config_from_section as _coding_config_from_section,
+)
+from monkeybot.core.config.settings import (
     commands_config_from_section as _commands_config_from_section,
+)
+from monkeybot.core.config.settings import (
+    goals_config_from_section as _goals_config_from_section,
 )
 from monkeybot.core.config.settings import (
     modes_config_from_section as _modes_config_from_section,
 )
 from monkeybot.core.config.settings import (
     plans_config_from_section as _plans_config_from_section,
-)
-from monkeybot.core.config.settings import (
-    coding_config_from_section as _coding_config_from_section,
-)
-from monkeybot.core.config.settings import (
-    goals_config_from_section as _goals_config_from_section,
 )
 from monkeybot.core.config.settings import (
     subagent_settings_from_section as _subagent_settings_from_section,
@@ -108,7 +109,6 @@ from monkeybot.core.layout import (
     resolve_sqlite_url,
 )
 from monkeybot.core.logging_utils import kv
-
 
 logger = logging.getLogger(__name__)
 
@@ -699,6 +699,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if old.tools.computer_enabled != new.tools.computer_enabled:
         changed_content.add("computer_enabled")
         changed_env.add(COMPUTER_ENABLED_DIFF_KEY)
+    if old.realtime.model != new.realtime.model:
+        changed_content.add("realtime_model")
+        changed_env.add(REALTIME_MODEL_DIFF_KEY)
     tiers = {ENV_TIERS[k] for k in changed_env if k in ENV_TIERS}
     if SUBAGENTS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
@@ -734,6 +737,8 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         tiers.add(ConfigTier.REBUILD)
     if COMMANDS_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
+    if REALTIME_MODEL_DIFF_KEY in changed_env:
+        tiers.add(ConfigTier.REBUILD)
     return ConfigDiff(
         noop=False,
         changed_env_keys=frozenset(changed_env),

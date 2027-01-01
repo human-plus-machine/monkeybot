@@ -14,7 +14,7 @@ from monkeybot.core.config import (
     get_config_store,
     reset_runtime_env_state_for_tests,
 )
-from monkeybot.core.config.runtime_env import ENV_MAP
+from monkeybot.core.config.runtime_env import ENV_MAP, REALTIME_MODEL_DIFF_KEY
 from monkeybot.core.config.settings import ConfigError
 from monkeybot.core.config.snapshot import apply_reload_env_patch
 from monkeybot.core.layout import AgentLayout
@@ -235,8 +235,9 @@ async def test_reload_syncs_realtime_live_slices(
 
     deps = RealtimeDependencies()
     sentinel_storage = object()
+    old_provider = object()
     deps.storage = sentinel_storage  # type: ignore[assignment]
-    deps.realtime_provider = object()  # type: ignore[assignment]
+    deps.realtime_provider = old_provider  # type: ignore[assignment]
     deps.inspectors = ["stale"]
     deps.freeze()
 
@@ -257,8 +258,83 @@ async def test_reload_syncs_realtime_live_slices(
     assert report.error is None
     assert deps.inspectors == ["fresh-inspector"]
     assert deps.hook_manager == "fresh-hooks"
-    assert deps.realtime_provider is rebuilt
+    assert deps.realtime_provider is old_provider
     assert deps.storage is sentinel_storage
+
+
+@pytest.mark.asyncio
+async def test_reload_rebuilds_realtime_provider_on_realtime_model_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yaml_path = _boot_fake(
+        tmp_path,
+        monkeypatch,
+        "model:\n  provider: fake\nrealtime:\n  model:\n    provider: google_vertexai\n",
+    )
+    runtime = GatewayRuntime()
+    runtime.build_provider(get_config_store().current())
+
+    deps = RealtimeDependencies()
+    old_provider = object()
+    deps.realtime_provider = old_provider  # type: ignore[assignment]
+    deps.freeze()
+
+    rebuilt = object()
+    monkeypatch.setattr(
+        "monkeybot.gateway.realtime.deps.GeminiLiveProvider",
+        lambda *args, **kwargs: rebuilt,
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    app = _app_with_runtime(runtime)
+    app.state.realtime_deps = deps
+
+    yaml_path.write_text(
+        "model:\n  provider: fake\nrealtime:\n  model:\n    provider: google_genai\n",
+        encoding="utf-8",
+    )
+    report = await run_config_reload(registry=SessionRegistry(), fastapi_app=app)
+    assert report.error is None
+    assert REALTIME_MODEL_DIFF_KEY in report.changed
+    assert deps.realtime_provider is rebuilt
+
+
+@pytest.mark.asyncio
+async def test_reload_rebuilds_realtime_provider_on_model_provider_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    yaml_path = _boot_fake(
+        tmp_path,
+        monkeypatch,
+        "model:\n  provider: fake\n",
+    )
+    runtime = GatewayRuntime()
+    runtime.build_provider(get_config_store().current())
+    monkeypatch.setattr(GatewayRuntime, "build_provider", lambda self, cfg=None: None)
+
+    deps = RealtimeDependencies()
+    old_provider = object()
+    deps.realtime_provider = old_provider  # type: ignore[assignment]
+    deps.freeze()
+
+    rebuilt = object()
+    monkeypatch.setattr(
+        "monkeybot.gateway.realtime.deps.GeminiLiveProvider",
+        lambda *args, **kwargs: rebuilt,
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+
+    app = _app_with_runtime(runtime)
+    app.state.realtime_deps = deps
+
+    yaml_path.write_text(
+        "model:\n  provider: google_genai\n",
+        encoding="utf-8",
+    )
+    report = await run_config_reload(registry=SessionRegistry(), fastapi_app=app)
+    assert report.error is None
+    assert "MODEL_PROVIDER" in report.changed
+    assert deps.realtime_provider is rebuilt
 
 
 @pytest.mark.asyncio

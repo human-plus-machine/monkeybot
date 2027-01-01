@@ -286,6 +286,37 @@ def test_idle_sweep_stops_daemon_and_keeps_aliases(monkeypatch: pytest.MonkeyPat
     assert stopped == [ctx.daemon_name]
 
 
+def test_idle_sweep_skips_active_call_and_sweeps_after_leave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
+    monkeypatch.setenv("MONKEYBOT_RUN_ID", "active-idle-run")
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        chat_context, "_stop_daemon", lambda ctx: stopped.append(ctx.daemon_name or "")
+    )
+    ctx = chat_context.context_for_call("active-idle-chat")
+    ctx.bh = ("helpers", "admin")
+    tokens = chat_context.enter(ctx)
+    try:
+        assert ctx.active_calls == 1
+        ctx.last_used = time.monotonic() - (chat_context.IDLE_SECONDS + 5)
+        chat_context._sweep_idle()
+        assert stopped == []
+        assert ctx.bh == ("helpers", "admin")
+        assert ctx.daemon_released is False
+    finally:
+        chat_context.leave(tokens)
+    assert ctx.active_calls == 0
+    chat_context._sweep_idle()
+    assert stopped == []
+    ctx.last_used = time.monotonic() - (chat_context.IDLE_SECONDS + 5)
+    chat_context._sweep_idle()
+    assert stopped == [ctx.daemon_name]
+    assert ctx.bh is None
+    assert ctx.daemon_released is True
+
+
 def test_drop_keeps_the_in_flight_lock(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
     monkeypatch.delenv("MONKEYBOT_RUN_ID", raising=False)

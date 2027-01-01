@@ -16,6 +16,7 @@ from monkeybot.core.llm.realtime_provider import (
 )
 from monkeybot.core.persistence.transcript import TranscriptWriter
 from monkeybot.core.runtime.utterance_buffer import UtteranceBuffer
+from monkeybot.gateway.realtime.deps import LivePolicySlices
 from monkeybot.gateway.realtime.routes import (
     _handle_assistant_boundary,
     _handle_client_frames,
@@ -150,6 +151,7 @@ async def test_typed_text_tool_then_prose_commits_user_once(
     ctx = MagicMock()
     history = MagicMock()
     deps = MagicMock()
+    deps.live_slices = LivePolicySlices()
 
     await _handle_provider_event(
         ws,
@@ -221,8 +223,7 @@ async def test_assistant_boundary_writes_talk_transcript(
     ctx.request_id = "r1"
     ctx.model = "fake"
     deps = MagicMock()
-    deps.inspectors = []
-    deps.hook_manager = None
+    deps.live_slices = LivePolicySlices()
 
     executor = MagicMock()
     executor.aclose = AsyncMock(return_value=[])
@@ -281,8 +282,7 @@ async def test_assistant_boundary_uses_the_connection_read_ledger(
     ctx.config = None
     ctx.read_ledger = ledger
     deps = MagicMock()
-    deps.inspectors = []
-    deps.hook_manager = None
+    deps.live_slices = LivePolicySlices()
 
     seen: dict[str, object] = {}
     executor = MagicMock()

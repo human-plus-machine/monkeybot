@@ -39,6 +39,7 @@ class ChatContext:
     announced: bool = False
     announce_unsupported: bool = False
     daemon_released: bool = False
+    active_calls: int = 0
     last_used: float = field(default_factory=time.monotonic)
 
 
@@ -85,15 +86,22 @@ def deactivate() -> None:
 def enter(
     ctx: ChatContext,
 ) -> tuple[contextvars.Token[ChatContext | None], contextvars.Token[str | None]]:
-    ctx.last_used = time.monotonic()
+    with _guard:
+        ctx.active_calls += 1
+        ctx.last_used = time.monotonic()
     return current_context.set(ctx), current_daemon.set(ctx.daemon_name)
 
 
 def leave(
     tokens: tuple[contextvars.Token[ChatContext | None], contextvars.Token[str | None]],
 ) -> None:
+    ctx = current_context.get()
     current_daemon.reset(tokens[1])
     current_context.reset(tokens[0])
+    if ctx is not None:
+        with _guard:
+            ctx.active_calls = max(0, ctx.active_calls - 1)
+            ctx.last_used = time.monotonic()
 
 
 def daemon_name_for(run_id: str, thread_id: str) -> str:
@@ -230,19 +238,17 @@ def _sweep_idle(now: float | None = None) -> None:
         for ctx in list(_isolated.values()):
             if ctx.daemon_released and ctx.bh is None:
                 continue
+            if ctx.active_calls > 0:
+                continue
             if moment - ctx.last_used < IDLE_SECONDS:
                 continue
-            if not ctx.lock.acquire(blocking=False):
-                continue
-            ctx.lock.release()
             stale.append((ctx, ctx.last_used))
     for ctx, seen_used in stale:
         with _guard:
+            if ctx.active_calls > 0:
+                continue
             if ctx.last_used != seen_used or moment - ctx.last_used < IDLE_SECONDS:
                 continue
-            if not ctx.lock.acquire(blocking=False):
-                continue
-            ctx.lock.release()
         logger.info("browser-mcp: stopping idle chat daemon %s", ctx.daemon_name)
         _release_daemon(ctx, reset_tabs=False)
 

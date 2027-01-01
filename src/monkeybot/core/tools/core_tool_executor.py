@@ -2707,10 +2707,19 @@ class CoreToolExecutor(ToolExecutorPort):
         extra_allowed_commands: set[str] = set(ctx.turn_command_grants)
         if self._grants_cache is not None:
             extra_allowed_commands = extra_allowed_commands | self._grants_cache.command_names()
+        raw_cwd = args.get("cwd")
+        cwd_omitted = raw_cwd is None or (isinstance(raw_cwd, str) and not raw_cwd.strip())
+        execute_cwd: Path | None = (
+            None
+            if cwd_omitted
+            and isinstance(executor, SandboxExecutor)
+            and not executor.shared_filesystem
+            else cwd
+        )
         try:
             execute_kwargs: dict[str, Any] = {
                 "timeout": timeout,
-                "cwd": cwd,
+                "cwd": execute_cwd,
                 "extra_allowed_commands": extra_allowed_commands,
             }
             if isinstance(executor, TerminalExecutor):

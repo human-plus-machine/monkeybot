@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError, fields
 from types import SimpleNamespace
 
 import pytest
 
 from monkeybot.core.config.realtime_config import RealtimeConfig, RealtimeModelConfig
-from monkeybot.gateway.realtime.deps import LivePolicySlices, RealtimeDependencies
+from monkeybot.core.config.runtime_env import REALTIME_MODEL_DIFF_KEY, ConfigTier
+from monkeybot.core.config.snapshot import ConfigDiff
+from monkeybot.gateway.realtime.deps import (
+    LivePolicySlices,
+    LivePolicySlicesProtocol,
+    RealtimeDependencies,
+)
 from monkeybot.gateway.realtime.routes import _live_slices
 from monkeybot.gateway.sse.app import gateway_runtime
 
@@ -82,7 +89,98 @@ def test_sync_live_slices_raises_when_source_is_missing_a_slice() -> None:
 
 
 def test_reloadable_slices_match_live_policy_protocol() -> None:
-    assert RealtimeDependencies._RELOADABLE_SLICES == tuple(LivePolicySlices.__annotations__)
+    field_names = tuple(f.name for f in fields(LivePolicySlices))
+    assert field_names == RealtimeDependencies._RELOADABLE_SLICES
+    assert all(hasattr(LivePolicySlicesProtocol, name) for name in field_names)
+
+
+def test_sync_live_slices_swaps_frozen_snapshot_atomically() -> None:
+    deps = RealtimeDependencies()
+    deps.inspectors = ["old-inspector"]  # type: ignore[list-item]
+    deps.freeze()
+    before = deps.live_slices
+
+    deps.sync_live_slices(_FakeGatewayRuntime())
+
+    after = deps.live_slices
+    assert after is not before
+    assert isinstance(after, LivePolicySlices)
+    assert before.inspectors == ["old-inspector"]
+    assert after.inspectors == ["new-inspector"]
+    with pytest.raises(FrozenInstanceError):
+        after.inspectors = []  # type: ignore[misc]
+
+
+def test_sync_live_slices_preserves_previous_snapshot_on_missing_slice() -> None:
+    deps = RealtimeDependencies()
+    deps.inspectors = ["old-inspector"]  # type: ignore[list-item]
+    deps.freeze()
+    before = deps.live_slices
+    source = _FakeGatewayRuntime()
+    del source.grants_persist
+
+    with pytest.raises(AttributeError, match="grants_persist"):
+        deps.sync_live_slices(source)
+
+    assert deps.live_slices is before
+    assert deps.inspectors == ["old-inspector"]
+
+
+@pytest.mark.parametrize(
+    "changed_key",
+    [
+        REALTIME_MODEL_DIFF_KEY,
+        "MODEL_PROVIDER",
+        "GEMINI_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "VERTEX_AI_PROJECT_ID",
+        "VERTEX_AI_LOCATION",
+    ],
+)
+def test_sync_live_slices_rebuilds_provider_for_provider_or_credential_diff(
+    monkeypatch: pytest.MonkeyPatch,
+    changed_key: str,
+) -> None:
+    deps = RealtimeDependencies()
+    old_provider = object()
+    deps.realtime_provider = old_provider  # type: ignore[assignment]
+    deps.freeze()
+
+    rebuilt = object()
+    monkeypatch.setattr(_PROVIDER_PATH, lambda *args, **kwargs: rebuilt)
+    diff = ConfigDiff(
+        noop=False,
+        changed_env_keys=frozenset({changed_key}),
+        changed_content=frozenset(),
+        tiers=frozenset({ConfigTier.REBUILD}),
+    )
+
+    deps.sync_live_slices(_FakeGatewayRuntime(), diff=diff)
+
+    assert deps.realtime_provider is rebuilt
+
+
+def test_sync_live_slices_skips_provider_rebuild_for_unrelated_diff(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deps = RealtimeDependencies()
+    old_provider = object()
+    deps.realtime_provider = old_provider  # type: ignore[assignment]
+    deps.freeze()
+
+    rebuilt = object()
+    monkeypatch.setattr(_PROVIDER_PATH, lambda *args, **kwargs: rebuilt)
+    diff = ConfigDiff(
+        noop=False,
+        changed_env_keys=frozenset({"MODEL_TEMPERATURE"}),
+        changed_content=frozenset(),
+        tiers=frozenset({ConfigTier.REBUILD}),
+    )
+
+    deps.sync_live_slices(_FakeGatewayRuntime(), diff=diff)
+
+    assert deps.inspectors == ["new-inspector"]
+    assert deps.realtime_provider is old_provider
 
 
 def test_bind_realtime_provider_honors_realtime_model_override(
@@ -133,6 +231,6 @@ def test_live_slices_read_through_gateway_runtime_when_mcp_shared() -> None:
 
 def test_live_slices_keep_deps_when_mcp_is_not_shared() -> None:
     deps = RealtimeDependencies()
-    deps.inspectors = ["only-deps"]
-    assert _live_slices(deps) is deps
+    deps.inspectors = ["only-deps"]  # type: ignore[list-item]
+    assert _live_slices(deps) is deps.live_slices
     assert _live_slices(deps).inspectors == ["only-deps"]
