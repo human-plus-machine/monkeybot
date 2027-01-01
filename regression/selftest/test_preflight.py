@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,8 @@ _DEFAULT_ENV_FILE = preflight.ENV_FILE
 
 @pytest.fixture(autouse=True)
 def _no_ambient_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    for name in [n for n in os.environ if n.upper() == KEY_VAR]:
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv(KEY_VAR, raising=False)
     monkeypatch.delenv("MONKEYBOT_AGENT_CONFIG", raising=False)
     missing = tmp_path / "no-such.env"
