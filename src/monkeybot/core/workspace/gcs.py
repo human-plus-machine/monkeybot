@@ -138,5 +138,10 @@ class GCSWorkspaceStorage:
         )
         return {"scanned": 0, "deleted": 0, "errors": 0}
 
+    async def aclose(self) -> None:
+        closer = getattr(self._client, "close", None)
+        if callable(closer):
+            await asyncio.to_thread(closer)
+
 
 __all__ = ["GCSWorkspaceStorage"]

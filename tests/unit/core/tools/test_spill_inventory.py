@@ -8,8 +8,9 @@ import pytest
 from monkeybot.core.tools.spill_inventory import (
     _build_spill_preview,
     cleanup_session_spill_files,
-    session_spill_dirs,
     collapse_run_command_streams,
+    session_spill_dirs,
+    shape_run_command_payload,
     slice_run_command_streams,
     spill_inventory_note,
     write_run_command_output_spill,
@@ -287,3 +288,35 @@ def _shape(stdout: str, stderr: str, unit_chars: int) -> dict:
         stderr_chars=len(stderr),
         unit_chars=unit_chars,
     )
+
+
+@pytest.mark.parametrize("stdout", ["\x00" * 50_000, '\\"' * 50_000])
+def test_shape_run_command_payload_respects_escape_expansion(stdout: str) -> None:
+    cap = 1_024
+    text = shape_run_command_payload(
+        base={"ok": True, "exit_code": 0, "output_path": ".monkeybot/spill/t/c.txt"},
+        collapsed=(stdout, "\x00" * 50_000),
+        stdout_chars=len(stdout),
+        stderr_chars=50_000,
+        note="Output was large.",
+        max_json_chars=cap,
+    )
+    assert len(text) <= cap
+    parsed = json.loads(text)
+    assert parsed["ok"] is True
+    assert "stdout_tail" in parsed
+
+
+def test_shape_run_command_payload_falls_back_when_cap_smaller_than_envelope() -> None:
+    text = shape_run_command_payload(
+        base={"ok": False, "exit_code": 1, "output_path": ".monkeybot/spill/t/c.txt"},
+        collapsed=("a" * 500, "b" * 500),
+        stdout_chars=500,
+        stderr_chars=500,
+        note="Output was large.",
+        max_json_chars=10,
+    )
+    parsed = json.loads(text)
+    assert parsed["ok"] is False
+    assert "stdout_tail" not in parsed
+    assert "stderr_tail" not in parsed

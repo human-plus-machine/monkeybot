@@ -23,5 +23,7 @@ class WorkspaceStorage(Protocol):
 
     async def gc_prefix(self, prefix: str, max_age_sec: float) -> dict[str, int]: ...
 
+    async def aclose(self) -> None: ...
+
 
 __all__ = ["WorkspaceStorage"]

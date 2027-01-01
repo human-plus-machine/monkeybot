@@ -555,3 +555,76 @@ def test_subagent_envelope_tools_roundtrip_and_validation() -> None:
     )
     with pytest.raises(ValueError, match="forbidden tool 'task'"):
         SubagentEnvelope.from_json(bad_payload)
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_stream_reader_limit_overrun_emits_error_and_kills(
+    tmp_scratch: Path,
+) -> None:
+    reader = asyncio.StreamReader(limit=64)
+    reader.feed_data(b"x" * 200 + b"\n")
+    reader.feed_eof()
+
+    class _OverflowProc:
+        def __init__(self) -> None:
+            self.stdin = FakeStdin()
+            self.stdout = reader
+            self.returncode: int | None = None
+            self.killed = False
+
+        def kill(self) -> None:
+            self.killed = True
+            self.returncode = -9
+
+        async def wait(self) -> int:
+            return self.returncode if self.returncode is not None else 0
+
+    proc = _OverflowProc()
+    env = SubagentEnvelope(task="t", context="", memory_storage_uri="local://m", parent_run_id="p")
+
+    async def subprocess_exec(*_a: object, **_k: object) -> _OverflowProc:
+        return proc
+
+    collected = [
+        evt
+        async for evt in spawn_subagent(
+            "s.py",
+            env,
+            scratch_dir=tmp_scratch,
+            subprocess_exec=subprocess_exec,
+        )
+    ]
+    assert proc.killed is True
+    assert any(isinstance(e, Error) and "exceeded StreamReader limit" in e.error for e in collected)
+
+
+@pytest.mark.asyncio
+async def test_spawn_subagent_does_not_swallow_unrelated_value_error(
+    tmp_scratch: Path,
+) -> None:
+    class _BrokenStdout:
+        async def readline(self) -> bytes:
+            raise ValueError("unexpected decoder bug")
+
+    class _BrokenProc:
+        def __init__(self) -> None:
+            self.stdin = FakeStdin()
+            self.stdout = _BrokenStdout()
+            self.returncode: int | None = None
+
+        async def wait(self) -> int:
+            return 0
+
+    env = SubagentEnvelope(task="t", context="", memory_storage_uri="local://m", parent_run_id="p")
+
+    async def subprocess_exec(*_a: object, **_k: object) -> _BrokenProc:
+        return _BrokenProc()
+
+    with pytest.raises(ValueError, match="unexpected decoder bug"):
+        async for _ in spawn_subagent(
+            "s.py",
+            env,
+            scratch_dir=tmp_scratch,
+            subprocess_exec=subprocess_exec,
+        ):
+            pass

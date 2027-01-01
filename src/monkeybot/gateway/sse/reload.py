@@ -95,6 +95,7 @@ class ConfigReloadResponse(BaseModel):
     hot: list[str] = Field(default_factory=list)
     restart_required: list[str] = Field(default_factory=list)
     mcp: MCPReloadResponse = Field(default_factory=MCPReloadResponse)
+    warnings: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -106,6 +107,7 @@ class AdminConfigResponse(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     subagents: list[str] = Field(default_factory=list)
     content: dict[str, str | None] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
 
 
 def _keys_for_tier(changed: frozenset[str], tier: ConfigTier) -> list[str]:
@@ -132,6 +134,7 @@ def _response_from_diff(
             reconnected=list(mcp.reconnected),
             kept=list(mcp.kept),
         ),
+        warnings=list(cfg.warnings),
         error=error,
     )
 
@@ -170,6 +173,7 @@ def _redacted_config(cfg: RuntimeConfig) -> AdminConfigResponse:
             "command_allowlist": cfg.paths.command_allowlist_digest,
             "permission_config": cfg.paths.permission_config_digest,
         },
+        warnings=list(cfg.warnings),
     )
 
 
@@ -307,7 +311,11 @@ async def run_config_reload(
                     uuid.uuid4().hex,
                 ) from exc
             if diff.noop:
-                report = ConfigReloadResponse(revision=cfg.revision, digest=cfg.digest)
+                report = ConfigReloadResponse(
+                    revision=cfg.revision,
+                    digest=cfg.digest,
+                    warnings=list(cfg.warnings),
+                )
                 _log_reload(report, noop=True)
                 return report
 
