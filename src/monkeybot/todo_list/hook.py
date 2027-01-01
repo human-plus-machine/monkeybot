@@ -1,19 +1,3 @@
-"""Remind the agent when an open todo list goes stale mid-task.
-
-Counts non-``todo_list`` tool calls per thread and store since the last
-``todo_list`` call on that store. When that store still has pending or
-in-progress items and the count reaches ``stale_after``, one runtime note is
-injected on ``PRE_TOOL``. The count resets when ``todo_list`` is called on
-the same store.
-
-Chat and voice keep separate stores and can share a thread id. The count is
-keyed by both, so an empty list cannot clear the other list's timer.
-
-Registered once on the gateway ``HookManager`` in ``rebuild_hooks``. Chat and
-the realtime voice loop share that manager, so both see the reminder. The hook
-no-ops when the turn has no todo store (the tool is disabled).
-"""
-
 from __future__ import annotations
 
 import logging
@@ -31,8 +15,6 @@ _NOTE = "Todo list unchanged for {count} tool calls: mark finished items done an
 
 
 class TodoListReminder:
-    """``PRE_TOOL`` nudge after a stretch of work that does not touch the list."""
-
     def __init__(
         self,
         *,
@@ -80,13 +62,6 @@ class TodoListReminder:
 
 
 def _count_key(thread_id: str, store: TodoListStore) -> tuple[str, int]:
-    """One timer per thread and store.
-
-    ``instance_id`` distinguishes two live lists that share a thread, and a
-    store created after reconnect. It is not ``id(store)``, which CPython
-    reuses once the previous store is freed — that would carry a finished
-    timer onto the new list and skip the one reminder.
-    """
     return (thread_id, store.instance_id)
 
 

@@ -1,26 +1,3 @@
-"""Replay a T3a trajectory cassette through the real loop driver.
-
-A ``mode: replay`` scenario names a cassette. The cassette's calls become the
-script, and :func:`regression.drivers.loop.run_scenario` runs it, so tools, the
-workspace, hooks, invariants and assertions all behave as in any scripted run.
-With ``driver: gateway`` the same script goes through the in-process SSE gateway
-(:func:`regression.drivers.gateway.run_scenario`), so the framed bytes can be
-compared with a golden stream (T3-GW-01). Nothing here touches the network.
-
-Staleness (§5.5.1) is checked against the tools the loop really advertises:
-
-* a tool the cassette calls is gone, or one of its argument keys left the tool's
-  schema → ``cassette_stale: tool <name> changed`` (the replay fails);
-* a digest differs → :class:`CassetteDigestWarning` (the replay continues).
-
-A compaction summary is not a recorded turn. The replay answers it itself and
-leaves the cassette cursor on the next chat call.
-
-``run_transcript_roundtrip`` closes the T3 loop for T2-STORE-03: a scripted gateway
-run with ``runtime.transcript_enabled: true`` is converted with
-``from_transcript`` and the cassette is replayed.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -62,21 +39,13 @@ from testkit.verifier import CLASSIFIER_ROWS_ENV, JUDGE_SCRIPT_ENV
 _REPLAY_DRIVERS = frozenset({"loop", "gateway"})
 _PROBE_REQUEST_ID = "lock-check"
 _TRANSCRIPT_WAIT_S = 5.0
-# The summary system prompt. A call that carries it is the summarizer, not a
-# recorded chat turn, so it must not consume a cassette slot.
 _SUMMARY_MARK = "Output exactly the Markdown structure"
 
 
-class ReplayDriverError(LoopDriverError):
-    """The replay driver cannot run this scenario as written."""
+class ReplayDriverError(LoopDriverError): ...
 
 
 def resolve_cassette(scenario: Scenario) -> Path:
-    """Find the cassette a replay scenario names.
-
-    An absolute path is used as is. Otherwise the path is tried from the repo root,
-    then from the directory of the scenario YAML (the scenario id is that path).
-    """
     if scenario.cassette is None:
         raise ReplayDriverError(f"{scenario.case}: replay scenario needs a cassette")
     named = Path(scenario.cassette)
@@ -100,11 +69,6 @@ def _reject(scenario: Scenario) -> None:
 
 
 def scripted_scenario(scenario: Scenario, cassette: Cassette) -> Scenario:
-    """The scripted loop scenario that replays ``cassette`` for ``scenario``.
-
-    With the recording executor each recorded tool result answers its call id.
-    The real executor ignores recorded results and runs the tool.
-    """
     script = [list(call.events) for call in cassette.calls]
     update: dict[str, Any] = {"mode": "scripted", "script": script, "cassette": None}
     if scenario.executor == "recording" and scenario.tool_results is None and cassette.tool_results:
@@ -122,11 +86,6 @@ def scripted_scenario(scenario: Scenario, cassette: Cassette) -> Scenario:
 
 
 def _checker_env(cassette: Cassette) -> dict[str, str]:
-    """Classifier rows and judge completions for the scripted verifier.
-
-    Empty lists stay unset so a trajectory with no drift tape does not replace
-    a scenario that already set those variables.
-    """
     env: dict[str, str] = {}
     if cassette.classifier:
         rows = [row.model_dump(mode="json", exclude_none=True) for row in cassette.classifier]
@@ -138,7 +97,6 @@ def _checker_env(cassette: Cassette) -> dict[str, str]:
 
 
 def _envelope(body: str) -> dict[str, Any]:
-    """A recorded result as the dict the recording executor serializes back."""
     try:
         parsed = json.loads(body)
     except ValueError:
@@ -147,13 +105,6 @@ def _envelope(body: str) -> dict[str, Any]:
 
 
 async def run_scenario(scenario: Scenario) -> LoopRun | gateway_driver.GatewayRun:
-    """Replay one scenario. Staleness fails it; a digest difference only warns.
-
-    ``driver: loop`` replays through the loop driver. ``driver: gateway`` replays
-    through the in-process SSE gateway, so the frames on the wire come from the
-    recorded model output. The gateway always runs the real tools: recorded tool
-    results are not fed back.
-    """
     _reject(scenario)
     cassette = load_cassette(resolve_cassette(scenario))
     scripted = scripted_scenario(scenario, cassette)
@@ -168,7 +119,6 @@ async def run_scenario(scenario: Scenario) -> LoopRun | gateway_driver.GatewayRu
             else:
                 run = await loop_driver.run_scenario(scripted)
         except (AssertionError, gateway_driver.GatewayDriverError):
-            # A stale cassette makes the run fail in other ways. Say why first.
             if stale:
                 raise CassetteStaleError(stale_message(stale[0])) from None
             raise
@@ -179,7 +129,6 @@ async def run_scenario(scenario: Scenario) -> LoopRun | gateway_driver.GatewayRu
 
 @contextmanager
 def _checked_provider(cassette: Cassette, stale: list[str]) -> Iterator[None]:
-    """Make the loop driver's scripted provider check each call against live tools."""
     original = loop_driver._ResultTokenProvider
 
     class _Checked(original):  # type: ignore[valid-type, misc]
@@ -206,11 +155,6 @@ def _checked_provider(cassette: Cassette, stale: list[str]) -> Iterator[None]:
 
 @contextmanager
 def _checked_gateway_provider(cassette: Cassette, stale: list[str]) -> Iterator[None]:
-    """Make the gateway's scripted provider check each call against the live tools.
-
-    The gateway builds its provider from the script text, so the check sits on the
-    class for the length of one run. Probe calls past the recording are not checked.
-    """
     original = ScriptedProvider.stream
 
     async def checked(
@@ -235,7 +179,6 @@ def _checked_gateway_provider(cassette: Cassette, stale: list[str]) -> Iterator[
 
 
 def _is_summary_request(messages: Sequence[Any]) -> bool:
-    """True when ``messages`` is a compaction summary, not a recorded chat turn."""
     for message in messages:
         for block in getattr(message, "content", ()) or ():
             text = getattr(block, "text", None)
@@ -245,7 +188,6 @@ def _is_summary_request(messages: Sequence[Any]) -> bool:
 
 
 async def _summary_reply() -> AsyncIterator[TextDelta | Done]:
-    """A summary the cassette did not record. The chat script stays put."""
     yield TextDelta(text="replay-summary")
     yield Done()
 
@@ -257,7 +199,6 @@ def _check_call(
     tools: Sequence[Any],
     stale: list[str],
 ) -> None:
-    """Warn on digest drift at the first call. Fail when a recorded tool call is stale."""
     if index == 0:
         _warn_digests(cassette, messages, tools)
     if index < len(cassette.calls):
@@ -275,7 +216,6 @@ def _warn_digests(cassette: Cassette, messages: Sequence[Any], tools: Sequence[A
 
 
 def transcript_roundtrip_requested(scenario: Scenario) -> bool:
-    """A scripted gateway scenario that turns the transcript on is also replayed."""
     if scenario.mode != "scripted" or scenario.driver != "gateway" or scenario.config is None:
         return False
     runtime = scenario.config.model_dump().get("runtime")
@@ -283,12 +223,6 @@ def transcript_roundtrip_requested(scenario: Scenario) -> bool:
 
 
 async def run_transcript_roundtrip(scenario: Scenario) -> LoopRun | gateway_driver.GatewayRun:
-    """Run a gateway scenario, convert its transcript, and replay the cassette green.
-
-    The scenario's own assertions hold for the gateway run first. They then hold
-    again for the replay, which must also make the same number of provider calls
-    and say the same thing.
-    """
     gateway_driver._reject(scenario)
     config, env = gateway_driver._scenario_document(scenario)
     script = gateway_driver._script_text(scenario)
@@ -321,8 +255,6 @@ async def run_transcript_roundtrip(scenario: Scenario) -> LoopRun | gateway_driv
                 "assertions": scenario.assertions,
             }
         )
-        # The gateway and the loop driver advertise different tool sets by design, so the
-        # digests of a roundtrip cassette always differ. That is not a finding here.
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", CassetteDigestWarning)
             replayed = await run_scenario(replay)
@@ -331,7 +263,6 @@ async def run_transcript_roundtrip(scenario: Scenario) -> LoopRun | gateway_driv
 
 
 async def _await_transcript(workspace: Path, turns: int) -> Path:
-    """The session directory once it holds a ``TurnComplete`` for every message."""
     root = workspace / ".monkeybot" / "transcripts"
     deadline = time.monotonic() + _TRANSCRIPT_WAIT_S
     while True:

@@ -1,5 +1,3 @@
-"""Tests for Provider protocol wiring and scripted fakes."""
-
 # mypy: disable-error-code=untyped-decorator
 
 from __future__ import annotations
@@ -49,7 +47,6 @@ def test_usage_event_is_frozen() -> None:
 
 
 async def _collect_fake(scripted: ScriptedFakeProvider) -> list[ProviderEvent]:
-    """Materialize scripted provider output for assertions."""
     events: list[ProviderEvent] = []
     async for ev in scripted.stream([], [], model="x"):
         events.append(ev)
@@ -192,7 +189,6 @@ def test_vertex_location_embedded_in_full_resource_name(
 
 @pytest.mark.asyncio
 async def test_gemini_stream_requires_vertex_project_env() -> None:
-    """GeminiProvider needs a GCP project id unless integration explicitly runs live."""
     p = GeminiProvider()
     tool = ToolDef(name="noop", description="noop", input_schema={})
     keys = ("GCP_PROJECT_ID", "VERTEX_AI_PROJECT_ID", "GOOGLE_CLOUD_PROJECT")
@@ -238,13 +234,6 @@ async def test_gemini_stream_smoke_integration() -> None:
     reason="Set MONKEYBOT_GEMINI_INTEGRATION=1 and GCP credentials to hit Vertex (costs apply).",
 )
 async def test_gemini_stream_accepts_google_search_with_function_declarations_live() -> None:
-    """Some Gemini model generations have historically rejected mixing native
-
-    ``google_search`` grounding with function-call tools in the same request. This is
-    the only test in the suite that actually calls Vertex to confirm the combination is
-    accepted for the configured model — everything else in the ``vertex_google_search``
-    coverage is mocked wiring checks (see tests/providers/test_gemini_usage.py).
-    """
     p = GeminiProvider()
     tool = ToolDef(name="noop", description="noop", input_schema={})
     chunks: list[ProviderEvent] = []

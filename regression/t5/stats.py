@@ -1,10 +1,3 @@
-"""Pass^N and Wilson intervals for one T5 trial run (§5.8).
-
-Reliability scenarios must pass every trial. Capability scenarios (and anything
-the class lists do not name) report a Wilson 95% interval. A missing baseline
-is not a pass: the verdict is ``no baseline``.
-"""
-
 from __future__ import annotations
 
 import math
@@ -15,7 +8,6 @@ from typing import Any
 
 import yaml
 
-# The 95% normal quantile, to two decimals, so the bounds can be checked by hand.
 Z_95 = 1.96
 WARN_DROP = Fraction(1, 5)
 SUITES_DIR = Path(__file__).resolve().parent / "suites"
@@ -36,8 +28,6 @@ class Assignment:
 
 @dataclass(frozen=True)
 class ClassLists:
-    """Scenario id → class. A scenario in no list is capability with no case id."""
-
     by_scenario: dict[str, Assignment]
     drift_configs: tuple[str, ...]
 
@@ -77,11 +67,6 @@ class ScenarioVerdict:
 
 
 def wilson_interval(passed: int, runs: int, *, z: float = Z_95) -> Interval:
-    """Wilson score interval for ``passed`` successes in ``runs`` trials.
-
-    ``center = (p + z² / 2n) / (1 + z² / n)`` and
-    ``margin = z · sqrt(p(1-p)/n + z² / 4n²) / (1 + z² / n)``, clamped to ``[0, 1]``.
-    """
     if runs < 1:
         raise ValueError("runs must be positive")
     if not 0 <= passed <= runs:
@@ -105,15 +90,6 @@ def judge(
     baseline_passed: int | None = None,
     baseline_runs: int | None = None,
 ) -> ScenarioVerdict:
-    """One scenario's verdict.
-
-    Reliability fails when any trial fails (pass^N), with or without a baseline.
-    A full pass still needs a baseline; otherwise the verdict is ``no baseline``.
-
-    Capability fails when the baseline rate is strictly above the Wilson upper
-    bound, and warns when the point estimate drops by at least 0.2. Fail wins
-    when both apply. No baseline counts are ``no baseline``, not a pass.
-    """
     if klass not in _CLASSES:
         raise ValueError(f"class must be reliability or capability, got {klass!r}")
     if runs < 1:
@@ -176,14 +152,12 @@ def judge(
 
 
 def default_trials(scenario_ids: list[str], classes: ClassLists) -> int:
-    """§5.8: 8 trials, or 5 when every scenario in the suite is reliability."""
     if classes.all_reliability(scenario_ids):
         return 5
     return 8
 
 
 def load_classes(directory: Path | None = None) -> ClassLists:
-    """Read the three class lists. Drift scenarios are capability (at least k of N)."""
     root = directory or SUITES_DIR
     by_scenario: dict[str, Assignment] = {}
     drift_configs: tuple[str, ...] = ()

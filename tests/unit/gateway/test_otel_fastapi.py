@@ -1,5 +1,3 @@
-"""FastAPI OpenTelemetry instrumentation (Story 4)."""
-
 from __future__ import annotations
 
 import pytest
@@ -26,7 +24,6 @@ def _reset_otel_globals() -> None:
 async def test_instrument_fastapi_emits_http_span_on_minimal_app(
     otel_memory_exporter: InMemorySpanExporter,
 ) -> None:
-    """HTTP server spans export when FastAPI is instrumented with an active SDK provider."""
     app = FastAPI()
 
     @app.get("/health")

@@ -1,11 +1,3 @@
-"""Canonical agent-root layout discovery and path resolution.
-
-Every runtime entry point resolves relative configuration from the agent root:
-the directory that contains ``monkeybot_config/``.  This deliberately avoids
-using the process working directory, which may be a CLI package, a workspace,
-or an arbitrary service-manager directory.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -25,18 +17,11 @@ _log = logging.getLogger(__name__)
 
 
 def _config_root(path: Path) -> Path:
-    """Return the agent root for a config file, including explicit configs."""
     resolved = path.expanduser().resolve()
     return resolved.parent.parent if resolved.parent.name == "monkeybot_config" else resolved.parent
 
 
 def resolve_agent_root(*, cwd: Path | None = None, config_path: Path | None = None) -> Path:
-    """Find the nearest parent directory containing ``monkeybot_config``.
-
-    An explicit config path has priority.  With no config (library embedding,
-    for example), the supplied cwd is retained as a conservative fallback; it
-    never triggers the old ``cwd/workspace`` layout guess.
-    """
     if config_path is not None:
         return _config_root(config_path)
 
@@ -58,7 +43,6 @@ def resolve_agent_root(*, cwd: Path | None = None, config_path: Path | None = No
 
 
 def resolve_config_path(*, agent_root: Path, explicit: str | Path | None = None) -> Path | None:
-    """Resolve an explicit or conventional config path without cwd coupling."""
     raw = explicit if explicit is not None else os.environ.get("MONKEYBOT_CONFIG", "").strip()
     if raw:
         path = Path(raw).expanduser()
@@ -70,18 +54,11 @@ def resolve_config_path(*, agent_root: Path, explicit: str | Path | None = None)
 
 
 def resolve_agent_path(raw: str | Path, agent_root: Path) -> Path:
-    """Resolve one configured filesystem path against ``agent_root``."""
     path = Path(raw).expanduser()
     return path.resolve() if path.is_absolute() else (agent_root / path).resolve()
 
 
 def resolve_workspace_root_override() -> Path | None:
-    """Absolute host path that remaps the agent workspace for one process.
-
-    Used by Monkeybot Mac workspace sessions so attachments / file tools land
-    under ``~/.monkeybot/workspaces/<id>/memory`` instead of the agent's
-    ``paths.workspace_root``. Relative values are ignored.
-    """
     raw = os.environ.get("MONKEYBOT_WORKSPACE_ROOT_OVERRIDE", "").strip()
     if not raw:
         return None
@@ -101,14 +78,6 @@ def resolve_workspace_root_override() -> Path | None:
 
 
 def resolve_workspace_root(*, agent_root: Path, config_path: Path | None = None) -> Path:
-    """Resolve workspace root from yaml, with an optional absolute process override.
-
-    ``MONKEYBOT_WORKSPACE_ROOT_OVERRIDE`` (absolute) wins when set — used by the
-    Mac app to remap a gateway onto a workspace shared-memory directory.
-    Otherwise ``paths.workspace_root`` in monkeybot.yaml is the source of truth
-    (plain ``MONKEYBOT_WORKSPACE_ROOT`` / legacy ``WORKSPACE_ROOT`` do not win).
-    When the yaml key is absent, falls back to ``<agent_root>/workspace``.
-    """
     if override := resolve_workspace_root_override():
         return override
 
@@ -126,7 +95,6 @@ def resolve_workspace_root(*, agent_root: Path, config_path: Path | None = None)
 
 
 def resolve_sqlite_url(raw: str, agent_root: Path) -> str:
-    """Anchor a relative ``sqlite:///`` URL at the agent root."""
     prefix = "sqlite:///"
     if not raw.lower().startswith(prefix):
         return raw
@@ -140,12 +108,6 @@ def resolve_sqlite_url(raw: str, agent_root: Path) -> str:
 
 
 def resolve_memory_storage_uri(raw: str, agent_root: Path) -> str:
-    """Anchor local memory URIs at the agent root.
-
-    Object-store schemes are not supported. Log once and fall back to
-    ``local://`` under the agent root so existing ``gcs://`` / ``s3://``
-    deployments still boot.
-    """
     value = raw.strip()
     remote = object_store_memory_scheme(value)
     if remote:
@@ -163,16 +125,6 @@ def resolve_memory_storage_uri(raw: str, agent_root: Path) -> str:
 
 
 def _resolve_grants_path(agent_root: Path) -> Path:
-    """Resolve the cross-agent command/folder grant store.
-
-    An explicit ``MONKEYBOT_GRANTS_CONFIG`` always wins. Otherwise: when the
-    desktop app has set ``MONKEYBOT_APP_HOME`` (one store shared by every
-    agent on the machine — the whole point of "Always allow ffmpeg" covering
-    every agent, not just the one that asked first), default there; a
-    headless/CLI agent has no home concept, so it degrades to a per-agent
-    file under its own ``monkeybot_config/`` (each such agent keeps its own
-    grants, same as `command_allowlist.yaml` today).
-    """
     explicit = os.environ.get("MONKEYBOT_GRANTS_CONFIG", "").strip()
     if explicit:
         return resolve_agent_path(explicit, agent_root)
@@ -184,8 +136,6 @@ def _resolve_grants_path(agent_root: Path) -> Path:
 
 @dataclass(frozen=True)
 class AgentLayout:
-    """Resolved canonical locations for a single agent process."""
-
     agent_root: Path
     config_path: Path | None
     config_dir: Path
@@ -218,16 +168,6 @@ class AgentLayout:
         workspace = resolve_workspace_root(agent_root=root, config_path=cfg)
         data = root / "data"
 
-        # artifacts_path is opt-in only (unlike skills_path, which always has a
-        # default) — it's a *writable* extra mount, and there's no single safe
-        # default location to derive: for a plain agent it'd be a sibling of
-        # agent_root, but for a customized `paths.workspace_root` (e.g.
-        # /code/myproject) that same derivation would land outside both the
-        # project and agent_root entirely. The caller that actually knows the
-        # real mount point (e.g. the Mac app, which symlinks
-        # `<workspace_root>/artifacts` -> a sibling directory) must set
-        # ARTIFACTS_PATH explicitly; absent that, no extra root is granted and
-        # `artifacts/...` paths are validated (and rejected) like any other.
         artifacts_env = os.environ.get("ARTIFACTS_PATH")
         artifacts_path = resolve_agent_path(artifacts_env, root) if artifacts_env else None
         links_env = os.environ.get("MONKEYBOT_LINKS_FILE", "").strip()
@@ -279,7 +219,6 @@ class AgentLayout:
         )
 
     def export_environment(self) -> None:
-        """Export absolute runtime paths for child processes and legacy consumers."""
         values = {
             "MONKEYBOT_AGENT_ROOT": str(self.agent_root),
             "MONKEYBOT_AGENT_ID": self.agent_id,
@@ -316,16 +255,8 @@ class AgentLayout:
 def bootstrap_agent_layout(
     *, cwd: Path | None = None, config_path: Path | None = None
 ) -> AgentLayout:
-    """Load root ``.env``, apply YAML defaults, then export the resolved layout.
-
-    Callers that already resolved a config (notably CLI commands with
-    ``--config``/``--cwd``) pass it through so the bootstrap cannot fall back
-    to the launcher process directory.
-    """
     root = resolve_agent_root(cwd=cwd, config_path=config_path)
 
-    # One-shot: data/memory → memory for this agent root (before env/URI resolution).
-    # Set MONKEYBOT_MIGRATE_ALL_AGENTS=1 to also migrate every agent under ~/.monkeybot/agents/.
     try:
         from monkeybot.core.memory.migrate_layout import (
             migrate_all_local_agent_memory_layouts,
@@ -335,9 +266,6 @@ def bootstrap_agent_layout(
     except Exception as exc:  # noqa: BLE001 — layout must still boot
         _log.warning("Memory layout migrate skipped: %r", exc)
 
-    # One-shot: embeddinggemma-300m → minilm. Those palaces were already filed
-    # with MiniLM, so this rewrites the name and does not rebuild the index.
-    # Runs for every local agent so an app update covers palaces not yet opened.
     try:
         from monkeybot.core.memory.migrate_embedding import migrate_all_agent_embeddings
 

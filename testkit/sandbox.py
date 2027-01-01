@@ -1,5 +1,3 @@
-"""opensandbox mocks shared by sandbox and background-job tests."""
-
 from __future__ import annotations
 
 from types import ModuleType
@@ -11,7 +9,6 @@ def _make_execution(
     stdout_text: str = "",
     stderr_text: str = "",
 ) -> MagicMock:
-    """Build a mock opensandbox execution result."""
     stdout_entry = MagicMock()
     stdout_entry.text = stdout_text
     stderr_entry = MagicMock()
@@ -25,7 +22,6 @@ def _make_execution(
 
 
 def _mock_sandbox(execution: MagicMock | None = None) -> MagicMock:
-    """Return a mock Sandbox instance whose commands.run returns execution."""
     sandbox = MagicMock()
     sandbox.id = "test-sandbox-id"
     sandbox.commands.run = AsyncMock(return_value=execution or _make_execution())
@@ -42,11 +38,6 @@ def _mock_sandbox(execution: MagicMock | None = None) -> MagicMock:
 
 
 class CreateGate:
-    """Hold ``Sandbox.create`` until ``release`` so tests can watch ordering.
-
-    ``hold`` false (the default) lets create return immediately and only counts calls.
-    """
-
     def __init__(self, *, hold: bool = False) -> None:
         import asyncio
 
@@ -71,7 +62,6 @@ class CreateGate:
 
 
 def _make_create_mock(sandbox: MagicMock | None = None) -> tuple[MagicMock, MagicMock]:
-    """Return a mock Sandbox class whose create() returns the given sandbox."""
     sb = sandbox or _mock_sandbox()
     mock_cls = MagicMock()
     mock_cls.create = AsyncMock(return_value=sb)
@@ -79,7 +69,6 @@ def _make_create_mock(sandbox: MagicMock | None = None) -> tuple[MagicMock, Magi
 
 
 def _make_opensandbox_module(mock_cls: MagicMock) -> MagicMock:
-    """Build a mock opensandbox module with all symbols _ensure_sandbox imports."""
     mod = MagicMock()
     mod.Sandbox = mock_cls
 

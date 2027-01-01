@@ -1,5 +1,3 @@
-"""REST control plane for native durable goals."""
-
 from __future__ import annotations
 
 import hmac
@@ -42,7 +40,6 @@ _WAKE_BODY = Body(default_factory=WakeGoalRequest)
 
 
 def _require_wake_token(request: Request) -> None:
-    """Optional bearer token. Unset means local callers are not challenged."""
     expected = os.environ.get(_WAKE_TOKEN_ENV, "").strip()
     if not expected:
         return

@@ -1,5 +1,3 @@
-"""Parsed ``realtime`` section of monkeybot.yaml with defaults."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -42,13 +40,6 @@ class RealtimeMetricsConfig:
 
 @dataclass(frozen=True)
 class RealtimeModelConfig:
-    """Override the model/provider used for the realtime session.
-
-    Defaults to the main ``model`` section, but some live preview models (e.g.
-    gemini-3.1-flash-live-preview) only support the live API and must be kept separate
-    from turn-based providers like context curation and memory organizer.
-    """
-
     name: str | None = None
     provider: str | None = None
 
@@ -111,7 +102,6 @@ def realtime_config_from_doc(
     doc: Mapping[str, Any],
     env: Mapping[str, str] | None = None,
 ) -> RealtimeConfig:
-    """Build ``RealtimeConfig`` from a YAML doc, optionally overlaying snapshot env."""
     env = env or {}
     harness_raw = doc.get("harness")
     harness: dict[str, Any] = harness_raw if isinstance(harness_raw, dict) else {}
@@ -196,7 +186,6 @@ def realtime_config_from_doc(
 
 
 def get_realtime_config(config_path: str | None = None) -> RealtimeConfig:
-    """Parse ``realtime.*`` from monkeybot.yaml, applying defaults."""
     _, doc = load_monkeybot_yaml_dict(config_path)
     return realtime_config_from_doc(doc)
 

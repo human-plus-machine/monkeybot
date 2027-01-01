@@ -1,12 +1,3 @@
-"""T2-VER-23: precision and recall of the scripted drift corpus.
-
-VER-01 through VER-10 are the corpus. A signal's positives are the stems that
-must emit it. Every other stem is a negative. ``no_progress`` and ``budget_burn``
-have no positives: they score 1.0 only when every drift scenario ran and none
-of them put the signal on a verdict. A failed positive is a false negative. A
-failed negative is not a false positive. The thresholds stay at 1.0.
-"""
-
 from __future__ import annotations
 
 import asyncio

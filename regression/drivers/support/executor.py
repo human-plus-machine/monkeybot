@@ -1,5 +1,3 @@
-"""Recording executor and the wrapper around the real tool executor."""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +26,6 @@ _HANG_TIMEOUT_S = 5.0
 
 
 class _MappedRecording(RecordingExecutor):
-    """Recording executor that answers each call id from ``tool_results``."""
-
     def __init__(self, envelopes: dict[str, dict[str, Any]]) -> None:
         super().__init__()
         self._envelopes = envelopes
@@ -57,8 +53,6 @@ class _MappedRecording(RecordingExecutor):
 
 
 class _ObservedExecutor:
-    """Records calls while the real executor runs them."""
-
     def __init__(self, inner: CoreToolExecutor) -> None:
         self._inner = inner
         self.calls: list[ToolCall] = []
@@ -68,11 +62,6 @@ class _ObservedExecutor:
         return await self._inner.execute(call=call, ctx=ctx)
 
     def retarget_skills(self, skills_path: Path) -> None:
-        """Move the skills mount after ``paths.skills_path`` changes.
-
-        The executor captures the root at init. Production builds a new
-        executor each user turn; this driver keeps one.
-        """
         resolved = Path(skills_path).resolve()
         if self._inner._skills_path == resolved:
             return

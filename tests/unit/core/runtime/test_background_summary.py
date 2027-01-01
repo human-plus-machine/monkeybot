@@ -1,5 +1,3 @@
-"""Background history summaries: start in the 70% band, apply at the bar."""
-
 from __future__ import annotations
 
 import asyncio
@@ -107,8 +105,6 @@ class MemoryHistory:
 
 
 class Scripted:
-    """Yields one text per call. A ``BaseException`` entry is raised instead."""
-
     def __init__(self, script: Sequence[str | BaseException]) -> None:
         self._script = list(script)
         self.calls = 0
@@ -238,8 +234,6 @@ async def test_failed_background_job_falls_back_to_inline_summary() -> None:
 
 
 class _BlockingFirst:
-    """First stream waits. Later streams yield ``later`` immediately."""
-
     def __init__(self, later: str = "inline-summary") -> None:
         self.calls = 0
         self.entered = asyncio.Event()
@@ -266,19 +260,12 @@ class _BlockingFirst:
 
 
 async def _run_until_blocked(task: asyncio.Task[object]) -> None:
-    """Let ``task`` reach its first real wait. Fails if it finishes instead."""
     for _ in range(10):
         await asyncio.sleep(0)
     assert not task.done()
 
 
 async def test_overgrown_tail_falls_back_without_waiting() -> None:
-    """A large append makes the prepared cut stale. Compact must inline immediately.
-
-    Waiting for that summary would hold the pressured turn, then write a summary
-    that leaves the new rows verbatim. The gate is never released: if compact
-    awaits the stale job, this test times out.
-    """
     history = MemoryHistory()
     provider = _BlockingFirst()
     ctx = _ctx()
@@ -320,10 +307,6 @@ async def test_row_appended_while_streaming_is_kept_when_the_tail_still_fits() -
 
 
 async def test_minimum_tail_over_budget_is_not_restarted() -> None:
-    """The split's minimum tail can already exceed the budget. That job is the
-    summary for those rows; the next in-band turn must not cancel it and start
-    the same one again.
-    """
     history = MemoryHistory()
     ctx = _ctx()
     huge = "h" * 20_000
@@ -349,9 +332,6 @@ async def test_minimum_tail_over_budget_is_not_restarted() -> None:
 
 
 async def test_deleted_tail_falls_back_to_inline_summary() -> None:
-    """Rewind drops the newest rows. The prepared cut still matches the prefix,
-    but those rows are now the tail an inline split would keep.
-    """
     history = MemoryHistory()
     provider = Scripted(["bg-summary", "inline-summary"])
     ctx = _ctx()
@@ -536,12 +516,10 @@ _WIDE = 100_000
 
 
 def _exact_tokens(n: int, mark: str) -> str:
-    """``n`` estimated tokens. The keep-budget counts 4 characters as one token."""
     return mark * (n * 4)
 
 
 def _banded_history() -> list[Message]:
-    """A head, a middle, and 1,000-token rows a reduced tail can cut through."""
     rows = [Message(role="user", content=[Text(text=_exact_tokens(100, "h"))])]
     for index in range(10):
         role = "assistant" if index % 2 else "user"
@@ -553,7 +531,6 @@ def _banded_history() -> list[Message]:
 
 
 async def test_job_started_at_70_survives_growth_to_the_bar() -> None:
-    """Rows added on the way to 85% stay inside the tail this job already accepted."""
     history = MemoryHistory(_banded_history())
     provider = Scripted(["bg-summary", "inline-summary"])
     ctx = _ctx("wide-grow", _WIDE)

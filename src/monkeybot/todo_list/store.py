@@ -1,15 +1,3 @@
-"""Session-scoped todo list store with optional debug disk mirror.
-
-Memory is the agent-facing source of truth. After each successful mutation the
-store snapshots to ``todos.json`` under the session artifact directory
-(``.monkeybot/transcripts/{UTC}_{session_id}/``) for live debugging — same folder
-layout as transcripts, written without requiring transcripts to be enabled.
-
-Disk I/O (mutation mirrors and reconnect hydration) runs in
-``asyncio.to_thread`` so neither path blocks the gateway event loop. Opt out of
-mirroring with ``todo_list.mirror_to_disk: false``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,12 +24,6 @@ _STORE_IDS = itertools.count(1)
 
 
 def _single_in_progress(items: list[TodoItem]) -> list[TodoItem]:
-    """Keep the earliest in-progress row. Later ones return to pending.
-
-    ``start`` maintains this while the process is up. Disk can still hold
-    more than one (a hand edit, or a mirror that raced a switch), and the
-    prompt would then show two current tasks.
-    """
     seen = False
     changed = False
     out: list[TodoItem] = []
@@ -59,11 +41,6 @@ def _single_in_progress(items: list[TodoItem]) -> list[TodoItem]:
 
 
 def _next_n_from_disk(raw: dict[str, object], max_item_n: int) -> int:
-    """High-water id counter. Never below one past the highest restored id.
-
-    Older mirrors omit ``next_n``. A counter that sits behind a restored id
-    would reissue that id, so the items win.
-    """
     stored = raw.get("next_n")
     parsed = 0
     if isinstance(stored, int) and not isinstance(stored, bool) and stored >= 1:
@@ -73,19 +50,12 @@ def _next_n_from_disk(raw: dict[str, object], max_item_n: int) -> int:
 
 @dataclass(frozen=True)
 class TodoItem:
-    """One ordered task in a session todo list."""
-
     id: str
     text: str
     status: TodoStatus
 
 
 class TodoListStore:
-    """Mutable ordered todo list for one gateway session.
-
-    Process-local only — not shared across gateway replicas.
-    """
-
     def __init__(
         self,
         session_id: str,
@@ -96,8 +66,6 @@ class TodoListStore:
         from monkeybot.todo_list import todo_list_mirror_to_disk_from_env
 
         self.session_id = session_id
-        # Not ``id(self)``: CPython reuses that after the previous store is freed,
-        # and the reminder timer is keyed by this value.
         self.instance_id = next(_STORE_IDS)
         self._workspace_root = workspace_root.resolve()
         self._mirror_to_disk_enabled = (
@@ -109,11 +77,6 @@ class TodoListStore:
         self._mirror_error: str | None = None
 
     async def hydrate_from_disk(self) -> None:
-        """Best-effort restore from ``todos.json`` without blocking the event loop.
-
-        Call once after construction when reconnecting or starting a session that
-        may already have a debug mirror on disk. No-op when mirroring is disabled.
-        """
         if not self._mirror_to_disk_enabled:
             return
         await asyncio.to_thread(self._load_from_disk_sync)
@@ -124,41 +87,23 @@ class TodoListStore:
 
     @property
     def mirror_error(self) -> str | None:
-        """Message from the most recent failed disk mirror, or None if the last write succeeded.
-
-        Memory remains authoritative on mirror failure; callers can surface this
-        (e.g. in the tool response) so a broken debug mirror isn't purely silent.
-        """
         return self._mirror_error
 
     def snapshot(self) -> list[dict[str, str]]:
-        """JSON-serializable copy of the current list."""
         return [asdict(item) for item in self._items]
 
     def format_lines(self) -> str:
-        """Id-tagged status lines for the volatile prompt, or ``\"\"`` when empty.
-
-        Ids (``t1``) are what ``start``, ``complete``, and ``remove`` require.
-        Numbering from 1 drifted from those ids after a removal.
-        """
         if not self._items:
             return ""
         return "\n".join(f"- {item.id} [{item.status}] {item.text}" for item in self._items)
 
     async def add(self, text: str) -> TodoItem | str:
-        """Append a pending item. Returns the item or an error message string."""
         result = await self.add_many([text])
         if isinstance(result, str):
             return result
         return result[0]
 
     async def add_many(self, texts: list[str]) -> list[TodoItem] | str:
-        """Append one or more pending items atomically.
-
-        Validates the full batch before mutating. On success returns the new
-        items (in order); on failure returns an error string and leaves the
-        list unchanged.
-        """
         if not texts:
             return "todo_list add requires non-empty text (string or non-empty list)."
         cleaned_batch: list[str] = []
@@ -187,11 +132,6 @@ class TodoListStore:
         return added
 
     async def start(self, item_id: str) -> TodoItem | str:
-        """Mark one item in progress. Any other in-progress item returns to pending.
-
-        At most one item is ``in_progress``. Starting an item that is already the
-        sole in-progress item is a no-op. Returns the item or an error string.
-        """
         idx = self._index_of(item_id)
         if idx is None:
             return f"todo_list item id not found: {item_id!r}."
@@ -211,7 +151,6 @@ class TodoListStore:
         return started
 
     async def clear(self) -> None:
-        """Drop every item. Ids already issued are not reused, including after reconnect."""
         if not self._items:
             return
         self._items.clear()
@@ -219,7 +158,6 @@ class TodoListStore:
         await self._mirror_to_disk()
 
     async def complete(self, item_id: str) -> TodoItem | str:
-        """Mark an item done. Returns the item or an error message string."""
         idx = self._index_of(item_id)
         if idx is None:
             return f"todo_list item id not found: {item_id!r}."
@@ -233,7 +171,6 @@ class TodoListStore:
         return updated
 
     async def remove(self, item_id: str) -> TodoItem | str:
-        """Remove an item. Returns the removed item or an error message string."""
         idx = self._index_of(item_id)
         if idx is None:
             return f"todo_list item id not found: {item_id!r}."
@@ -263,7 +200,6 @@ class TodoListStore:
         return None
 
     def _load_from_disk_sync(self) -> None:
-        """Best-effort restore from an existing ``todos.json`` (e.g. after reconnect)."""
         try:
             session_dir = resolve_session_artifact_dir(self._workspace_root, self.session_id)
             path = session_dir / _TODOS_FILENAME
@@ -298,11 +234,6 @@ class TodoListStore:
             )
 
     def _mirror_payload(self) -> dict[str, object]:
-        """Consistent snapshot taken on the event loop, before the write thread runs.
-
-        ``next_n`` is the id high-water mark. Without it, a reconnect after
-        ``clear`` or ``remove`` reissues ids the model already used.
-        """
         return {
             "session_id": self.session_id,
             "updated_at": now_iso(),
@@ -311,7 +242,6 @@ class TodoListStore:
         }
 
     def _write_mirror_sync(self, payload: dict[str, object]) -> None:
-        """Synchronous mirror write — always run via ``asyncio.to_thread``."""
         if self._session_dir is None:
             self._session_dir = resolve_session_artifact_dir(self._workspace_root, self.session_id)
         path = self._session_dir / _TODOS_FILENAME
@@ -322,12 +252,6 @@ class TodoListStore:
         )
 
     async def _mirror_to_disk(self) -> None:
-        """Best-effort live snapshot for debugging; never raises to callers.
-
-        Memory (``self._items``) stays authoritative regardless of outcome; a
-        failure here only means the ``todos.json`` debug mirror is stale, which
-        is recorded on ``self._mirror_error`` for callers to surface.
-        """
         if not self._mirror_to_disk_enabled:
             return
         payload = self._mirror_payload()

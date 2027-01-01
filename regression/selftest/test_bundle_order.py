@@ -1,5 +1,3 @@
-"""Bundle discovery stays unique, and EvalHook stays out of it."""
-
 from __future__ import annotations
 
 from regression.drivers.bundles import discover, registered_hooks

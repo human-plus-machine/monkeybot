@@ -1,10 +1,3 @@
-"""Replay the Ollama wire cassettes through the real SDK and adapter.
-
-``httpx.MockTransport`` serves the recorded bytes. The test patches
-``_keepalive_http_client`` so ``OllamaProvider`` uses that client. No source
-change, and the socket cannot connect.
-"""
-
 from __future__ import annotations
 
 import json
@@ -30,7 +23,6 @@ _DUMMY_KEY = "ollama-replay-dummy"
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A replay that opens a socket fails here instead of reaching the network."""
 
     def refuse(self: socket.socket, address: object) -> NoReturn:
         raise AssertionError(f"replay tried to connect to {address!r}")

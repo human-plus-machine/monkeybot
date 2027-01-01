@@ -1,12 +1,3 @@
-"""Shared helpers for OpenAI-compatible Chat Completions providers.
-
-Used by OpenAIProvider, HuggingFaceProvider, and OllamaProvider — same wire
-format, different auth/URLs. ``count_input_tokens_tiktoken`` and
-``stream_chat_completions_with_tool_fallback`` provide full method bodies for
-providers whose ``count_input_tokens``/``stream`` differ only by base URL,
-API key, and provider name (HuggingFace, Ollama).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -67,8 +58,6 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# Match ``openai.DEFAULT_CONNECTION_LIMITS`` (1000 / 100). httpx leaves
-# ``keepalive_expiry`` at 5s, which drops a startup socket before the first turn.
 _MAX_CONNECTIONS = 1000
 _MAX_KEEPALIVE_CONNECTIONS = 100
 _KEEPALIVE_EXPIRY_S = 120.0
@@ -76,11 +65,6 @@ _WARM_TIMEOUT_S = 5.0
 
 
 def _delta_reasoning_text(delta: Any) -> str:
-    """Extract thinking/reasoning text from an OpenAI-compat stream delta.
-
-    Ollama and some other servers put reasoning on ``delta.reasoning`` (or
-    ``thinking``). Pydantic models may park unknown fields in ``model_extra``.
-    """
     for key in ("reasoning", "thinking", "reasoning_content"):
         value = getattr(delta, key, None)
         if isinstance(value, str) and value:
@@ -100,32 +84,18 @@ def _system_prompt_from_message(message: Message) -> str:
 
 
 def _file_label(block: Image | File) -> str:
-    """Shared path/filename lookup for the placeholder/extracted-text builders below."""
     meta = block.metadata or {}
     label = meta.get("path") or meta.get("filename")
     return str(label) if label else ""
 
 
 def _image_tool_result_stub(block: Image) -> str:
-    """Short tool-row stub for an image tool result whose pixels are promoted.
-
-    Chat Completions tool messages are text-only, so the actual pixels are
-    promoted into a synthetic user turn appended right after this tool row —
-    see ``messages_to_openai``. This stub just names the call; the framing that
-    used to tell the model to "describe this media" is wrong once real pixels
-    follow, so it's dropped here.
-    """
     label = _file_label(block)
     label_bit = f", path={label}" if label else ""
     return f"[image loaded: mime={block.mime_type}{label_bit}; see the image below.]"
 
 
 def _media_tool_placeholder(kind: str, block: Image | File) -> str:
-    """Text stand-in for a tool-result block that is never promoted to real pixels.
-
-    Used for ``File`` (PDF) tool results — Chat Completions has no document wire
-    type, so unlike an ``Image`` these pixels never reach the model.
-    """
     label = _file_label(block)
     label_bit = f", path={label}" if label else ""
     return (
@@ -138,14 +108,6 @@ def _media_tool_placeholder(kind: str, block: Image | File) -> str:
 
 
 def _user_file_placeholder(block: File) -> str:
-    """Text stand-in for a user-attached file OpenAI-compat can't ingest.
-
-    Chat Completions has no document wire type. Unlike ``_media_tool_placeholder``
-    (tool-result media already streamed to the UI as pixels), the model has never
-    seen these bytes — say so plainly instead of inviting it to "describe" content
-    it was never given, which just prompts a hallucinated summary. Used when
-    extraction isn't applicable (non-PDF) or found no text (scanned/image-only PDF).
-    """
     label = _file_label(block)
     label_bit = f" ({label})" if label else ""
     return (
@@ -155,7 +117,6 @@ def _user_file_placeholder(block: File) -> str:
     )
 
 
-# Unknown window + no workspace uses the 1M-window ceilings (128k inline, 256k read).
 _PDF_FALLBACK_WINDOW_TOKENS = 1_000_000
 _PDF_DEFAULT_WINDOW_TOKENS = 200_000
 _PDF_TEXT_CACHE_MAX = 32
@@ -163,7 +124,6 @@ _PDF_RELOAD_NOTE = (
     "\n\n[PDF text extract stopped here. This is the full extract this provider "
     "will return; reloading the PDF will not yield more.]"
 )
-# Hash + extract cap → (text, hit_cap) or None. Avoids lru_cache retaining base64 keys.
 _PDF_TEXT_CACHE: OrderedDict[tuple[str, int], tuple[str, bool] | None] = OrderedDict()
 
 
@@ -174,8 +134,6 @@ def _pdf_content_digest(data_b64: str) -> str:
 def _pdf_budgets(hints: ProviderCallHints | None) -> SpillBudgets:
     from monkeybot.core.tools.spill_inventory import spill_budgets_from_window  # noqa: PLC0415
 
-    # A known window always sizes the extract; a workspace only decides whether
-    # the overflow can spill to disk.
     if hints is not None and hints.context_window_tokens:
         return spill_budgets_from_window(max(1, hints.context_window_tokens))
     if hints is None or hints.workspace_root is None:
@@ -194,17 +152,6 @@ def _remember_pdf_extract(
 
 
 def _extract_pdf_text_sync(data_b64: str, max_chars: int) -> tuple[str, bool] | None:
-    """Best-effort text layer extraction. Returns None on any failure or no text.
-
-    Bytes are an untrusted user upload (may be corrupt, encrypted, or a scanned
-    image-only PDF with no text layer) — any of that is a normal "nothing to
-    extract" outcome, not a bug, so failures fall back to the caller's placeholder
-    rather than raising. Cache is keyed by content sha256 so repeated history walks
-    do not re-parse the same attachment or retain giant base64 cache keys.
-
-    The second tuple element is true when extraction stopped at ``max_chars`` with
-    unread pages or a sliced page still remaining.
-    """
     from pypdf import PdfReader  # noqa: PLC0415
 
     digest = _pdf_content_digest(data_b64)
@@ -251,7 +198,6 @@ def _format_pdf_extract(
     hints: ProviderCallHints | None,
     digest: str,
 ) -> str:
-    """Inline what fits the window. Spill the rest when a workspace is available."""
     from monkeybot.core.tools.spill_inventory import write_spill_with_inventory  # noqa: PLC0415
 
     budgets = _pdf_budgets(hints)
@@ -277,7 +223,6 @@ def _format_pdf_extract(
 
 
 async def _extract_pdf_text(block: File, hints: ProviderCallHints | None = None) -> str | None:
-    """Off-thread PDF text extraction so parsing never blocks the gateway's event loop."""
     if block.mime_type != "application/pdf":
         return None
     budgets = _pdf_budgets(hints)
@@ -302,7 +247,6 @@ def _extracted_file_text(block: File, text: str) -> str:
 
 
 async def _user_file_content(block: File, hints: ProviderCallHints | None = None) -> str:
-    """Real extracted text when available, else the existing can't-read placeholder."""
     extracted = await _extract_pdf_text(block, hints)
     if extracted:
         return _extracted_file_text(block, extracted)
@@ -337,7 +281,6 @@ async def messages_to_openai(
     *,
     hints: ProviderCallHints | None = None,
 ) -> tuple[str | None, list[dict[str, Any]]]:
-    """Split system prompt text vs OpenAI Chat messages (block-native)."""
     system_parts: list[str] = []
     out: list[dict[str, Any]] = []
 
@@ -352,10 +295,6 @@ async def messages_to_openai(
             if isinstance(item, Text):
                 content.append({"type": "text", "text": item.text})
             elif isinstance(item, Image):
-                # Text-only OpenAI-compat models/servers may reject image_url
-                # outright; that surfaces as a normal upstream error, not a
-                # crash here. No capability check — model vision support isn't
-                # known ahead of the request.
                 content.append(
                     {
                         "type": "image_url",
@@ -395,8 +334,6 @@ async def messages_to_openai(
                         }
                     )
                 elif isinstance(block, (Thinking, RedactedThinking)):
-                    # Chat Completions has no thinking wire type; drop so Ollama /
-                    # HF / OpenAI can continue after a turn that stored reasoning.
                     continue
                 else:
                     raise ValueError(
@@ -420,11 +357,6 @@ async def messages_to_openai(
             raise ValueError(f"unsupported role for OpenAI-compat: {m.role!r}")
 
         buf: list[ContentBlock] = []
-        # Images from this message's tool results, promoted into one merged user
-        # row appended after every tool row below. Deferred (not appended inline
-        # per ToolResponse) because a message can fan out to N "tool" rows and
-        # OpenAI requires every tool_call_id be answered before a non-tool row —
-        # inserting a user row between two tool rows is a 400.
         promoted_images: list[tuple[str, Image]] = []
         for block in m.content:
             if isinstance(block, ToolResponse):
@@ -449,7 +381,6 @@ async def messages_to_openai(
 
 
 def _promoted_media_row(promoted: list[tuple[str, Image]]) -> dict[str, Any]:
-    """One synthetic user row carrying real pixels for every image promoted this message."""
     content: list[dict[str, Any]] = []
     for call_id, img in promoted:
         content.append({"type": "text", "text": f"Image result from tool call {call_id}:"})
@@ -479,13 +410,6 @@ def openai_tools(tools: Sequence[ToolDef]) -> list[dict[str, Any]]:
     return out
 
 
-# Flat per-image token estimate for `image_url` content parts. Not exact vendor
-# tokenization, but bounds it in both directions: tokenizing the base64 data URL
-# as JSON text (the fallback below) counts ~1 token per 4 base64 chars, so a 1MB
-# screenshot would count as ~340K tokens and trigger spurious compaction, while
-# undercounting risks skipping compaction and hitting a hard context-overflow
-# 400. OpenAI bills a 1024x1024 image at ~1.1K tokens, so this errs high rather
-# than risk the overflow failure mode.
 _IMAGE_URL_TOKEN_ESTIMATE = 1000
 
 
@@ -500,7 +424,6 @@ def _content_list_token_count(encoding: Any, content: list[Any]) -> int:
 
 
 def openai_messages_token_count(encoding: Any, oai_messages: list[dict[str, Any]]) -> int:
-    """tiktoken-based estimate for Chat Completions-shaped message dicts."""
     total = 0
     for m in oai_messages:
         total += 4
@@ -531,11 +454,6 @@ def _count_tokens_sync(
     oai_messages: list[dict[str, Any]],
     tool_defs: list[dict[str, Any]],
 ) -> int:
-    """Encode one request. Called from a worker thread.
-
-    tiktoken releases the GIL while it encodes, so the loop stays free for
-    other sessions. On the loop the same count holds it for the whole prompt.
-    """
     return openai_messages_token_count(encoding, oai_messages) + openai_tools_token_count(
         encoding, tool_defs
     )
@@ -562,29 +480,16 @@ _RATE_LIMIT_BASE_DELAY_S = 1.0
 
 
 def _rate_limit_retry_delay(attempt: int) -> float:
-    """Exponential backoff with jitter: ~1s, ~2s, ~4s, … for attempts 1, 2, 3."""
     base: float = _RATE_LIMIT_BASE_DELAY_S * (2 ** (attempt - 1))
     jitter: float = random.uniform(0, 0.5)
     return base + jitter
 
 
-# NVIDIA's free build.nvidia.com tier is low-throughput and returns its own
-# worker/quota text instead of a clean 429, so callers that fan out concurrent
-# requests (parallel tool calls, subagents) can self-inflict a rate limit. Cap
-# in-flight requests for providers with a known low tier; others are unbounded.
 _LOW_THROUGHPUT_PROVIDER_CONCURRENCY: dict[str, int] = {"nvidia": 4}
-# Keyed by (provider, event loop): a Semaphore is bound to the loop it waits on,
-# so reusing one across loops (repeated asyncio.run, per-test event loops) raises.
 _provider_semaphores: dict[tuple[str, asyncio.AbstractEventLoop], asyncio.Semaphore] = {}
 
 
 class ProviderRateLimitError(Exception):
-    """Raised when an upstream provider's own rate limit is hit and retries are exhausted.
-
-    ``str(self)`` is a user-facing message; the raw upstream error is chained via
-    ``__cause__`` (see ``raise ... from exc``) for logs, not shown to the user.
-    """
-
     user_facing = True
 
     def __init__(self, provider: str, model: str, original: BaseException) -> None:
@@ -601,12 +506,6 @@ _SERVER_ERROR_MAX_ATTEMPTS = 3
 
 
 class ProviderServerError(Exception):
-    """Raised when an upstream provider returns a persistent 5xx and retries are exhausted.
-
-    ``str(self)`` is a user-facing message; the raw upstream error is chained via
-    ``__cause__`` (see ``raise ... from exc``) for logs, not shown to the user.
-    """
-
     user_facing = True
 
     def __init__(self, provider: str, model: str, original: BaseException) -> None:
@@ -620,20 +519,12 @@ class ProviderServerError(Exception):
 
 
 def is_server_error(exc: BaseException) -> bool:
-    """Return True when *exc* is a transient upstream 5xx (not a client/config error).
-
-    Covers a clean HTTP 5xx (``APIStatusError`` with a ``status_code``) and a
-    mid-stream protocol failure — HTTP 200, then an error chunk inside the SSE
-    body, which the SDK surfaces as a bare ``APIError`` with no ``status_code``.
-    """
     try:
         from openai import APIError, APIStatusError  # noqa: PLC0415
 
         if isinstance(exc, APIStatusError):
             return exc.status_code is not None and exc.status_code >= 500
         if isinstance(exc, APIError):
-            # No status_code on this shape — the failure is generic-server-ish
-            # text NVIDIA emits mid-stream, not a validation/client error.
             msg = str(getattr(exc, "message", None) or exc).lower()
             return "internal server error" in msg
     except ImportError:
@@ -652,13 +543,6 @@ def _retry_delay_or_raise(
     label: str,
     error_cls: type[Exception],
 ) -> tuple[int, float]:
-    """Shared backoff-or-raise policy for the rate-limit and server-error retry paths.
-
-    Returns ``(new_attempts, delay)`` to sleep before retrying. Raises
-    ``error_cls(provider, model, exc)`` — hiding the raw upstream text — once
-    output has already streamed this attempt (retrying would duplicate it) or
-    attempts are exhausted.
-    """
     if yielded_any or attempts >= max_attempts - 1:
         raise error_cls(provider, model, exc) from exc
     attempts += 1
@@ -676,12 +560,6 @@ def _retry_delay_or_raise(
 
 
 def is_rate_limit_error(exc: BaseException) -> bool:
-    """Return True when *exc* looks like an upstream rate-limit / capacity error.
-
-    Covers standard OpenAI-SDK 429s (``RateLimitError``) plus backends like NVIDIA
-    that return their own quota text (e.g. "ResourceExhausted: Worker local total
-    request limit reached (N/M)") without a clean 429 status.
-    """
     try:
         from openai import APIStatusError, RateLimitError  # noqa: PLC0415
 
@@ -695,10 +573,6 @@ def is_rate_limit_error(exc: BaseException) -> bool:
     return any(
         phrase in msg
         for phrase in (
-            # NVIDIA's build.nvidia.com worker/quota text, e.g. "ResourceExhausted:
-            # Worker local total request limit reached (N/M)". Deliberately specific
-            # (not a bare "rate limit" substring) to avoid misclassifying unrelated
-            # errors that happen to mention rate limits in passing.
             "resourceexhausted",
             "worker local total request limit",
             "too many requests",
@@ -707,9 +581,6 @@ def is_rate_limit_error(exc: BaseException) -> bool:
 
 
 def _provider_semaphore(provider: str) -> asyncio.Semaphore | None:
-    # ponytail: entries never evicted when a loop closes (fine for a gateway
-    # process, which has one loop for its lifetime); add eviction if a caller
-    # starts creating many short-lived loops in one process.
     limit = _LOW_THROUGHPUT_PROVIDER_CONCURRENCY.get(provider)
     if limit is None:
         return None
@@ -724,11 +595,6 @@ _TOOL_CALL_CLOSE = "</tool_call>"
 
 
 def _tag_prefix_overlap(s: str, tag: str) -> int:
-    """Length of the longest suffix of *s* that is a proper prefix of *tag*.
-
-    Used to hold back a small tail of streamed content that might be the
-    start of *tag* split across two chunks, without delaying unrelated text.
-    """
     for k in range(min(len(s), len(tag) - 1), 0, -1):
         if s.endswith(tag[:k]):
             return k
@@ -736,14 +602,6 @@ def _tag_prefix_overlap(s: str, tag: str) -> int:
 
 
 def _parse_text_tool_call(span: str) -> tuple[str, dict[str, Any]] | None:
-    """Parse one Hermes-style ``<tool_call>{...}</tool_call>`` span.
-
-    Recovers tool calls some OpenAI-compat backends (NIM/vLLM-hosted OSS
-    models, e.g. NVIDIA's nemotron line) emit as inline text instead of a
-    structured ``delta.tool_calls`` field. Returns None on any malformed
-    input — callers are expected to fail open (treat the span as plain text)
-    and log, not silently drop it.
-    """
     inner = span[len(_TOOL_CALL_OPEN) : -len(_TOOL_CALL_CLOSE)].strip()
     try:
         payload = json.loads(inner)
@@ -767,23 +625,12 @@ def _parse_text_tool_call(span: str) -> tuple[str, dict[str, Any]] | None:
 
 @dataclass
 class _ToolCallSpanScanner:
-    """Incrementally splits streamed content into text vs. ``<tool_call>`` spans.
-
-    SSE deltas already sent to the caller can't be un-sent, so a model's raw
-    ``<tool_call>`` XML must never reach ``TextDelta`` in the first place —
-    only text outside a detected span is yielded live. Content inside a span
-    is withheld and collected in ``spans`` for the caller to resolve once the
-    stream ends (see ``iter_openai_compat_stream``). Only instantiated for
-    tool-enabled requests, so tool-less turns pay zero overhead.
-    """
-
     held: str = ""
     in_call: bool = False
     call_buf: str = ""
     spans: list[str] = field(default_factory=list)
 
     def feed(self, chunk: str) -> list[str]:
-        """Return the text fragments (already outside any span) to yield now."""
         out: list[str] = []
         pending = self.held + chunk
         self.held = ""
@@ -805,8 +652,6 @@ class _ToolCallSpanScanner:
                 self.in_call = True
                 self.call_buf = pending[idx:]
                 pending = ""
-                # Loop again — the close tag may already be in call_buf
-                # (whole span delivered in a single chunk).
             else:
                 self.call_buf += pending
                 pending = ""
@@ -818,10 +663,8 @@ class _ToolCallSpanScanner:
                 pending = self.call_buf[end:]
                 self.in_call = False
                 self.call_buf = ""
-                # Loop again — leftover pending may hold more text or another span.
 
     def flush_incomplete(self) -> str:
-        """At end of stream: anything held back or mid-span, as plain text (fail-open)."""
         leftover = self.held + (self.call_buf if self.in_call else "")
         self.held = ""
         self.in_call = False
@@ -837,11 +680,6 @@ async def iter_openai_compat_stream(
     n_messages: int | None = None,
     n_tools: int | None = None,
 ) -> AsyncIterator[ProviderEvent]:
-    """Yield ProviderEvents from an OpenAI-compatible streaming chat request.
-
-    Handles text deltas, tool call buffering, usage accounting, and Done.
-    ``client`` must be an ``AsyncOpenAI``-compatible object.
-    """
     req = dict(kwargs)
     if req.get("stream") and "stream_options" not in req:
         req["stream_options"] = dict(_STREAM_USAGE_OPTIONS)
@@ -850,25 +688,10 @@ async def iter_openai_compat_stream(
     output_tokens = 0
     cached_tokens = 0
     tool_buf: dict[int | str, dict[str, Any]] = {}
-    # Some OpenAI-compat hosts (notably several DeepSeek/Qwen-family backends
-    # proxied through OpenRouter) omit `index` on tool_call deltas entirely —
-    # this is a real runtime possibility despite the SDK's `index: int` type
-    # hint, since streaming chunks are parsed via lenient `model_construct`,
-    # not validated. Falling back to a shared key (e.g. `0`) for all of them
-    # collapses parallel tool calls into one another.
-    #
-    # Without `index`, `id` is the only reliable correlation key — but hosts
-    # differ on whether they echo `id` on every delta for a call or only the
-    # first. `id_to_slot` makes both work: an `id` seen before reuses its
-    # slot; an unseen `id` (or, lacking any `id` at all, a `function.name`)
-    # opens a new one. Deltas with neither `id` nor `name` are pure argument
-    # continuations and attach to whichever call most recently opened.
     id_to_slot: dict[str, int | str] = {}
     fallback_open_idx: int | str | None = None
     fallback_counter = 0
     finish_reason: str | None = None
-    # Only scan for literal <tool_call> text when tools were actually offered —
-    # tool-less turns skip the scanner entirely (see _ToolCallSpanScanner).
     scanner = _ToolCallSpanScanner() if n_tools else None
 
     try:
@@ -908,8 +731,6 @@ async def iter_openai_compat_stream(
                         if tc.id:
                             id_to_slot[tc.id] = idx
                     elif tc.id and tc.id in id_to_slot:
-                        # A host that echoes `id` on every delta for a call —
-                        # reuse its slot rather than opening a new one each time.
                         idx = id_to_slot[tc.id]
                         fallback_open_idx = idx
                     elif tc.id or (tc.function and tc.function.name):
@@ -921,9 +742,6 @@ async def iter_openai_compat_stream(
                             and not open_slot["id"]
                             and not open_slot["name"]
                         ):
-                            # Argument deltas arrived before this call's id/name —
-                            # attach to that already-open slot instead of orphaning
-                            # its buffered args in a second, nameless slot.
                             idx = reuse_open
                         else:
                             fallback_counter += 1
@@ -973,11 +791,6 @@ async def iter_openai_compat_stream(
 
         if scanner is not None and scanner.spans:
             if tool_buf:
-                # A well-behaved structured tool call also arrived this turn —
-                # never override it. The literal span(s) become visible text;
-                # they land here rather than inline since a buffered span
-                # can't be retroactively spliced back into an already-
-                # streamed transcript.
                 for span in scanner.spans:
                     yield TextDelta(text=span)
             else:
@@ -1015,7 +828,6 @@ async def iter_openai_compat_stream(
         )
         raise
 
-    # OpenAI reports prompt_tokens incl. cached; subtract to avoid double-count (see 1C).
     yield UsageEvent(
         input_tokens=max(0, input_tokens - cached_tokens),
         output_tokens=output_tokens,
@@ -1026,19 +838,11 @@ async def iter_openai_compat_stream(
     yield Done(truncated=finish_reason == "length")
 
 
-# Unknown model ids (the common case on OpenAI-compatible endpoints) all share
-# this encoding. It is loaded once, at import, so the first token count does
-# not pay the BPE load.
 _TIKTOKEN_FALLBACK_ENCODING = "cl100k_base"
 _tiktoken_encodings: dict[str, Any] = {}
 
 
 def tiktoken_encoding_for_model(model: str) -> Any:
-    """Return a process-cached tiktoken encoding for ``model``.
-
-    A model id tiktoken does not know shares the preloaded ``cl100k_base``
-    encoding. A known id is resolved once and then reused.
-    """
     cached = _tiktoken_encodings.get(model)
     if cached is not None:
         return cached
@@ -1053,12 +857,6 @@ def tiktoken_encoding_for_model(model: str) -> Any:
 
 
 def _publish_fallback_tiktoken_encoding(enc: Any) -> Any:
-    """Cache ``cl100k_base`` only after its special-token regex exists.
-
-    Publishing before ``encode`` would let the next turn pay that compile.
-    A failure leaves the cache empty so the caller can try again.
-    """
-    # The first encode builds the special-token regex. Do it here so a turn does not.
     enc.encode(" ")
     _tiktoken_encodings[_TIKTOKEN_FALLBACK_ENCODING] = enc
     return enc
@@ -1075,12 +873,6 @@ def _cached_fallback_tiktoken_encoding() -> Any:
 
 
 def _load_fallback_tiktoken_encoding() -> None:
-    """Load ``cl100k_base`` at import.
-
-    tiktoken is an optional extra. Importing this module still succeeds when
-    tiktoken is missing or its encoding file cannot be read. The count path
-    raises when it needs the encoder, and does not keep a failed load.
-    """
     try:
         _cached_fallback_tiktoken_encoding()
     except ImportError:
@@ -1088,9 +880,6 @@ def _load_fallback_tiktoken_encoding() -> None:
     except MemoryError:
         raise
     except Exception:
-        # A cold cache downloads cl100k_base.tiktoken. That failure used to abort
-        # import of every provider, because settings imports this module. Leave
-        # the cache empty so the count path can try again.
         _log.warning(
             "tiktoken %s was not loaded at import; token counting will try again",
             _TIKTOKEN_FALLBACK_ENCODING,
@@ -1112,19 +901,6 @@ async def count_input_tokens_tiktoken(
     thinking_budget: int | None = None,
     hints: ProviderCallHints | None = None,
 ) -> int:
-    """Shared ``count_input_tokens`` body for tiktoken-based providers.
-
-    Falls back to ``cl100k_base`` when ``model`` isn't a tiktoken-known model id
-    (true for most non-OpenAI models served through an OpenAI-compat endpoint).
-    That encoding is resolved once at import; see ``tiktoken_encoding_for_model``.
-
-    Media is stubbed against ``max_request_bytes`` so the count reflects what
-    ``stream`` will actually send, but never raises when text alone stays over
-    the cap — the caller counts tokens precisely to decide whether to compact.
-
-    ``thinking_budget`` is accepted for ``Provider`` protocol symmetry but unused:
-    none of these providers' token counts vary with reasoning configuration.
-    """
     del thinking_budget
     size = await request_bytes_sliced(messages, tools, count_file_data=False)
     msgs = trim_message_media_for_byte_budget(
@@ -1136,9 +912,6 @@ async def count_input_tokens_tiktoken(
         trim_files=False,
         known_bytes=size,
     )
-    # An unknown model id shares the encoding loaded at import. A known id
-    # loads its file on first use, and a cold cache downloads it with a
-    # blocking request. Either way the lookup stays off the loop.
     enc = await asyncio.to_thread(tiktoken_encoding_for_model, model)
     return await count_openai_compat_input_tokens(enc, msgs, tools, hints=hints)
 
@@ -1151,18 +924,10 @@ _STUB_IMAGE_PART = {"type": "text", "text": _OMITTED_IMAGE_TEXT}
 _STUB_IMAGE_JSON_LEN = len(json.dumps(_STUB_IMAGE_PART, ensure_ascii=False).encode("utf-8"))
 _TOOL_TRIM_KEEP_CHARS = 1500
 _REQUEST_BODY_RETRY_MAX = 1
-# Characters JSON encodes as more than one byte inside an ASCII string literal.
 _JSON_ESCAPED_RE = re.compile(r'["\\\x00-\x1f]')
 
 
 def openai_chat_request_body_bytes(kwargs: dict[str, Any]) -> int:
-    """Conservative UTF-8 size estimate for the Chat Completions JSON body.
-
-    The OpenAI SDK currently delegates JSON encoding to httpx with compact
-    separators. Keep this estimator conservative by retaining default separators.
-    Compute structural byte lengths directly so large base64 strings are never
-    copied into a second full-body serialization.
-    """
     payload: dict[str, Any] = {}
     extra = kwargs.get("extra_body")
     if isinstance(extra, dict):
@@ -1175,10 +940,7 @@ def openai_chat_request_body_bytes(kwargs: dict[str, Any]) -> int:
 
 
 def _json_value_bytes(value: Any) -> int:
-    """Return default-separator JSON byte length without materializing large strings."""
     if isinstance(value, str):
-        # Plain ASCII needs no escaping, so a data URL's megabytes are measured
-        # by length alone rather than encoded and escaped into a throwaway copy.
         if value.isascii() and not _JSON_ESCAPED_RE.search(value):
             return len(value) + 2
         return len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
@@ -1288,10 +1050,8 @@ def enforce_openai_request_byte_budget(
     provider: str,
     model: str,
 ) -> dict[str, Any]:
-    """Trim a converted Chat Completions request and reject it if it still exceeds the cap."""
     before = openai_chat_request_body_bytes(kwargs)
     if before <= max_bytes:
-        # Nothing to trim — skip the deep copy of every data URL in the body.
         return kwargs
     out, stubbed, after = _trim_openai_messages_for_byte_budget(
         kwargs,
@@ -1327,7 +1087,6 @@ def enforce_openai_request_byte_budget(
 
 
 def is_ollama_request_body_read_error(exc: BaseException) -> bool:
-    """True for Ollama Cloud's request-body parsing 400."""
     blob = str(exc).lower()
     body = getattr(exc, "body", None)
     if body is not None:
@@ -1361,12 +1120,6 @@ def drop_rejected_sampling(
     provider: str = "",
     model: str = "",
 ) -> list[str]:
-    """Remove kwargs a 400 blames. Returns the names that were removed.
-
-    Covers sampling fields and the OpenAI prompt-cache fields. When ``provider``
-    and ``model`` are set, the names are remembered so later turns omit them
-    instead of paying for another rejected request.
-    """
     if not is_status_400(exc):
         return []
     msg = str(exc)
@@ -1390,10 +1143,6 @@ async def iter_openai_compat_stream_with_sampling_retry(
     n_messages: int,
     n_tools: int,
 ) -> AsyncIterator[ProviderEvent]:
-    """``iter_openai_compat_stream`` that retries once per sampling kwarg a 400 blames.
-
-    Only retries before the first event, so callers never see duplicated output.
-    """
     model = str(kwargs.get("model") or "")
     while True:
         yielded = False
@@ -1422,11 +1171,6 @@ async def iter_openai_compat_stream_with_sampling_retry(
 
 
 def openai_connection_limits() -> Any:
-    """Pool caps from the OpenAI SDK, with a longer idle socket.
-
-    One warm connection per endpoint. After the server closes it, the next
-    request connects again.
-    """
     import httpx  # noqa: PLC0415
 
     return httpx.Limits(
@@ -1437,7 +1181,6 @@ def openai_connection_limits() -> Any:
 
 
 def _keepalive_http_client(*, base_url: str | None) -> Any | None:
-    """SDK httpx client with :func:`openai_connection_limits`, or None in fakes."""
     import openai  # noqa: PLC0415
 
     ctor = getattr(openai, "DefaultAsyncHttpxClient", None)
@@ -1456,11 +1199,6 @@ def cached_async_openai(
     base_url: str | None = None,
     api_key: str | None = None,
 ) -> Any:
-    """Cached ``AsyncOpenAI`` for ``key`` on this loop.
-
-    Warm-up and ``stream`` must use the same key and fingerprint so they share
-    one connection pool.
-    """
     from monkeybot.providers._sdk_client import cached_sdk_client  # noqa: PLC0415
 
     def factory() -> Any:
@@ -1487,7 +1225,6 @@ def _log_warm_failure(provider: str, exc: BaseException) -> None:
 
 
 async def _probe_models(client: Any, *, provider: str) -> None:
-    """GET ``/models`` on ``client``. Not a chat completion."""
     await asyncio.wait_for(
         client.models.list(timeout=_WARM_TIMEOUT_S),
         timeout=_WARM_TIMEOUT_S,
@@ -1496,7 +1233,6 @@ async def _probe_models(client: Any, *, provider: str) -> None:
 
 
 async def warm_openai_compat_connection(*, base_url: str, api_key: str, provider: str) -> None:
-    """Open the compat client's connection. Failures are logged, not raised."""
     from monkeybot.providers._sdk_client import sdk_env  # noqa: PLC0415
 
     try:
@@ -1504,7 +1240,6 @@ async def warm_openai_compat_connection(*, base_url: str, api_key: str, provider
             ("openai-compat", base_url),
             base_url=base_url,
             api_key=api_key,
-            # AsyncOpenAI still reads OPENAI_ORG_ID and the other OPENAI_* vars.
             fingerprint=(api_key, sdk_env("OPENAI_")),
         )
         await _probe_models(client, provider=provider)
@@ -1513,12 +1248,9 @@ async def warm_openai_compat_connection(*, base_url: str, api_key: str, provider
 
 
 async def warm_openai_connection() -> None:
-    """Open the official OpenAI client's connection. Failures are logged, not raised."""
     from monkeybot.providers._sdk_client import sdk_env  # noqa: PLC0415
 
     try:
-        # The model id is a request field. AsyncOpenAI reads OPENAI_* env vars
-        # in its constructor, so those identify the client.
         client = cached_async_openai(("openai",), fingerprint=sdk_env("OPENAI_"))
         await _probe_models(client, provider="openai")
     except Exception as exc:
@@ -1526,11 +1258,6 @@ async def warm_openai_connection() -> None:
 
 
 async def warm_provider_connection(provider: Any) -> None:
-    """Warm ``provider`` when it implements ``warm_connection``. Never raises.
-
-    Looks up the method on the class so a ``MagicMock`` provider does not grow
-    a child mock and get awaited.
-    """
     if provider is None:
         return
     method = getattr(type(provider), "warm_connection", None)
@@ -1557,21 +1284,6 @@ async def stream_chat_completions_with_tool_fallback(
     max_request_bytes: int | None = None,
     hints: ProviderCallHints | None = None,
 ) -> AsyncIterator[ProviderEvent]:
-    """Shared ``stream`` body for OpenAI-compat providers.
-
-    Retries without tools when the upstream server rejects function calling
-    (HuggingFace, Ollama, …). Also retries with backoff on rate-limit/capacity
-    errors (raw upstream body may not be a clean 429, e.g. NVIDIA's own
-    "ResourceExhausted" text) and caps in-flight concurrency per provider; see
-    ``is_rate_limit_error`` / ``_provider_semaphore``.
-
-    ``extra_body`` is forwarded to the OpenAI SDK for vendor fields the typed
-    Chat Completions schema does not list (Ollama ``keep_alive`` / ``options``).
-    HuggingFace and NVIDIA omit it.
-
-    ``max_request_bytes`` is a hard JSON-body cap. When set, oldest historical
-    ``image_url`` data URLs are stubbed before the request is sent.
-    """
     from monkeybot.providers._sdk_client import sdk_env  # noqa: PLC0415
 
     msgs = list(messages)
@@ -1593,7 +1305,6 @@ async def stream_chat_completions_with_tool_fallback(
         ("openai-compat", base_url),
         base_url=base_url,
         api_key=api_key,
-        # AsyncOpenAI still reads OPENAI_ORG_ID and the other OPENAI_* vars.
         fingerprint=(api_key, sdk_env("OPENAI_")),
     )
     kwargs: dict[str, Any] = {
@@ -1610,8 +1321,6 @@ async def stream_chat_completions_with_tool_fallback(
         if not suppress_thinking_for_auxiliary_call(messages, tools):
             kwargs["reasoning_effort"] = reasoning_effort
         elif reasoning_effort == REASONING_EFFORT_NONE or provider.startswith("ollama"):
-            # Curator and summarizer calls: Ollama accepts ``none``. Other providers
-            # may reject it, so they omit the configured effort instead.
             kwargs["reasoning_effort"] = REASONING_EFFORT_NONE
     omit_known_rejected(provider, model, kwargs)
     if extra_body:
@@ -1626,9 +1335,6 @@ async def stream_chat_completions_with_tool_fallback(
 
     n_tools = len(tools)
     sem = _provider_semaphore(provider)
-    # Each counts its own failure kind only, independent of the other retry
-    # paths (e.g. switching to a tools-less request shouldn't burn a
-    # rate-limit retry, and a rate limit shouldn't burn a server-error retry).
     rate_limit_attempts = 0
     server_error_attempts = 0
     body_read_retries = 0
@@ -1713,19 +1419,11 @@ async def stream_chat_completions_with_tool_fallback(
                     )
                 else:
                     raise
-        # Sleep outside the concurrency gate: a backing-off request must not
-        # hold an in-flight slot idle, or a burst of rate-limited callers can
-        # fill every slot with sleepers and starve everyone else.
         if retry_delay is not None:
             await asyncio.sleep(retry_delay)
 
 
 def is_tool_unsupported_error(exc: BaseException) -> bool:
-    """Return True when the exception likely indicates unsupported tool calling.
-
-    Shared by providers (HuggingFace, Ollama, …) that fall back to a tool-less
-    request when the upstream model/server rejects function calling.
-    """
     try:
         from openai import APIStatusError  # noqa: PLC0415
     except ImportError:

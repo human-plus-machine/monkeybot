@@ -1,5 +1,3 @@
-"""Freeze attachment refs and tool-result media to Text in history."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -92,7 +90,6 @@ def _is_pdf_media(block: ContentBlock) -> bool:
 
 
 def _media_locator(block: ContentBlock) -> tuple[str | None, str | None]:
-    """``(attachment_id, path)`` carried by a tool image, file, or reference."""
     if isinstance(block, AttachmentRef):
         attachment_id = block.attachment_id.strip() or None
         meta = block.metadata or {}
@@ -117,8 +114,6 @@ def _freeze_tool_responses(msg: Message) -> Message:
         if not any(_is_tool_media(b) for b in block.result):
             new_content.append(block)
             continue
-        # A pdf wins over an image when one result holds both, matching the
-        # previous order: image first, then a pdf overwrites the kind.
         kind = "image" if any(_is_image_media(b) for b in block.result) else "file"
         if any(_is_pdf_media(b) for b in block.result):
             kind = "pdf"
@@ -159,7 +154,6 @@ async def freeze_attachments_in_history(
     catalog: SessionAttachmentCatalog | None,
     last_assistant_text: str,
 ) -> list[AttachmentDescriptorEvent]:
-    """Rewrite user attachmentRef rows and tool-result media to Text; return SSE events."""
     rows = await history.load(thread_id)
     mutated: list[Message] = []
     events: list[AttachmentDescriptorEvent] = []

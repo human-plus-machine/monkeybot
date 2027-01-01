@@ -1,5 +1,3 @@
-"""In-memory session attachment catalog (rebuilt from history on load)."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -25,11 +23,6 @@ def _collect_attachment_ids(block: object, ids: dict[str, None]) -> None:
 
 
 def referenced_attachment_ids(messages: Sequence[Message]) -> list[str]:
-    """Attachment ids a transcript points at: frozen descriptors and unfrozen refs.
-
-    A ``load_file`` result stores its media as a ref inside the tool response
-    until the turn freezes it, so a fork during the turn still copies the file.
-    """
     ids: dict[str, None] = {}
     for msg in messages:
         for block in msg.content:
@@ -50,8 +43,6 @@ class AttachmentRecord:
 
 @dataclass
 class SessionAttachmentCatalog:
-    """Derived cache; history frozen Text lines are the durable source of truth."""
-
     session_id: str
     records: dict[str, AttachmentRecord] = field(default_factory=dict)
 

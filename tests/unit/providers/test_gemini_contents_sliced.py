@@ -1,5 +1,3 @@
-"""The yielding Gemini conversion matches the sync one."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import Message
@@ -12,7 +10,6 @@ from monkeybot.providers.gemini import (
 
 
 def _history() -> list[Message]:
-    """An older tool turn, then an active turn with thinking and a signed tool call."""
     return [
         Message(role="user", content=[Text(text="first")]),
         Message(

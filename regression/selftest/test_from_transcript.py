@@ -1,10 +1,3 @@
-"""``from_transcript``, the cassette model, and ``scripted_from_cassette``.
-
-Transcripts here come from the real ``TranscriptWriter``, so the stub pointers
-(``schema_seq``, ``text_seq``, ``result_seq``, ``base_seq`` + ``diff``) are the
-ones the product writes, not hand-built look-alikes.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -84,7 +77,6 @@ async def _write_session(
     probe: bool = False,
     verdict: bool = False,
 ) -> Path:
-    """Two inner turns: a thinking + ``read_file`` call, then a text answer."""
     writer = TranscriptWriter("s1", workspace_root=root, session_dir=root / "session")
     await writer.ensure_manifest(model="glm-test", provider="ollama-cloud")
     await writer.write_user_message(request_id="r1", content="read a.py")
@@ -231,7 +223,6 @@ def test_prompt_digest_comes_from_the_first_full_prompt(tmp_path: Path) -> None:
     cassette = _convert(asyncio.run(_write_session(tmp_path)))
     first = _system_text("/tmp/one")
     assert cassette.prompt_digest == prompt_digest(first)
-    # The workspace path sits after the stable prefix, so a different path hashes the same.
     assert prompt_digest(_system_text("/elsewhere")) == cassette.prompt_digest
 
 
@@ -357,7 +348,6 @@ def _call(name: str = "read_file", **args: object) -> CassetteCall:
 def test_summary_exchange_stays_in_request_order_and_does_not_steal_chat_tools(
     tmp_path: Path,
 ) -> None:
-    """A summary response that finishes during the next chat call keeps its own slot."""
     writer = TranscriptWriter("sess-summary", workspace_root=tmp_path)
 
     async def write() -> None:

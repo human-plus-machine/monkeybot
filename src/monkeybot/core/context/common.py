@@ -1,5 +1,3 @@
-"""Shared context-shaping types and helpers."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence

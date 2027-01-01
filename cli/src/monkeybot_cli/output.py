@@ -1,5 +1,3 @@
-"""Structured JSON output for validate/doctor commands."""
-
 from __future__ import annotations
 
 import json

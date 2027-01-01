@@ -1,5 +1,3 @@
-"""Shared path/filename noise rules used by indexing and ANN ranking."""
-
 from __future__ import annotations
 
 LOCKFILE_NAMES = frozenset(

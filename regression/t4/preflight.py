@@ -1,14 +1,3 @@
-"""Preflight for every live run (5.11): the key is there, then one cheap ``stream`` call works.
-
-Runs before the first scenario of a live run, never at collection. The key comes from the
-process environment or, failing that, the repo-root ``.env``. On a missing key it returns the
-exact message below and writes one ``run_error`` record to the failure ledger, so the run file
-shows the run never started. It never prints, copies, or stores the key.
-
-``run_preflight`` is what the CLI calls; ``run_preflight_once`` is the same check, memoised,
-for the pytest ``--live`` path (call it from the first T4 item's setup).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -27,7 +16,6 @@ from testkit.scrub import scrub
 REPO_ROOT = Path(__file__).resolve().parents[2]
 AGENT_ROOT = Path(__file__).resolve().parent / "agent"
 AGENT_CONFIG = AGENT_ROOT / "monkeybot_config" / "monkeybot.yaml"
-# Live secrets come from the repo-root .env (gitignored), not from the agent project.
 ENV_FILE = REPO_ROOT / ".env"
 
 KEY_VAR = "OLLAMA_API_KEY"
@@ -43,8 +31,6 @@ _MAX_ERROR_CHARS = 500
 
 
 class PreflightError(RuntimeError):
-    """The live run must not start. ``str(exc)`` is the message to print."""
-
     def __init__(self, message: str, *, reason: str) -> None:
         super().__init__(message)
         self.reason = reason
@@ -60,7 +46,6 @@ ProviderFactory = Callable[[], _StreamingProvider]
 
 
 def agent_model(config_path: Path | None = None) -> tuple[str, str]:
-    """``(provider, model)`` from the agent's ``monkeybot.yaml`` (``MONKEYBOT_AGENT_CONFIG`` wins)."""
     raw = os.environ.get("MONKEYBOT_AGENT_CONFIG", "").strip()
     path = Path(raw) if raw else (config_path or AGENT_CONFIG)
     try:
@@ -75,10 +60,6 @@ def agent_model(config_path: Path | None = None) -> tuple[str, str]:
 
 
 def _key_from_file(path: Path) -> str:
-    """The key's value in ``path``, matching the name case-insensitively (``ollama_api_key``).
-
-    An exact-case ``OLLAMA_API_KEY`` line wins over other spellings. Blank means not found.
-    """
     if not path.is_file():
         return ""
     from dotenv import dotenv_values
@@ -94,13 +75,6 @@ def _key_from_file(path: Path) -> str:
 
 
 def ensure_key(env_file: Path | None = None) -> bool:
-    """True when ``OLLAMA_API_KEY`` is in the process environment or in ``env_file``.
-
-    ``env_file`` defaults to the repo-root ``.env``. The process environment wins. A key found
-    only in the file is exported as ``OLLAMA_API_KEY`` for this process, so the stream call
-    below and the in-process judge can use it. Nothing else from the file is read into the
-    environment.
-    """
     if (os.environ.get(KEY_VAR) or "").strip():
         return True
     value = _key_from_file(ENV_FILE if env_file is None else env_file)
@@ -144,7 +118,6 @@ def _write_run_error(
     ledger_dir: Path | None,
     argv: list[str] | None,
 ) -> str:
-    """Write a run file holding one ``run_error`` record. Returns its repo-relative path."""
     live = {"provider": provider, "model": model, "agent_url": agent_url, "suite": suite}
     writer = LedgerWriter(ledger_dir)
     writer.start(argv=argv if argv is not None else sys.argv, live=live)
@@ -188,11 +161,6 @@ def run_preflight(
     timeout_sec: float = STREAM_TIMEOUT_SEC,
     argv: list[str] | None = None,
 ) -> None:
-    """Check the key and make one cheap ``stream`` call; raise :class:`PreflightError` on failure.
-
-    A failure also writes one ``run_error`` ledger record (unless ``ledger`` is false), and the
-    error message then ends with the run file's path. The key is never part of any message.
-    """
     provider, model = agent_model(config_path)
 
     def fail(reason: str, message: str) -> PreflightError:
@@ -208,7 +176,7 @@ def run_preflight(
                     ledger_dir=ledger_dir,
                     argv=argv,
                 )
-            except Exception as exc:  # the ledger is a side channel; never mask the failure
+            except Exception as exc:
                 message = f"{message}\n(ledger not written: {type(exc).__name__})"
             else:
                 message = f"{message}\nrun_error recorded to {shown}"
@@ -241,7 +209,6 @@ _passed: set[tuple[str, str]] = set()
 
 
 def run_preflight_once(**kwargs: Any) -> None:
-    """:func:`run_preflight`, skipped once it has passed for this suite and agent URL."""
     key = (str(kwargs.get("suite", "")), str(kwargs.get("agent_url", "")))
     if key in _passed:
         return

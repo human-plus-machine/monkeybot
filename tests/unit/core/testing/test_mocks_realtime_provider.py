@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.testing.mocks_realtime_provider``."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.realtime_provider import (

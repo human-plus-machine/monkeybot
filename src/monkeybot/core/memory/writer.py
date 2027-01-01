@@ -1,5 +1,3 @@
-"""One lock-coordinated MemPalace writer per agent palace."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,14 +18,10 @@ from monkeybot.core.memory.palace import PalacePort
 logger = logging.getLogger(__name__)
 
 _STOP_TIMEOUT_S = 10.0
-# Dedicated pool so a hung embedder is not joined via asyncio.to_thread's default
-# executor at interpreter exit. Never shut down.
 _UPSERT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-palace-upsert")
 
 
 class MemoryWriter:
-    """Drains the durable outbox into the per-agent palace."""
-
     def __init__(
         self,
         *,
@@ -63,11 +57,6 @@ class MemoryWriter:
         self._wake.set()
 
     async def drain(self, *, timeout_s: float = 5.0) -> int:
-        """Flush pending rows until empty or timeout. Pending rows survive timeout.
-
-        The budget covers the in-flight embed. A hung embedder is abandoned and
-        its claimed rows return to ``pending``. The worker thread may still run.
-        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.1, timeout_s)
         flushed = 0
@@ -91,11 +80,6 @@ class MemoryWriter:
         return flushed
 
     async def stop(self, *, timeout_s: float = _STOP_TIMEOUT_S) -> None:
-        """Finish the in-flight write if it completes within ``timeout_s``.
-
-        A hung embedder must not block gateway shutdown forever. After the
-        timeout the writer task is abandoned; the worker thread may still run.
-        """
         self._stopped = True
         self._wake.set()
         task = self._task
@@ -194,16 +178,10 @@ class MemoryWriter:
         return committed
 
     async def _upsert_async(self, row: OutboxRow) -> float:
-        """Run the palace upsert off the event loop.
-
-        Uses a dedicated executor (never shut down) so a hung embedder is not
-        joined via ``asyncio.to_thread``'s default executor at interpreter exit.
-        """
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(_UPSERT_EXECUTOR, self._upsert_one, row)
 
     def _upsert_one(self, row: OutboxRow) -> float:
-        """Lock ownership lives in this worker thread for the duration of the upsert."""
         lock_timer = Timer()
         with self._palace.acquire_write_lock():
             wait_ms = lock_timer.ms()

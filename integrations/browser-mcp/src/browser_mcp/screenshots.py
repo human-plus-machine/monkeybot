@@ -1,5 +1,3 @@
-"""Workspace screenshot paths, JPEG encode, and index-label overlay."""
-
 from __future__ import annotations
 
 import logging
@@ -22,7 +20,6 @@ _DEFAULT_FONT_SIZE = 14
 
 
 def workspace_root() -> Path:
-    """monkeybot workspace root (for workspace-relative paths returned to the agent)."""
     for env_name in ("MONKEYBOT_WORKSPACE_ROOT", "WORKSPACE_ROOT"):
         raw = os.environ.get(env_name, "").strip()
         if raw:
@@ -33,7 +30,6 @@ def workspace_root() -> Path:
 
 
 def screenshots_dir() -> Path:
-    """Absolute directory where browser screenshot captures are written."""
     raw = os.environ.get("BROWSER_MCP_SCREENSHOTS_DIR", "").strip()
     if raw:
         p = Path(raw).expanduser()
@@ -43,7 +39,6 @@ def screenshots_dir() -> Path:
 
 
 def workspace_relative(abs_path: Path) -> str:
-    """Return a workspace-relative path suitable for ``load_file`` / ``read_file``."""
     resolved = abs_path.resolve()
     root = workspace_root()
     try:
@@ -59,7 +54,6 @@ def workspace_relative(abs_path: Path) -> str:
 
 
 def allocate_screenshot_path(fmt: str = "jpeg") -> tuple[Path, str]:
-    """Create a unique screenshot path under the screenshots directory."""
     ext = _EXT_BY_FORMAT.get(fmt, ".jpg")
     shots_dir = screenshots_dir()
     shots_dir.mkdir(parents=True, exist_ok=True)
@@ -84,7 +78,6 @@ def draw_index_labels(
     css_height: float,
     max_labels: int = MAX_LABELS,
 ) -> tuple[Image.Image, int]:
-    """Draw index badges at each rect's top-left. Returns (RGB image, labeled count)."""
     out = img.convert("RGB")
     if css_width <= 0 or css_height <= 0 or not rects:
         return out, 0
@@ -129,7 +122,6 @@ def encode_screenshot(
     max_dim: int | None = 1200,
     image: Image.Image | None = None,
 ) -> None:
-    """Resize and write ``src`` (or ``image``) as JPEG or PNG at ``dest``."""
     opened = image if image is not None else Image.open(src)
     img = opened.convert("RGB") if fmt in {"jpeg", "jpg"} else opened.convert("RGB")
     if image is None:
@@ -185,7 +177,6 @@ def save_capture(
     quality: int,
     max_dim: int | None,
 ) -> int:
-    """Capture, optionally annotate, encode to ``dest``. Returns labeled count."""
     native = dest.with_name(f"{dest.stem}-native.png")
     annotated_img = None
     labeled = 0

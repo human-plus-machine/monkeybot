@@ -1,5 +1,3 @@
-"""Parameterized contract: any :class:`~monkeybot.core.workspace.protocol.WorkspaceStorage`."""
-
 from __future__ import annotations
 
 from pathlib import Path

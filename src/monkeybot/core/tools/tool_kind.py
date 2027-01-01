@@ -1,10 +1,3 @@
-"""Canonical tool-name -> display-kind mapping.
-
-Shared by the CLI's chat display (``monkeybot_cli.chat_tool_display``) and
-the core chat-history wire serializer (``core.persistence.thread_summary``)
-so both surfaces label tools identically without hand-maintained duplicates.
-"""
-
 from __future__ import annotations
 
 _TOOL_KIND: dict[str, str] = {
@@ -33,7 +26,6 @@ _TOOL_KIND: dict[str, str] = {
 
 
 def tool_kind_label(tool: str) -> str:
-    """Short display kind for a tool name, e.g. ``run_command`` -> ``Shell``."""
     key = tool.strip().lower().replace("-", "_")
     kind = _TOOL_KIND.get(key)
     if kind is not None:

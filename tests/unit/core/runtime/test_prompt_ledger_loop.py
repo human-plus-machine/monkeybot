@@ -1,5 +1,3 @@
-"""Inner-loop count calls when the provider reports a prompt size."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -36,8 +34,6 @@ def _text_turn(*, usage: int | None) -> list[object]:
 
 
 class _ReportingProvider(ScriptedProvider):
-    """Scripted turns whose usage report equals this provider's own count."""
-
     async def stream(
         self,
         messages: Sequence[Message],
@@ -122,7 +118,6 @@ async def test_no_usage_keeps_counting_every_preflight_and_batch() -> None:
     provider = ScriptedProvider(turns)  # type: ignore[arg-type]
     await _drive(provider)
     assert provider.stream_calls == 5
-    # Four tool batches each recount, plus one preflight per inner turn.
     assert len(provider.count_input_tokens_calls) == 9
 
 

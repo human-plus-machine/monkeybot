@@ -1,5 +1,3 @@
-"""Provider and deployment configuration validation for monkeybot.yaml."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -8,10 +6,6 @@ from monkeybot.core.config.settings import ConfigError, normalize_model_provider
 from monkeybot.providers.pricing import parse_pricing_section
 
 SUPPORTED_MEMORY_BACKENDS = frozenset({"local", "gcs", "drive"})
-# YAML memory.backend is the local MemPalace engine. The palace opens a folder
-# on disk and does not pass this value into the store, so chroma is the only
-# value that matches what the app does. Object-store schemes (s3, gcs, drive)
-# are a different setting, MEMORY_BACKEND / paths.memory_storage_uri.
 SUPPORTED_PALACE_BACKENDS = frozenset({"chroma"})
 SUPPORTED_SECRETS_PROVIDERS = frozenset({"env", "gcp_secret_manager"})
 SUPPORTED_MODEL_PROVIDERS = frozenset(
@@ -33,9 +27,6 @@ SUPPORTED_MODEL_PROVIDERS = frozenset(
     }
 )
 
-# Canonical ids plus YAML aliases (gemini → google_vertexai, ollama_cloud →
-# ollama-cloud, …). Env validation uses SUPPORTED_MODEL_PROVIDERS after
-# normalize_model_provider; YAML validation checks the raw string.
 SUPPORTED_YAML_MODEL_PROVIDERS = SUPPORTED_MODEL_PROVIDERS | frozenset(
     {
         "gemini",
@@ -57,14 +48,6 @@ SUPPORTED_REALTIME_AUDIO_FORMATS = frozenset(
 
 
 def validate_provider_env(config: dict[str, str]) -> None:
-    """Validate flattened env-style provider configuration.
-
-    Args:
-        config: Flat env var dict (MODEL_PROVIDER, MEMORY_BACKEND, etc.)
-
-    Raises:
-        ConfigError: If unsupported provider or missing required configuration.
-    """
     memory_backend = config.get("MEMORY_BACKEND", "local")
     if memory_backend not in SUPPORTED_MEMORY_BACKENDS:
         supported = ", ".join(sorted(SUPPORTED_MEMORY_BACKENDS))
@@ -132,7 +115,6 @@ def validate_provider_env(config: dict[str, str]) -> None:
 
 
 def require_harness_mode(mode: str) -> None:
-    """Raise if ``mode`` is not a supported harness mode."""
     normalized = str(mode).strip().lower()
     if normalized not in SUPPORTED_HARNESS_MODES:
         supported = ", ".join(sorted(SUPPORTED_HARNESS_MODES))
@@ -143,7 +125,6 @@ def require_harness_mode(mode: str) -> None:
 
 
 def require_realtime_audio_format(fmt_key: str, fmt: str) -> None:
-    """Raise if a realtime audio format string is set and unsupported."""
     normalized = str(fmt).strip().lower()
     if normalized and normalized not in SUPPORTED_REALTIME_AUDIO_FORMATS:
         supported = ", ".join(sorted(SUPPORTED_REALTIME_AUDIO_FORMATS))
@@ -154,7 +135,6 @@ def require_realtime_audio_format(fmt_key: str, fmt: str) -> None:
 
 
 def _validate_harness_mode(doc: dict[str, Any]) -> None:
-    """Validate ``harness.mode`` if present. Defaults to ``turn_based``."""
     harness = doc.get("harness")
     if not isinstance(harness, dict):
         return
@@ -162,7 +142,6 @@ def _validate_harness_mode(doc: dict[str, Any]) -> None:
 
 
 def _validate_realtime_config(doc: dict[str, Any]) -> None:
-    """Validate ``realtime.*`` settings when ``harness.mode`` is ``realtime``."""
     harness = doc.get("harness")
     mode = "turn_based"
     if isinstance(harness, dict):
@@ -185,8 +164,6 @@ def _validate_realtime_config(doc: dict[str, Any]) -> None:
         if not isinstance(value, (int, float)) or value <= 0:
             raise ConfigError(f"realtime.{path} must be a positive number, got {value!r}")
 
-    # Validate audio format strings even when mode is turn_based so misconfigurations
-    # are caught before the mode is flipped.
     audio_raw = realtime_raw.get("audio")
     audio: dict[str, Any] = audio_raw if isinstance(audio_raw, dict) else {}
     for fmt_key in ("input_format", "output_format"):
@@ -211,7 +188,6 @@ def _validate_realtime_config(doc: dict[str, Any]) -> None:
     if mode != "realtime":
         return
 
-    # Realtime mode requires the provider to be from the Gemini family for v1.
     model_raw = doc.get("model")
     model: dict[str, Any] = model_raw if isinstance(model_raw, dict) else {}
     provider = str(model.get("provider", "gemini")).strip().lower()
@@ -230,7 +206,6 @@ def _validate_pricing(doc: dict[str, Any]) -> None:
 
 
 def _validate_memory_backend(doc: dict[str, Any]) -> None:
-    """Reject a palace engine name the app cannot open."""
     memory = doc.get("memory")
     if not isinstance(memory, dict) or "backend" not in memory:
         return
@@ -284,15 +259,6 @@ def _validate_coding(doc: dict[str, Any]) -> None:
 
 
 def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | None = None) -> None:
-    """Validate a parsed monkeybot.yaml document (new schema).
-
-    Args:
-        doc: Parsed YAML root mapping.
-        env: Optional environment for GCP project resolution.
-
-    Raises:
-        ConfigError: If unsupported provider or missing required configuration.
-    """
     env = env or {}
     _validate_memory_backend(doc)
     model_raw = doc.get("model")

@@ -1,5 +1,3 @@
-"""OpenAI-compatible stream usage parsing: cached-token split and double-count guard."""
-
 from __future__ import annotations
 
 import sys
@@ -75,7 +73,6 @@ def _failing_client(exc: Exception) -> Any:
 
 
 def _flaky_client(exc: Exception, *, fail_times: int, chunks: list[SimpleNamespace]) -> Any:
-    """Client whose ``create`` raises *exc* the first ``fail_times`` calls, then streams."""
     calls = {"n": 0}
 
     async def _create(**_kwargs: Any) -> Any:
@@ -379,8 +376,6 @@ def _install_fake_openai(monkeypatch: pytest.MonkeyPatch, client: Any) -> None:
     monkeypatch.setitem(sys.modules, "openai", fake_openai)
 
 
-# NVIDIA's own quota text — arrives as a plain exception message, not a clean
-# HTTP 429, on integrate.api.nvidia.com's free tier.
 _NVIDIA_RESOURCE_EXHAUSTED = RuntimeError(
     "ResourceExhausted: Worker local total request limit reached (17/16)"
 )
@@ -390,7 +385,6 @@ _NVIDIA_RESOURCE_EXHAUSTED = RuntimeError(
 async def test_rate_limit_retries_with_backoff_then_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A rate-limit error before any chunk is streamed retries and eventually succeeds."""
     client = _flaky_client(_NVIDIA_RESOURCE_EXHAUSTED, fail_times=1, chunks=[_text_chunk("hi")])
     _install_fake_openai(monkeypatch, client)
 
@@ -415,7 +409,7 @@ async def test_rate_limit_retries_with_backoff_then_succeeds(
         )
     ]
 
-    assert client.calls["n"] == 2  # first attempt failed, second succeeded
+    assert client.calls["n"] == 2
     assert len(sleeps) == 1
     assert any(isinstance(ev, UsageEvent) for ev in events)
 
@@ -424,7 +418,6 @@ async def test_rate_limit_retries_with_backoff_then_succeeds(
 async def test_rate_limit_exhausted_raises_friendly_error_not_raw_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After retries are exhausted, the raw NVIDIA counter string never reaches callers."""
     client = _failing_client(_NVIDIA_RESOURCE_EXHAUSTED)
     _install_fake_openai(monkeypatch, client)
 
@@ -452,7 +445,6 @@ async def test_rate_limit_exhausted_raises_friendly_error_not_raw_text(
     assert "Worker local total request limit" not in surfaced
     assert "17/16" not in surfaced
     assert "nvidia" in surfaced.lower()
-    # Raw upstream text is preserved for logs, just not surfaced to the user.
     assert "Worker local total request limit" in str(exc_info.value.original)
 
 
@@ -460,7 +452,6 @@ async def test_rate_limit_exhausted_raises_friendly_error_not_raw_text(
 async def test_rate_limit_backoff_sleeps_after_releasing_semaphore(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The concurrency slot must be released before backing off, not held idle."""
     client = _flaky_client(_NVIDIA_RESOURCE_EXHAUSTED, fail_times=1, chunks=[_text_chunk("hi")])
     _install_fake_openai(monkeypatch, client)
 
@@ -497,13 +488,11 @@ async def test_rate_limit_backoff_sleeps_after_releasing_semaphore(
         )
     ]
 
-    # release must precede sleep — a backing-off request cannot hold the slot idle.
     assert events == ["acquire", "release", "sleep", "acquire", "release"]
 
 
 @pytest.mark.asyncio
 async def test_mid_stream_rate_limit_does_not_retry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Once partial output has streamed, retrying would duplicate it — must not retry."""
 
     async def _create(**_kwargs: Any) -> Any:
         async def _stream() -> Any:
@@ -537,13 +526,12 @@ async def test_mid_stream_rate_limit_does_not_retry(monkeypatch: pytest.MonkeyPa
             )
         ]
 
-    assert sleeps == []  # no retry attempted once output had already streamed
+    assert sleeps == []
 
 
 def test_is_rate_limit_error_classifies_real_openai_types(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """RateLimitError and a 429 APIStatusError are recognized, a 500 is not."""
 
     class FakeRateLimitError(Exception):
         pass
@@ -564,16 +552,12 @@ def test_is_rate_limit_error_classifies_real_openai_types(
 
 
 class _FakeAPIError(Exception):
-    """Mirrors real openai.APIError: base class, no status_code attribute."""
-
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
 
 
 class _FakeAPIStatusError(_FakeAPIError):
-    """Mirrors real openai.APIStatusError: subclass of APIError, has status_code."""
-
     def __init__(self, status_code: int) -> None:
         super().__init__(f"status {status_code}")
         self.status_code = status_code
@@ -588,7 +572,6 @@ def _install_fake_openai_with_status_error(monkeypatch: pytest.MonkeyPatch, clie
 
 
 def test_is_server_error_classifies_5xx_not_4xx(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 5xx APIStatusError is a server error; a 4xx (or non-status exception) is not."""
     fake_openai = ModuleType("openai")
     fake_openai.APIError = _FakeAPIError
     fake_openai.APIStatusError = _FakeAPIStatusError
@@ -602,14 +585,6 @@ def test_is_server_error_classifies_5xx_not_4xx(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_is_server_error_classifies_mid_stream_api_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A bare APIError (no status_code) with 'Internal server error' text is recognized.
-
-    Reproduces exactly what NVIDIA's nemotron endpoint does live: the initial
-    HTTP response is 200 OK, then an error chunk arrives mid-stream and the
-    OpenAI SDK raises the *base* APIError class (openai/_streaming.py
-    __stream__), not APIStatusError — this has no status_code attribute at
-    all, so the APIStatusError-only check misses it entirely.
-    """
     fake_openai = ModuleType("openai")
     fake_openai.APIError = _FakeAPIError
     fake_openai.APIStatusError = _FakeAPIStatusError
@@ -623,7 +598,6 @@ def test_is_server_error_classifies_mid_stream_api_error(monkeypatch: pytest.Mon
 async def test_server_error_retries_with_backoff_then_succeeds(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A bare 5xx before any chunk is streamed retries and eventually succeeds."""
     client = _flaky_client(_FakeAPIStatusError(500), fail_times=1, chunks=[_text_chunk("hi")])
     _install_fake_openai_with_status_error(monkeypatch, client)
 
@@ -648,7 +622,7 @@ async def test_server_error_retries_with_backoff_then_succeeds(
         )
     ]
 
-    assert client.calls["n"] == 2  # first attempt failed, second succeeded
+    assert client.calls["n"] == 2
     assert len(sleeps) == 1
     assert any(isinstance(ev, UsageEvent) for ev in events)
 
@@ -657,7 +631,6 @@ async def test_server_error_retries_with_backoff_then_succeeds(
 async def test_server_error_exhausted_raises_provider_server_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After retries are exhausted, a bare 'Internal server error' never reaches callers raw."""
     client = _failing_client(_FakeAPIStatusError(500))
     _install_fake_openai_with_status_error(monkeypatch, client)
 
@@ -689,11 +662,6 @@ async def test_server_error_exhausted_raises_provider_server_error(
 async def test_mid_stream_server_error_surfaces_friendly_message_not_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Reproduces the exact live failure: NVIDIA returns 200 OK, streams a
-    thinking/text chunk, then a bare APIError('Internal server error') mid-stream.
-    Partial output already streamed means it must not retry (would duplicate
-    output) — but the raw upstream text still must not reach the caller raw.
-    """
 
     async def _create(**_kwargs: Any) -> Any:
         async def _stream() -> Any:
@@ -741,13 +709,6 @@ def _tool_call_text_chunk(text: str) -> SimpleNamespace:
 
 @pytest.mark.asyncio
 async def test_recovers_literal_tool_call_text_when_no_structured_call() -> None:
-    """A Hermes-style literal <tool_call> block is recovered as a real ToolCall.
-
-    Some NIM/vLLM-hosted models (e.g. NVIDIA's nemotron line) emit a call as
-    inline text instead of populating the structured tool_calls delta when the
-    server's chat template isn't wired for native tool-calling. Without
-    recovery, the tool never runs and the raw XML leaks into the chat as text.
-    """
     client = _fake_client(
         [
             _tool_call_text_chunk(
@@ -773,21 +734,12 @@ async def test_recovers_literal_tool_call_text_when_no_structured_call() -> None
     assert tool_calls[0].args == {"path": "pipeline/jobs.json", "content": "{}"}
     assert tool_calls[0].call_id == "anon:write_file:0"
 
-    # The must-fix: the raw <tool_call> XML must never reach the caller as
-    # text — SSE deltas already sent can't be un-sent, so it has to never be
-    # sent in the first place, not just "also" turned into a ToolCall.
     text_deltas = [ev for ev in events if isinstance(ev, TextDelta)]
     assert not any("<tool_call>" in d.text for d in text_deltas)
 
 
 @pytest.mark.asyncio
 async def test_recovers_tool_call_split_across_chunks_with_surrounding_text() -> None:
-    """The <tool_call> tag can straddle chunk boundaries and sit beside real prose.
-
-    Reproduces the live shape: a model often narrates ("Let me search...")
-    before emitting the call. That prose must still stream live; only the
-    tag's content must be withheld.
-    """
     chunks = [
         "Let me search for that. ",
         "<tool_",
@@ -820,7 +772,6 @@ async def test_recovers_tool_call_split_across_chunks_with_surrounding_text() ->
 
 @pytest.mark.asyncio
 async def test_recovers_multiple_tool_call_spans_with_unique_ids() -> None:
-    """Two recovered calls in one turn must not collapse to the same call_id."""
     text = (
         '<tool_call>\n{"name": "read_file", "arguments": {"path": "a.md"}}\n</tool_call>'
         '<tool_call>\n{"name": "read_file", "arguments": {"path": "b.md"}}\n</tool_call>'
@@ -845,7 +796,6 @@ async def test_recovers_multiple_tool_call_spans_with_unique_ids() -> None:
 
 @pytest.mark.asyncio
 async def test_recovers_hermes_string_arguments() -> None:
-    """Hermes commonly emits ``arguments`` as a JSON *string*, not an object."""
     text = (
         '<tool_call>\n{"name": "write_file", '
         '"arguments": "{\\"path\\": \\"x.md\\", \\"content\\": \\"hi\\"}"}\n</tool_call>'
@@ -871,7 +821,6 @@ async def test_recovers_hermes_string_arguments() -> None:
 async def test_malformed_recovered_span_flushes_as_text_and_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A span that fails to parse fails open (visible text) instead of vanishing silently."""
     text = "<tool_call>\nnot valid json at all\n</tool_call>"
     client = _fake_client([_tool_call_text_chunk(text)])
 
@@ -896,8 +845,7 @@ async def test_malformed_recovered_span_flushes_as_text_and_logs(
 async def test_unterminated_tool_call_span_flushes_as_text_and_logs(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The stream ending mid-span (truncation) must not swallow the content."""
-    text = '<tool_call>\n{"name": "search_jobs", "arguments": {}'  # never closed
+    text = '<tool_call>\n{"name": "search_jobs", "arguments": {}'
     client = _fake_client([_tool_call_text_chunk(text)])
 
     with caplog.at_level("WARNING", logger="monkeybot.providers._openai_compat"):
@@ -919,7 +867,6 @@ async def test_unterminated_tool_call_span_flushes_as_text_and_logs(
 
 @pytest.mark.asyncio
 async def test_does_not_recover_text_tool_call_when_structured_call_present() -> None:
-    """A real structured tool call must never be overridden/duplicated by text recovery."""
 
     def _structured_tool_call_chunk() -> SimpleNamespace:
         return SimpleNamespace(
@@ -962,11 +909,6 @@ async def test_does_not_recover_text_tool_call_when_structured_call_present() ->
 def _tool_call_delta_chunk(
     *, id: str | None = None, name: str | None = None, arguments: str | None = None
 ) -> SimpleNamespace:
-    """A structured tool_calls delta chunk with no `index` field at all.
-
-    Reproduces DeepSeek/Qwen-family backends proxied through OpenRouter,
-    which are known to omit `index` on tool_call deltas.
-    """
     return SimpleNamespace(
         usage=None,
         choices=[
@@ -989,13 +931,6 @@ def _tool_call_delta_chunk(
 
 @pytest.mark.asyncio
 async def test_parallel_tool_calls_without_index_do_not_collapse() -> None:
-    """Two parallel tool calls with no `index` must not merge into one slot.
-
-    Before the fix, `int(tc.index or 0)` routed every deltas-without-index
-    chunk to the same buffer slot, clobbering the first call's name/args
-    with the second's and concatenating their argument strings into invalid
-    JSON.
-    """
     chunks = [
         _tool_call_delta_chunk(id="call_a", name="search_jobs"),
         _tool_call_delta_chunk(arguments='{"keyword"'),
@@ -1038,11 +973,6 @@ async def test_parallel_tool_calls_without_index_do_not_collapse() -> None:
 
 @pytest.mark.asyncio
 async def test_parallel_tool_calls_without_index_or_id_get_unique_call_ids() -> None:
-    """Same-named parallel calls missing both `index` and `id` must not collide.
-
-    Before the fix, both fell back to the identical `anon:<name>` call_id,
-    so the second silently overwrote the first downstream (keyed by call_id).
-    """
     chunks = [
         _tool_call_delta_chunk(name="get_weather", arguments='{"city": "Boston"}'),
         _tool_call_delta_chunk(name="get_weather", arguments='{"city": "Austin"}'),
@@ -1067,14 +997,6 @@ async def test_parallel_tool_calls_without_index_or_id_get_unique_call_ids() -> 
 
 @pytest.mark.asyncio
 async def test_parallel_tool_calls_without_index_repeated_id_do_not_collapse() -> None:
-    """A host that echoes `id` on every delta for a call must not fragment it.
-
-    Before the fix, `elif tc.id or name` treated every delta still carrying
-    `id` as the start of a *new* call, so a call whose `id` repeats on its
-    argument-only continuation chunks got split across several nameless
-    slots — each dropped at emit (`if not name: continue`), losing the args
-    entirely.
-    """
     chunks = [
         _tool_call_delta_chunk(id="call_a", name="search_jobs"),
         _tool_call_delta_chunk(id="call_a", arguments='{"keyword"'),
@@ -1113,13 +1035,6 @@ async def test_parallel_tool_calls_without_index_repeated_id_do_not_collapse() -
 
 @pytest.mark.asyncio
 async def test_parallel_tool_calls_without_index_args_before_name_not_orphaned() -> None:
-    """Args arriving before a call's id/name must attach, not orphan.
-
-    Reproduces a host that streams the opening `{` of arguments before it
-    streams the function name. Before the fix, the args-only delta opened a
-    nameless fallback slot, and the later id/name delta opened a *second*
-    slot — the nameless one (holding the real args) was dropped at emit.
-    """
     chunks = [
         _tool_call_delta_chunk(arguments='{"keyword"'),
         _tool_call_delta_chunk(id="call_a", name="search_jobs"),
@@ -1147,11 +1062,6 @@ async def test_parallel_tool_calls_without_index_args_before_name_not_orphaned()
 
 @pytest.mark.asyncio
 async def test_parallel_tool_calls_without_index_both_in_one_delta() -> None:
-    """Both calls arriving in a single `delta.tool_calls` array must still separate.
-
-    Some hosts emit the whole parallel-call batch atomically in one chunk
-    rather than interleaving deltas across multiple chunks.
-    """
 
     def _chunk(tool_calls: list[SimpleNamespace]) -> SimpleNamespace:
         return SimpleNamespace(
@@ -1205,7 +1115,6 @@ async def test_parallel_tool_calls_without_index_both_in_one_delta() -> None:
 
 @pytest.mark.asyncio
 async def test_indexed_parallel_tool_calls_still_disjoint() -> None:
-    """Hosts that DO send explicit `index` must still work exactly as before."""
 
     def _chunk(index: int, *, id: str | None = None, name: str | None = None) -> SimpleNamespace:
         return SimpleNamespace(

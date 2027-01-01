@@ -1,9 +1,3 @@
-"""End-to-end registration test: computer tools reach both ``TurnContext.tools``
-(the schema advertised to the model) and ``CoreToolExecutor`` (dispatch) — the
-two places ``gateway/sse/app.py`` must register ``extra_tools`` for a tool to
-actually be usable. Mirrors ``tests/web_search/test_web_search.py``'s pattern.
-"""
-
 from __future__ import annotations
 
 import json
@@ -90,8 +84,6 @@ async def test_build_context_advertises_all_computer_tool_schemas(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_build_context_omits_computer_tools_by_default(tmp_path: Path) -> None:
-    """No extra_tools passed -> no computer_* names, matching every deployment
-    that doesn't explicitly enable computer tools."""
     agent_path = tmp_path / "AGENT.md"
     agent_path.write_text("ok\n", encoding="utf-8")
     mem = tmp_path / "memory"

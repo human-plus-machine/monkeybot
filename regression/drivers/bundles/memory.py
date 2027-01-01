@@ -1,11 +1,3 @@
-"""Outbox drain, row count, in-memory search, and shared-outbox boot.
-
-The turn loop wakes the writer on POST_TURN and never fires SESSION_END, so a
-later user message would recall before the flush. This hook awaits the drain
-during settlement. Search against an ``InMemoryPalace`` cannot go through the
-``mempalace`` CLI; the real executor still owns every other command.
-"""
-
 from __future__ import annotations
 
 import json
@@ -28,11 +20,6 @@ _SHARED_SCHEMES = ("postgresql://", "postgres://", "firestore://")
 
 
 class _SharedOutbox:
-    """Stands in for Postgres or Firestore. ``shares_outbox`` is the boot check.
-
-    ``ensure_ready`` raises before it opens the outbox when the palace is ephemeral.
-    """
-
     shares_outbox = True
 
     def outbox(self) -> Any:
@@ -61,8 +48,6 @@ def _is_mempalace_search(call: ToolCall) -> bool:
 
 
 class _PalaceSearchExecutor(_ObservedExecutor):
-    """Answer ``mempalace search`` from the in-memory palace. Delegate the rest."""
-
     def __init__(self, observed: _ObservedExecutor, memory: Any) -> None:
         super().__init__(observed._inner)
         self._memory = memory
@@ -147,7 +132,6 @@ class _MemoryBundle(Bundle):
 
 
 async def _reject_shared_ephemeral(ctx: RunCtx) -> None:
-    """Postgres/Firestore plus a temp palace raises at boot, before the turn."""
     url = _shared_db_url(ctx)
     if url is None or ctx.hook_memory is None:
         return

@@ -1,9 +1,3 @@
-"""``PRE_TURN`` hook: tell the model which branch it is on and what is already dirty.
-
-The text lands in ``## Runtime notes`` (volatile), never in the cached prefix, so git
-state can change every turn without touching the prompt cache.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -16,11 +10,8 @@ from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 
 logger = logging.getLogger(__name__)
 
-# Well under the hook manager's 2s read-hook bound, so a slow repo costs one second, not a stall.
 GIT_STATUS_TIMEOUT_S = 1.0
 _MAX_LISTED_PATHS = 5
-# These override ``git -C <workspace>`` and would report some other repo (pre-commit and
-# direnv export ``GIT_DIR``). Status is always about the workspace we were given.
 _GIT_REPO_ENV = frozenset(
     {
         "GIT_DIR",
@@ -43,7 +34,6 @@ def _display_path(raw: str) -> str:
 
 
 def format_git_status(porcelain: str) -> str | None:
-    """Render ``git status --porcelain -b`` output as one line, or ``None`` if unparseable."""
     lines = [ln for ln in porcelain.splitlines() if ln.strip()]
     if not lines or not lines[0].startswith("## "):
         return None
@@ -77,7 +67,6 @@ def format_git_status(porcelain: str) -> str | None:
 
 
 def git_workspace_env() -> dict[str, str]:
-    """Environment for a git command about a chosen directory, not the ambient repo."""
     env = {key: value for key, value in os.environ.items() if key not in _GIT_REPO_ENV}
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["LC_ALL"] = "C"
@@ -87,7 +76,6 @@ def git_workspace_env() -> dict[str, str]:
 async def git_status_note(
     workspace_root: Path, *, timeout_s: float = GIT_STATUS_TIMEOUT_S
 ) -> str | None:
-    """One-line git state of ``workspace_root``; ``None`` when not a repo, git is missing, or slow."""
     env = git_workspace_env()
     try:
         proc = await asyncio.create_subprocess_exec(
@@ -109,7 +97,6 @@ async def git_status_note(
     except TimeoutError:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        # A grandchild can keep the pipe open past the kill; never let reaping stall the turn.
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(proc.wait(), timeout=0.5)
         logger.debug("git status timed out in %s", workspace_root)
@@ -120,8 +107,6 @@ async def git_status_note(
 
 
 class GitContextHook:
-    """Registers the ``PRE_TURN`` git-state note (coding mode, main agent only)."""
-
     def register(self, manager: HookManager) -> None:
         manager.register(HookEvent.PRE_TURN, self.on_pre_turn)
 

@@ -1,5 +1,3 @@
-"""T2-OPS-04..06: sqlite span tree, subagent traceparent, and transcript records."""
-
 from __future__ import annotations
 
 import json
@@ -30,8 +28,6 @@ from testkit.history import FakeHistory
 from testkit.mcp import NoMCP
 from testkit.provider import FakeProvider
 
-# Longer than the old 8 KiB clip. A credential-shaped suffix would be stored whenever
-# the Spaces value scanner is off, and withheld when it is on.
 _LONG = "A" * 8000 + "OPS04-TAIL"
 _DELTA_TYPES = frozenset(
     {"AssistantDelta", "ToolInputDelta", "ThinkingDelta", "ThinkingBlockDelta"}
@@ -82,7 +78,6 @@ def _trace_id(db: Path, name: str) -> str:
 
 @pytest.mark.case("T2-OPS-04")
 async def test_otel_span_tree_and_secret_redaction(otel_sqlite: Path) -> None:
-    """Scripted tool turn: run → turn → llm and tool; trace id matches; tool I/O stored whole; secret keys denylisted."""
     ctx = _ctx()
     history = FakeHistory()
     provider = FakeProvider(
@@ -130,8 +125,6 @@ async def test_otel_span_tree_and_secret_redaction(otel_sqlite: Path) -> None:
     assert len(completes) == 1
     assert completes[0].trace_id == root_trace
     tool_attributes = json.loads(tool_rows[0]["attributes_json"] or "{}")
-    # Tool I/O is stored whole (no 8 KB / 4 KB clip). Secret-looking keys are dropped
-    # below. Value withholding is covered by the sqlite exporter tests.
     assert _LONG in str(tool_attributes["tool.input"])
     assert tool_attributes["tool.output"] == _LONG
     for row in rows:
@@ -146,7 +139,6 @@ async def test_task_envelope_traceparent_shares_trace_id(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The task envelope carries traceparent, and a child span on that parent shares the trace id."""
     assert _FAKE_WORKER.is_file()
     agent = tmp_path / "agent"
     agent.mkdir()
@@ -214,7 +206,6 @@ async def test_task_envelope_traceparent_shares_trace_id(
 async def test_transcript_has_manifest_and_provider_records_without_deltas(
     tmp_path: Path,
 ) -> None:
-    """Transcript has SessionManifest, provider request and response records, and no deltas."""
     writer = TranscriptWriter("ops-06", workspace_root=tmp_path, provider_records=True)
     await writer.ensure_manifest(model="fake", provider="fake")
     await writer.write_user_message(request_id="r1", content="hello")

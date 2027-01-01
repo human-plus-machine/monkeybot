@@ -1,9 +1,3 @@
-"""T2-HOOK-01..07: hook order, timeouts, and compaction settlement.
-
-Settlement is ``HookManager.drain_settlement``. These tests do not sleep.
-T2-HOOK-04 waits on the product hook timeout (2s), which abandons the hook.
-"""
-
 from __future__ import annotations
 
 import asyncio

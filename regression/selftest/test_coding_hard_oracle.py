@@ -1,7 +1,3 @@
-"""Each coding_hard scenario is solvable (a reference solution passes its assertions) and a
-do-nothing run fails them — so a live failure means the agent, not the checker.
-"""
-
 from __future__ import annotations
 
 import re

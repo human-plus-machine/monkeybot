@@ -1,5 +1,3 @@
-"""T1-SKILL-01: skill discovery keeps immediate SKILL.md folders only."""
-
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Durable scheduled agent loop records (prompt-first /loop-style automation)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -53,26 +51,20 @@ GOAL_DEFAULT_INTERVAL_MS = 5 * 60 * 1000
 GOAL_DEFAULT_MAX_TICKS = 50
 GOAL_MAX_CONSECUTIVE_ERRORS = 3
 _WAKE_TEXT_MAX = 2000
-# Prefix of every goal tick prompt; turn plumbing matches on it to re-advertise
-# ``update_goal``, so both producer and consumer must share this literal.
 GOAL_CONTINUATION_PREFIX = "[GOAL CONTINUATION · goal_id="
 
 logger = logging.getLogger(__name__)
 
 
 def resolve_now_ms(now_ms: int | None = None) -> int:
-    """Epoch milliseconds. ``None`` reads the wall clock."""
     return int(time.time() * 1000) if now_ms is None else now_ms
 
 
-class OpenGoalExistsError(ValueError):
-    """A backend rejected creation because the session already has an open goal."""
+class OpenGoalExistsError(ValueError): ...
 
 
 @dataclass(frozen=True)
 class ScheduledLoopRow:
-    """One row from the ``scheduled_loops`` table."""
-
     loop_id: str
     session_id: str
     status: str
@@ -105,8 +97,6 @@ class ScheduledLoopRow:
 
 @dataclass(frozen=True)
 class PlannedScheduledLoop:
-    """Validated values shared by scheduled-loop persistence backends."""
-
     loop_id: str
     session_id: str
     prompt: str
@@ -124,8 +114,6 @@ class PlannedScheduledLoop:
 
 @dataclass(frozen=True)
 class TickResolution:
-    """State transition produced when a claimed tick finishes."""
-
     tick_index: int
     status: str
     stop_reason: str | None
@@ -184,7 +172,6 @@ def normalize_objective(text: str) -> str:
 
 
 def planned_create(spec: ScheduledLoopCreate, *, now_ms: int) -> PlannedScheduledLoop:
-    """Validate a create spec and return insert values shared by every backend."""
     kind = _kind_field(spec.kind)
     interval_ms = _require_positive_interval_ms("new", spec.interval_ms)
     max_ticks: int | None
@@ -233,7 +220,6 @@ def planned_create(spec: ScheduledLoopCreate, *, now_ms: int) -> PlannedSchedule
 
 
 def goal_ticks_remaining(row: ScheduledLoopRow) -> int | None:
-    """Ticks left in the current budget window, or None when the row is not a budgeted goal."""
     if row.kind != KIND_GOAL or row.max_ticks is None:
         return None
     used = row.tick_index - row.budget_tick_start
@@ -265,13 +251,6 @@ def resolve_complete_tick(
     error: str | None,
     now_ms: int,
 ) -> TickResolution:
-    """Resolve a tick result.
-
-    Goals retry transient errors, pause (never complete) when the budget window
-    is used up, stay waiting when the agent parked them, and tick again
-    immediately when a wake arrived during this tick. Loops still stop on
-    ``max_ticks`` / ``max_runtime``.
-    """
     tick_index = row.tick_index + 1
     wake_during = _wake_during_tick(row)
     if error:
@@ -358,7 +337,6 @@ def _require_positive_interval_ms(loop_id: str, interval_ms: int) -> int:
 
 
 def doc_to_scheduled_loop_row(loop_id: str, data: dict[str, object]) -> ScheduledLoopRow:
-    """Map a Firestore document (or JSON blob) to :class:`ScheduledLoopRow`."""
     interval_ms = _require_positive_interval_ms(loop_id, int(cast(int, data.get("interval_ms", 0))))
     return ScheduledLoopRow(
         loop_id=loop_id,
@@ -394,8 +372,6 @@ def doc_to_scheduled_loop_row(loop_id: str, data: dict[str, object]) -> Schedule
 
 @dataclass(frozen=True)
 class ScheduledLoopCreate:
-    """Arguments for registering a new scheduled loop."""
-
     prompt: str
     interval_ms: int
     session_id: str = "loop-main"
@@ -414,7 +390,6 @@ def validate_loop_guards(
     max_runtime_ms: int | None,
     unbounded: bool,
 ) -> None:
-    """Require an explicit stop guard unless the operator opts into unbounded loops."""
     if unbounded:
         return
     if max_ticks is None and max_runtime_ms is None:
@@ -463,7 +438,6 @@ def _row_from_tuple(row: tuple[object, ...]) -> ScheduledLoopRow:
 
 
 def _try_row_from_tuple(row: tuple[object, ...]) -> ScheduledLoopRow | None:
-    """Map a SQL row, skipping (and logging) malformed records."""
     try:
         return _row_from_tuple(row)
     except ValueError as exc:
@@ -498,7 +472,6 @@ def _wake_event_block(row: ScheduledLoopRow) -> str:
 
 
 def format_tick_prompt(row: ScheduledLoopRow) -> str:
-    """Wrap the stored user prompt with tick metadata for each scheduled invocation."""
     if row.kind == KIND_GOAL:
         objective = (row.objective or row.prompt).strip()
         remaining = goal_ticks_remaining(row)
@@ -533,8 +506,6 @@ def format_tick_prompt(row: ScheduledLoopRow) -> str:
 
 
 class SQLiteScheduledLoopStore:
-    """SQLite persistence for scheduled agent loops."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -679,7 +650,6 @@ class SQLiteScheduledLoopStore:
     async def claim_tick(
         self, loop_id: str, worker_id: str, now_ms: int | None = None
     ) -> ScheduledLoopRow | None:
-        """Atomically mark a due loop as in-flight; returns None if not claimable."""
         now_ms = resolve_now_ms(now_ms)
         cursor = await self._conn.execute(
             """
@@ -699,7 +669,6 @@ class SQLiteScheduledLoopStore:
 
     @with_conn_lock
     async def release_stale_claims(self, stale_after_ms: int, now_ms: int | None = None) -> int:
-        """Reset in-flight ticks with no heartbeat after ``stale_after_ms``."""
         cutoff = resolve_now_ms(now_ms) - stale_after_ms
         cursor = await self._conn.execute(
             """
@@ -735,7 +704,6 @@ class SQLiteScheduledLoopStore:
     async def renew_tick_claim(
         self, loop_id: str, worker_id: str, now_ms: int | None = None
     ) -> bool:
-        """Extend the in-flight claim lease for a worker that is still executing a tick."""
         now_ms = resolve_now_ms(now_ms)
         cursor = await self._conn.execute(
             """
@@ -807,11 +775,6 @@ class SQLiteScheduledLoopStore:
         reason: str,
         now_ms: int | None = None,
     ) -> bool:
-        """Release claim and push next tick forward (e.g. session busy).
-
-        ``WHERE worker_id`` + ``tick_in_flight = 1`` prevents clearing a claim that
-        was stale-released and reclaimed by another worker between our read and write.
-        """
         row = await self.get(loop_id)
         if row is None or row.worker_id != worker_id or not row.tick_in_flight:
             return False
@@ -912,7 +875,6 @@ class SQLiteScheduledLoopStore:
         reason: str,
         wake_at_ms: int | None,
     ) -> bool:
-        """Park a goal without releasing an in-flight tick claim."""
         cursor = await self._conn.execute(
             """
             UPDATE scheduled_loops
@@ -933,7 +895,6 @@ class SQLiteScheduledLoopStore:
         source: str,
         now_ms: int | None = None,
     ) -> bool:
-        """Make an active or waiting goal due now. Does not clear an in-flight claim."""
         now_ms = resolve_now_ms(now_ms)
         cursor = await self._conn.execute(
             """
@@ -949,7 +910,6 @@ class SQLiteScheduledLoopStore:
 
     @with_conn_lock
     async def release_due_waits(self, now_ms: int | None = None) -> int:
-        """Flip waiting goals whose recheck time has arrived back to active."""
         now_ms = resolve_now_ms(now_ms)
         cursor = await self._conn.execute(
             """

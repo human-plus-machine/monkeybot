@@ -1,5 +1,3 @@
-"""Targeted unit tests for parallel-agent CPU and memory optimizations."""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,7 +43,6 @@ def _reference_request_bytes(
         if count_file_data:
             return _reference_json_bytes(msg.to_dict())
         d = msg.to_dict()
-        # Strip file data fields mirroring count_file_data=False
         content = []
         for b in d["content"]:
             if isinstance(b, dict) and b.get("type") == "file":

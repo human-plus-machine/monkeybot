@@ -1,5 +1,3 @@
-"""A setup failure before run_loop must not lose the user's prompt."""
-
 from __future__ import annotations
 
 import json

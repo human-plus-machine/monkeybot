@@ -1,10 +1,3 @@
-"""Bundle contract for the loop driver.
-
-A bundle owns one slice of scenario setup. ``prepare`` runs before the turn,
-``register`` adds hooks, and ``close`` releases what that bundle opened.
-Per-run state lives on :class:`RunCtx`, never on the bundle.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,14 +9,11 @@ from monkeybot.core.hooks import HookManager
 from regression.schema.scenario import Scenario
 
 
-class LoopDriverError(RuntimeError):
-    """The loop driver cannot run this scenario as written."""
+class LoopDriverError(RuntimeError): ...
 
 
 @dataclass
 class RunCtx:
-    """Locals :func:`regression.drivers.loop._run` used to keep on the stack."""
-
     scenario: Scenario
     workdir: Path
     cfg: RuntimeConfig
@@ -68,11 +58,8 @@ class RunCtx:
 
 
 class Bundle:
-    """One discovered unit. Subclasses set ``order`` and ``hooks``."""
-
     order: int = 0
     hooks: tuple[str, ...] = ()
-    # True registers after EvalHook, matching the previous verifier and task ledger.
     after_eval: bool = False
 
     async def prepare(self, ctx: RunCtx) -> None:

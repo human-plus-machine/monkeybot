@@ -1,5 +1,3 @@
-"""Tests for @ file-mention pure helpers."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -31,7 +29,6 @@ def test_detect_at_token_no_at_present() -> None:
 
 def test_detect_at_token_only_matches_current_token() -> None:
     line = "@one two"
-    # Cursor past the first token, no trailing @ under the cursor.
     assert detect_at_token(line, len(line)) is None
 
 

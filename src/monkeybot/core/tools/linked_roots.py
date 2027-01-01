@@ -1,16 +1,3 @@
-"""Live loader for project/personal linked folders & files (`links.json`).
-
-Electron writes ``links.json`` next to a workspace (e.g.
-``workspaces/<id>/links.json`` or ``personal/links.json``) and passes its path
-via ``MONKEYBOT_LINKS_FILE``. Each entry is also symlinked directly into
-``workspace/<displayName>`` so the Files tab, Terminal, and Agent all share the
-exact same root view.
-
-This store caches the parsed links by ``(mtime_ns, size)`` so adding or
-removing a linked folder in the UI takes effect on the very next tool call
-without restarting the gateway.
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +21,6 @@ class MountedLink:
 
 
 def default_links_file() -> Path | None:
-    """Return the configured ``MONKEYBOT_LINKS_FILE`` path, or ``None``."""
     raw = os.environ.get("MONKEYBOT_LINKS_FILE", "").strip()
     if not raw:
         return None
@@ -73,7 +59,6 @@ def _normalize_excludes(raw: object) -> tuple[str, ...]:
 
 
 def is_excluded(link: MountedLink, rel_posix: str) -> bool:
-    """True when ``rel_posix`` matches an exclude entry of ``link`` or sits under one."""
     if not rel_posix:
         return False
     return any(rel_posix == exc or rel_posix.startswith(f"{exc}/") for exc in link.excludes)
@@ -139,8 +124,6 @@ def _parse_links_file(path: Path) -> tuple[MountedLink, ...]:
 
 
 class LinkedRootsStore:
-    """mtime/size-cached view of ``links.json`` for one workspace."""
-
     def __init__(self, path: Path | None) -> None:
         self._path: Path | None = path
         self._stamp: tuple[int, int] | None = None
@@ -175,7 +158,6 @@ class LinkedRootsStore:
         return [link.root_path for link in self.links()]
 
     def match_absolute(self, resolved: Path) -> tuple[MountedLink, str] | None:
-        """Return ``(link, rel_posix)`` if ``resolved`` lies in an active linked root."""
         for link in self.links():
             if link.kind == "file":
                 if resolved == link.root_path:
@@ -189,7 +171,6 @@ class LinkedRootsStore:
         return None
 
     def resolve_rel(self, segments: tuple[str, ...]) -> tuple[MountedLink, Path] | None:
-        """Return ``(link, candidate)`` if ``segments`` starts with a linked display name."""
         if not segments:
             return None
         link = self.by_name().get(segments[0])
@@ -203,7 +184,6 @@ class LinkedRootsStore:
         return (link, candidate)
 
     def as_rel(self, resolved: Path) -> str | None:
-        """Map an absolute resolved path to ``<displayName>`` or ``<displayName>/<rel>``."""
         hit = self.match_absolute(resolved)
         if hit is None:
             return None
@@ -211,5 +191,4 @@ class LinkedRootsStore:
         return link.display_name if not rel_posix else f"{link.display_name}/{rel_posix}"
 
     def contains_path(self, resolved: Path) -> bool:
-        """True when ``resolved`` lies under any registered non-excluded linked root."""
         return self.match_absolute(resolved) is not None

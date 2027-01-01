@@ -1,11 +1,3 @@
-"""Minimal in-process MCP fixture server for live eval scenarios (regression/t4/scenarios/mcp/).
-
-Runs over stdio, no network calls, no extra dependencies beyond the `mcp` package
-monkeybot already depends on. Exposes one tool, one resource, and one prompt so the
-mcp/ scenarios have something CI-reachable to exercise. Wired in via
-regression/t4/agent/monkeybot_config/mcp.json under the server name "fixture".
-"""
-
 from __future__ import annotations
 
 from mcp.server import MCPServer

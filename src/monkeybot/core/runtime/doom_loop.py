@@ -1,10 +1,3 @@
-"""Doom-loop detection: repeated tool calls within one user message.
-
-Three detectors share one recovery path. A streak of identical calls (same
-name and args), a streak of the same tool failing on the same file, and a
-short cycle of identical calls (the same two or three calls repeating).
-"""
-
 from __future__ import annotations
 
 import dataclasses
@@ -23,12 +16,6 @@ logger = logging.getLogger("monkeybot.core.runtime.loop.doom_loop")
 
 
 def _effective_doom_loop_threshold() -> int:
-    """Repeated identical calls, or repeats of a short cycle, before recovery.
-
-    Default 3. Set ``DOOM_LOOP_THRESHOLD=0`` to disable. Applies whether the
-    calls succeed or fail — identical name+args with no progress is the signal.
-    The same count is how many times a cycle of two or three calls must repeat.
-    """
     raw = os.getenv("DOOM_LOOP_THRESHOLD")
     if raw is None or raw.strip() == "":
         return 3
@@ -47,7 +34,6 @@ def _tool_call_fingerprint(name: str, args: dict[str, Any]) -> str:
 
 
 def _doom_loop_texts(tool_name: str, threshold: int) -> tuple[str, str]:
-    """Return ``(error_event_text, recovery_system_note)``."""
     error = f"Doom loop detected: tool {tool_name!r} called identically {threshold} times"
     note = (
         f"[Harness] {error}. Do not repeat the same call. Explain the situation "
@@ -56,16 +42,10 @@ def _doom_loop_texts(tool_name: str, threshold: int) -> tuple[str, str]:
     return error, note
 
 
-# Longest cycle the third detector looks for. Period 1 is the identical-call streak.
 _MAX_CYCLE_PERIOD = 3
 
 
 def _repeating_cycle(recent: Sequence[str], repeats: int) -> int | None:
-    """Shortest period in 2..``_MAX_CYCLE_PERIOD`` whose block fills the tail.
-
-    The tail is the last ``period * repeats`` fingerprints. A block of one
-    distinct call is left to the identical-call detector.
-    """
     for period in range(2, _MAX_CYCLE_PERIOD + 1):
         span = period * repeats
         if len(recent) < span:
@@ -78,7 +58,6 @@ def _repeating_cycle(recent: Sequence[str], repeats: int) -> int | None:
 
 
 def _cycle_doom_loop_texts(names: Sequence[str], period: int, repeats: int) -> tuple[str, str]:
-    """Return ``(error_event_text, recovery_system_note)`` for a repeating cycle."""
     listed = ", ".join(repr(name) for name in names)
     error = f"Doom loop detected: the same {period} tool calls ({listed}) repeated {repeats} times"
     note = (
@@ -89,19 +68,10 @@ def _cycle_doom_loop_texts(names: Sequence[str], period: int, repeats: int) -> t
 
 
 _PATH_ARG_KEYS = ("path", "file_path", "file")
-# One file section inside a Codex-style patch. ``*** Move to:`` is not a second target.
 _PATCH_FILE_HEADER = re.compile(r"(?m)^\*\*\* (?:Add|Delete|Update) File: ([^\r\n]+?)\s*$")
 
 
 def _canonical_tool_path(value: str) -> str:
-    """Identity of the file a tool call targets.
-
-    Relative spellings the workspace treats as one file (``./a``, ``a/./b``,
-    ``a\\\\b``, ``a/../b``) share a streak. A leading ``/`` or ``~``, or a Windows
-    drive, stays distinct so an absolute path does not collapse into a
-    repo-relative one. ``..`` that would escape a relative path is kept, so
-    repeated escapes still group together.
-    """
     raw = value.strip()
     if not raw:
         return ""
@@ -131,7 +101,6 @@ def _canonical_tool_path(value: str) -> str:
 
 
 def _single_patch_path(patch_text: str) -> str | None:
-    """The one file a patch edits, or ``None`` when it names zero or several."""
     found: list[str] = []
     for match in _PATCH_FILE_HEADER.finditer(patch_text):
         path = _canonical_tool_path(match.group(1))
@@ -143,11 +112,6 @@ def _single_patch_path(patch_text: str) -> str | None:
 
 
 def _failing_path_key(name: str, args: dict[str, Any]) -> tuple[str, str] | None:
-    """``(tool, canonical path)`` when ``args`` target one file.
-
-    Direct path arguments win. A patch with exactly one file section counts as
-    that file, so a retry with a different hunk is still the same path.
-    """
     saw_path_arg = False
     for key in _PATH_ARG_KEYS:
         value = args.get(key)
@@ -167,7 +131,6 @@ def _failing_path_key(name: str, args: dict[str, Any]) -> tuple[str, str] | None
 
 
 def _path_doom_loop_texts(tool_name: str, path: str, count: int) -> tuple[str, str]:
-    """Return ``(error_event_text, recovery_system_note)`` for repeated failures on one path."""
     error = f"Doom loop detected: tool {tool_name!r} failed {count} times in a row on {path!r}"
     note = (
         f"[Harness] {error}. Guessing another variation of the same call is not working. "
@@ -178,40 +141,11 @@ def _path_doom_loop_texts(tool_name: str, path: str, count: int) -> tuple[str, s
 
 
 def _doom_loop_exempt_names(tools: Sequence[ToolDef]) -> frozenset[str]:
-    """Tool names marked ``doom_loop_exempt`` (identical-args polling is expected)."""
     return frozenset(t.name for t in tools if t.doom_loop_exempt)
 
 
 @dataclasses.dataclass
 class _DoomLoopTracker:
-    """Tracks consecutive identical tool calls within one user message.
-
-    Fingerprint is tool name + args. Outcome (ok vs error) does not reset the
-    streak — successful no-progress loops (e.g. repeated screenshots) must trip
-    the same guard as repeated failures.
-
-    A second detector catches the near-miss loop: the same tool failing on the same file
-    ``threshold`` times in a row even though the other arguments differ (an edit retried with a
-    slightly different ``old_string`` or hunk, or the same file spelled ``./a`` and ``a``).
-    Only failures count there. A success, or any other non-exempt call, restarts the streak.
-
-    A third detector catches a short cycle: the same two or three calls, each with
-    identical args, repeating ``threshold`` times (A-B-A-B, or A-B-C-A-B-C). Outcome
-    does not matter. A call that breaks the pattern restarts it. A run of one distinct
-    call stays with the identical-call detector.
-
-    Exempt tools are invisible to all three detectors, so polling between failures
-    does not hide the loop or trip it.
-
-    Tools in ``exempt_names`` (from ``ToolDef.doom_loop_exempt``) are ignored so
-    legitimate polling (e.g. ``loop_status``) does not force a recovery turn.
-
-    After a recovery turn is consumed, the tracker re-arms so a later streak in
-    the same user message can trigger again. While ``triggered`` is set (between
-    detection and ``consume_recovery``), further ``record`` calls are ignored so
-    the same streak cannot re-fire mid-batch.
-    """
-
     threshold: int
     exempt_names: frozenset[str] = dataclasses.field(default_factory=frozenset)
     streak_fp: str | None = None
@@ -277,8 +211,6 @@ class _DoomLoopTracker:
         self.force_no_tools = False
         self.recovery_note = None
         if force:
-            # Re-arm so a second identical streak later in this user message
-            # can trigger another recovery turn.
             self.triggered = False
             self.streak_fp = None
             self.streak_count = 0

@@ -1,5 +1,3 @@
-"""Gateway attachment upload and multimodal reply normalization tests."""
-
 from __future__ import annotations
 
 from pathlib import Path

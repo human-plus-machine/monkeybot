@@ -1,5 +1,3 @@
-"""Subagent subprocess protocol: JSON envelope and NDJSON event streaming."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,21 +30,12 @@ from monkeybot.core.runtime.events import (
 
 logger = logging.getLogger(__name__)
 
-# asyncio StreamReader defaults to 64 KiB per line. Subagents emit full
-# SystemPromptSnapshot NDJSON (AGENT.md + harness + memory INDEX.md) which
-# routinely exceeds that and used to fail with:
-#   "Separator is not found, and chunk exceed the limit"
-# Keep headroom for large tool results / snapshots on the parent←child pipe.
-SUBAGENT_STDOUT_LINE_LIMIT = 16 * 1024 * 1024  # 16 MiB
+SUBAGENT_STDOUT_LINE_LIMIT = 16 * 1024 * 1024
 
-# Prefix of the ``Error`` emitted when the child process itself dies. The parent
-# task tool matches on it to report ``exit_reason="crashed"`` — a contract, not
-# a log line.
 SUBAGENT_EXIT_ERROR_PREFIX = "subagent process exited with code"
 
 
 def _memory_storage_uri_from_dict(decoded: dict[str, Any]) -> str:
-    """Resolve memory URI from envelope fields; empty string means no memory."""
     if "memory_storage_uri" in decoded:
         uri_val = decoded["memory_storage_uri"]
         if not isinstance(uri_val, str):
@@ -62,12 +51,10 @@ def _memory_storage_uri_from_dict(decoded: dict[str, Any]) -> str:
 
 
 def default_subagent_script() -> Path:
-    """Bundled ``subagent_worker.py`` next to this module."""
     return Path(__file__).resolve().parent / "subagent_worker.py"
 
 
 def resolve_subagent_script() -> Path:
-    """Resolve worker script from ``MONKEYBOT_SUBAGENT_SCRIPT`` or the bundled default."""
     return Path(
         os.environ.get(
             "MONKEYBOT_SUBAGENT_SCRIPT",
@@ -77,28 +64,21 @@ def resolve_subagent_script() -> Path:
 
 
 def resolve_agent_project_root() -> Path:
-    """Bot project root (config, AGENT.md, data/) — not the workspace file-tool sandbox."""
     return resolve_agent_root()
 
 
 def resolve_project_path(raw: str, agent_root: Path | None = None) -> Path:
-    """Resolve a config path relative to ``agent_root`` (default: env or cwd)."""
     root = agent_root if agent_root is not None else resolve_agent_project_root()
     return resolve_agent_path(raw, root)
 
 
 def config_path_for_agent_root(agent_root: Path | None = None) -> str | None:
-    """Resolve ``monkeybot.yaml`` for ``agent_root`` without consulting cwd."""
     root = agent_root if agent_root is not None else resolve_agent_project_root()
     cfg = resolve_config_path(agent_root=root)
     return str(cfg) if cfg is not None else None
 
 
 def resolve_default_agent_md_path(agent_root: Path | None = None) -> Path:
-    """Resolve default AGENT.md for a task with no persona: env ``AGENT_MD`` → ``AGENT.md``.
-
-    Returns the first existing file. Raises if none of the candidates exist.
-    """
     root = agent_root if agent_root is not None else resolve_agent_project_root()
     raw = current_env("AGENT_MD", "").strip()
     if raw:
@@ -117,7 +97,6 @@ def resolve_task_agent_md_path(
     registry: dict[str, SubagentConfig],
     agent_root: Path | None = None,
 ) -> Path:
-    """Resolve AGENT.md for a ``task`` spawn: registry persona, else parent defaults."""
     root = agent_root if agent_root is not None else resolve_agent_project_root()
     key = (subagent_type or "").strip()
     if key:
@@ -136,15 +115,12 @@ def resolve_task_agent_md_path(
 
 
 def normalize_sqlite_db_url(db_url: str, agent_root: Path | None = None) -> str:
-    """Compatibility wrapper for the central layout resolver."""
     root = agent_root if agent_root is not None else resolve_agent_project_root()
     return resolve_sqlite_url(db_url, root)
 
 
 @dataclass(frozen=True)
 class SubagentEnvelope:
-    """Inputs forwarded to a child Python worker via stdin JSON."""
-
     task: str
     context: str
     memory_storage_uri: str
@@ -169,7 +145,6 @@ class SubagentEnvelope:
     """Declarative tool scope from the persona config (ALL_TOOLS = unrestricted)."""
 
     def to_json(self) -> str:
-        """Serialize to a compact JSON object for stdin (UTF-8)."""
         payload: dict[str, Any] = {
             "task": self.task,
             "context": self.context,
@@ -203,7 +178,6 @@ class SubagentEnvelope:
 
     @classmethod
     def from_json(cls, raw: str) -> SubagentEnvelope:
-        """Parse and validate envelope JSON."""
         try:
             decoded: Any = json.loads(raw)
         except json.JSONDecodeError as exc:
@@ -292,18 +266,6 @@ async def spawn_subagent(
     subprocess_exec: Callable[..., Awaitable[asyncio.subprocess.Process]] | None = None,
     extra_env: dict[str, str] | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Run ``script`` under ``python -u``, stream NDJSON stdout as ``AgentEvent`` values.
-
-    Stdout lines are UTF-8 NDJSON. Each line is appended to ``progress.jsonl`` under
-    ``scratch_dir``. Parse failures yield :class:`Error` and continue.
-
-    The stdout ``StreamReader`` uses :data:`SUBAGENT_STDOUT_LINE_LIMIT` (not asyncio's
-    default 64 KiB) so large NDJSON events (e.g. ``SystemPromptSnapshot``) do not fail
-    with ``Separator is not found, and chunk exceed the limit``.
-
-    After the process exits with code 0, writes ``output.json`` with
-    ``event_to_json`` of the last successfully parsed event.
-    """
     scratch_dir.mkdir(parents=True, exist_ok=True)
     progress_path = scratch_dir / "progress.jsonl"
 
@@ -339,8 +301,6 @@ async def spawn_subagent(
             try:
                 line_b = await stdout.readline()
             except ValueError as exc:
-                # LimitOverrunError is surfaced as ValueError with this message when a
-                # single NDJSON line has no newline within the StreamReader limit.
                 msg = str(exc)
                 logger.warning(
                     "subagent NDJSON line exceeded pipe limit %s",
@@ -400,7 +360,6 @@ async def _default_subprocess_exec(
     *cmd: str | bytes,
     extra_env: dict[str, str] | None = None,
 ) -> asyncio.subprocess.Process:
-    """Spawn with ``PYTHONUNBUFFERED=1``; CLI also uses ``python -u``."""
     env = dict(os.environ)
     if extra_env:
         env.update(extra_env)

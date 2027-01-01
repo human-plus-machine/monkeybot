@@ -1,5 +1,3 @@
-"""Google Cloud Storage :class:`WorkspaceStorage` (``google-cloud-storage``)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +11,6 @@ _log = logging.getLogger(__name__)
 
 
 class GCSWorkspaceStorage:
-    """Object-prefix layout: ``gs://bucket/{prefix}/{path}``."""
-
     def __init__(self, bucket: str, prefix: str = "") -> None:
         from google.cloud.storage import Client
 

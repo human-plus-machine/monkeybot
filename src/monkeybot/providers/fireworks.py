@@ -1,25 +1,3 @@
-"""Fireworks AI provider via the OpenAI-compatible Chat Completions API.
-
-Serverless open-weight models — see https://fireworks.ai/models.
-Same OpenAI-compat wire format as NVIDIA/HuggingFace/Ollama.
-
-Configuration (environment variables or ``monkeybot.yaml``):
-
-- ``FIREWORKS_API_KEY`` (**required**) — get one at
-  https://fireworks.ai/account/api-keys
-- ``FIREWORKS_BASE_URL`` — OpenAI-compat base host (default:
-  ``https://api.fireworks.ai/inference/v1``)
-- ``model.name`` — model id passed to the API (e.g.
-  ``accounts/fireworks/models/llama-v3p3-70b-instruct``)
-- ``model.temperature`` — sampling temperature (default: ``0.7``; YAML-only)
-- ``model.max_tokens`` — max output tokens (default: ``60000``; YAML-only)
-
-Install the required extra::
-
-    uv sync --extra fireworks
-    # or: pip install "monkeybot[fireworks]"
-"""
-
 from __future__ import annotations
 
 import os
@@ -43,11 +21,6 @@ _DEFAULT_BASE_URL = "https://api.fireworks.ai/inference/v1"
 
 
 class FireworksProvider:
-    """Fireworks-hosted models via the OpenAI-compatible endpoint.
-
-    Requires ``monkeybot[fireworks]`` (``openai`` + ``tiktoken``) and ``FIREWORKS_API_KEY``.
-    """
-
     @property
     def name(self) -> str:
         return "fireworks"
@@ -89,8 +62,6 @@ class FireworksProvider:
         thinking_budget: int | None = None,
         hints: ProviderCallHints | None = None,
     ) -> int:
-        # ponytail: tiktoken estimate, models here aren't GPT — swap for the
-        # usage echo on /chat/completions if the drift matters.
         return await count_input_tokens_tiktoken(
             messages,
             tools,
@@ -102,7 +73,6 @@ class FireworksProvider:
         )
 
     async def warm_connection(self) -> None:
-        """Open the cached client's socket with a models list, not a completion."""
         await warm_openai_compat_connection(
             base_url=self._base_url,
             api_key=self._api_key,

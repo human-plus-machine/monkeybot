@@ -1,14 +1,3 @@
-"""T3-GW-01: a T3a trajectory cassette, replayed through the gateway, equals a golden stream.
-
-The cassette is the provider side of one recorded turn: a tool call, then the final
-text. The gateway runs for real around it (session, bus, SSE framing, the real
-``todo_list`` tool), so the committed bytes in ``regression/t3/sse/cassette_turn.sse``
-change only when the harness changes what it puts on the wire.
-
-``--update-golden`` rewrites the golden (refused when ``CI`` is set). The cassette is built
-here, so the golden has one source: this file.
-"""
-
 from __future__ import annotations
 
 import json
@@ -31,7 +20,6 @@ _REPLY = "Added the todo."
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A replay that tries to open a connection fails loudly."""
 
     def refuse(self: socket.socket, address: object) -> NoReturn:
         raise AssertionError(f"replay tried to connect to {address!r}")

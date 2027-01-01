@@ -1,5 +1,3 @@
-"""Tests for CLI OpenSandbox lifecycle helpers."""
-
 from __future__ import annotations
 
 from monkeybot_cli.opensandbox_lifecycle import (

@@ -1,5 +1,3 @@
-"""Tests for :mod:`monkeybot.core.runtime.provider_stream_mapper`."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import Done, TextDelta, ThinkingDelta, ToolCall, ToolInputDelta
@@ -55,11 +53,6 @@ def test_mapper_tool_input_delta_and_done() -> None:
 
 
 def test_mapper_closes_text_before_thinking_and_supports_reentry() -> None:
-    """OpenAI-compat can emit TextDelta then ThinkingDelta from one chunk.
-
-    Starting thinking must end the open text block (LIFO), and a later text
-    delta must be allowed to open a fresh text block after thinking closes.
-    """
     m = ProviderStreamMapper("r1")
     text1 = m.map(TextDelta(text="hello"))
     assert [type(e).__name__ for e in text1] == [

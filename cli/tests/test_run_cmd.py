@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot run`` agent-root resolution."""
-
 from __future__ import annotations
 
 import argparse
@@ -27,13 +25,12 @@ def test_run_run_derives_agent_root_from_off_tree_config(
     (cfg_dir / "monkeybot.yaml").write_text(
         "model:\n  provider: gemini\n  name: test\n", encoding="utf-8"
     )
-    # Agent-local venv so resolve_runtime_python selects the "venv" source.
     venv_bin = agent / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
     venv_py = venv_bin / "python"
     venv_py.write_text("stub", encoding="utf-8")
 
-    monkeypatch.chdir(tmp_path)  # no .env here, so load_agent_dotenv is a no-op
+    monkeypatch.chdir(tmp_path)
 
     captured: dict[str, object] = {}
 
@@ -52,7 +49,6 @@ def test_run_run_derives_agent_root_from_off_tree_config(
         code = run_run(args)
 
     assert code == 0
-    # Gateway launched from the agent root derived from --config, not the shell cwd.
     assert Path(captured["cwd"]).resolve() == agent.resolve()
     assert captured["cmd"][0] == str(venv_py.resolve())
 
@@ -141,7 +137,6 @@ def _wait_ready(proc: subprocess.Popen[bytes], *, timeout: float = 8.0) -> str:
 
 
 def _ready_then_sleep(setup: str = "") -> str:
-    """Install handlers *before* the ready marker so SIGTERM cannot race."""
     return (
         "import sys, time;" + setup + "sys.stdout.write('ready\\n');"
         "sys.stdout.flush();"
@@ -151,7 +146,6 @@ def _ready_then_sleep(setup: str = "") -> str:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal forwarding")
 def test_run_gateway_process_forwards_sigterm() -> None:
-    """SIGTERM on the CLI shim must reach uvicorn, not just kill the shim."""
     inner = _ready_then_sleep(
         "import signal; signal.signal(signal.SIGTERM, lambda *_: sys.exit(42));"
     )
@@ -202,7 +196,6 @@ def test_run_gateway_process_kills_child_that_ignores_sigterm() -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal forwarding")
 def test_run_gateway_process_does_not_double_signal_on_popen_race() -> None:
-    """A signal during Popen must be forwarded exactly once on catch-up."""
     inner = _ready_then_sleep("import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN);")
     signal_calls: list[int] = []
     real_popen = subprocess.Popen
@@ -252,7 +245,6 @@ def test_run_gateway_process_waits_for_graceful_shutdown() -> None:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal forwarding")
 def test_run_gateway_process_sigterm_kills_grandchild() -> None:
-    """``uv run python`` is a grandchild; SIGTERM must not orphan it."""
     leaf = (
         "import os, sys, time;"
         "sys.stdout.write(f'ready {os.getpid()}\\n');"

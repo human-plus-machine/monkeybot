@@ -1,5 +1,3 @@
-"""Tests for the Gemini Live realtime provider adapter."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -177,9 +175,7 @@ class TestGeminiLiveEventMapping:
             and e.args == {"city": "NYC"}
             for e in events
         )
-        # Tool calls without turn_complete still synthesize an assistant boundary.
         assert any(isinstance(e, RealtimeTurnBoundary) and e.role == "assistant" for e in events)
-        # Tool-only messages should not emit RealtimeDone (that waits for turn_complete).
         assert not any(isinstance(e, RealtimeDone) for e in events)
 
     async def test_tool_call_with_json_args_string(self) -> None:

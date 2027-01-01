@@ -1,12 +1,3 @@
-"""Keyed T5 baseline lookup.
-
-The key is ``<suite>[@<config>]__<provider>__<model>.json`` under
-``regression/t5/baselines/``. A missing file is no baseline. A file for a
-different suite, config, provider, or model is never read. Only
-``write_baseline`` creates or replaces a file, and only ``--update-baseline``
-calls it.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +14,6 @@ def baseline_filename(
     model: str,
     config: str | None = None,
 ) -> str:
-    """``coding_hard__ollama-cloud__glm-5.3-flash.json``, or ``drift@verifier-judge__…``."""
     head = _segment(suite, "suite")
     if config:
         head = f"{head}@{_segment(config, 'config')}"
@@ -49,7 +39,6 @@ def lookup(
     *,
     directory: Path | None = None,
 ) -> dict[str, Any] | None:
-    """The baseline for this exact key, or ``None`` when the file is absent or mislabeled."""
     path = baseline_path(suite, provider, model, config, directory=directory)
     if not path.is_file():
         return None
@@ -67,7 +56,6 @@ def lookup(
 
 
 def scenario_counts(document: dict[str, Any] | None, scenario_id: str) -> tuple[int, int] | None:
-    """``(passed, runs)`` for one scenario, or ``None`` when this baseline does not have it."""
     if document is None:
         return None
     scenarios = document.get("scenarios")
@@ -107,7 +95,6 @@ def baseline_document(
 
 
 def write_baseline(path: Path, document: dict[str, Any]) -> None:
-    """Write one baseline file. Callers other than ``--update-baseline`` must not call this."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 

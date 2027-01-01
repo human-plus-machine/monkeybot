@@ -1,5 +1,3 @@
-"""Anthropic Claude on Vertex AI (ADC)."""
-
 from __future__ import annotations
 
 import logging
@@ -30,8 +28,6 @@ _log = logging.getLogger(__name__)
 
 
 class VertexClaudeProvider:
-    """Claude on Vertex AI — ADC, no ``ANTHROPIC_API_KEY``."""
-
     @property
     def name(self) -> str:
         return "vertex-claude"
@@ -175,7 +171,6 @@ class VertexClaudeProvider:
             yield event
 
     def _sdk_client(self) -> Any:
-        """One Vertex Claude client for this project and region."""
         from anthropic import AsyncAnthropicVertex  # noqa: PLC0415
 
         from monkeybot.providers._sdk_client import cached_sdk_client, sdk_env
@@ -185,6 +180,5 @@ class VertexClaudeProvider:
         return cached_sdk_client(
             ("vertex-claude", project_id, region),
             lambda: AsyncAnthropicVertex(project_id=project_id, region=region),
-            # ANTHROPIC_VERTEX_BASE_URL is read by the constructor.
             fingerprint=sdk_env("ANTHROPIC_VERTEX_"),
         )

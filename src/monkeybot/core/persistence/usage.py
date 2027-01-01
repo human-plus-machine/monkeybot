@@ -1,5 +1,3 @@
-"""SQLite-backed usage store."""
-
 from __future__ import annotations
 
 import asyncio
@@ -20,8 +18,6 @@ from monkeybot.core.persistence.usage_buckets import sqlite_bucket_sql
 
 
 class SQLiteUsageStore:
-    """Insert ``turn_usage`` rows and compute summaries."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -47,7 +43,6 @@ class SQLiteUsageStore:
         context_json: str | None = None,
         provider: str = "",
     ) -> None:
-        """Persist one usage row at ``created_at`` = now (ms)."""
         now_ms = int(time.time() * 1000)
         await self._conn.execute(
             """
@@ -85,7 +80,6 @@ class SQLiteUsageStore:
         thread_id: str | None = None,
         since_ms: int | None = None,
     ) -> UsageSummary:
-        """Aggregate totals over matching rows."""
         clauses: list[str] = []
         params: list[object] = []
         if thread_id is not None:
@@ -181,7 +175,6 @@ class SQLiteUsageStore:
         *,
         bucket: UsageGranularity = "day",
     ) -> UsageBreakdown:
-        """Aggregate usage by model, UTC day, and (time bucket × model)."""
         where_sql, params = self._since_clause(since_ms)
         agg = """
                 COUNT(*) AS turns,

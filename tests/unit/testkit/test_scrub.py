@@ -1,5 +1,3 @@
-"""Scrubber coverage for headers, key prefixes, project ids, and secret env values."""
-
 from __future__ import annotations
 
 from testkit.scrub import REDACTED, scrub

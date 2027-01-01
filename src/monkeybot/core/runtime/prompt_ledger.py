@@ -1,14 +1,3 @@
-"""Estimate the next prompt size from the last provider-reported count.
-
-A real count runs on the first call of a request, after a history or tool-list
-change, and whenever the estimate cannot say which side of a pressure bar the
-prompt is on. Every accepted response replaces the anchor, so the error covers
-one turn of new text and cannot accumulate. A failed count uses
-``fallback_tokens`` instead of aborting the turn. ``note_fallback`` checks the
-provider's later report against that guess, and a report within half to twice
-the guess becomes the anchor.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -46,7 +35,6 @@ def _messages_chars(messages: Sequence[Message]) -> int:
 
 
 def _tools_fingerprint(tools: Sequence[ToolDef]) -> tuple[str, int]:
-    """Return ``(sha256[:16], serialized_char_len)`` with a single JSON pass."""
     if not tools:
         return hashlib.sha256(b"[]").hexdigest()[:16], 0
     payload = [tool.to_model_schema() for tool in tools]
@@ -55,7 +43,6 @@ def _tools_fingerprint(tools: Sequence[ToolDef]) -> tuple[str, int]:
 
 
 def request_chars(messages: Sequence[Message], tools: Sequence[ToolDef]) -> int:
-    """Character size of one provider request. ``len`` work, no tokenizer."""
     total = _messages_chars(messages)
     if tools:
         payload = [tool.to_model_schema() for tool in tools]
@@ -69,8 +56,6 @@ def _tools_hash(tools: Sequence[ToolDef]) -> str:
 
 @dataclass(frozen=True, kw_only=True)
 class PromptSizeDecision:
-    """Whether the next preflight can skip ``count_input_tokens``."""
-
     tokens: int
     needs_count: bool
     lo: int
@@ -78,8 +63,6 @@ class PromptSizeDecision:
 
 
 class PromptTokenLedger:
-    """One request's prompt-size anchor and the band around the next estimate."""
-
     def __init__(self) -> None:
         self.anchor_tokens: int | None = None
         self.anchor_output_tokens: int = 0
@@ -92,12 +75,10 @@ class PromptTokenLedger:
         self._pending_hi: int | None = None
 
     def drop_if_tools_changed(self, tools: Sequence[ToolDef]) -> None:
-        """Drop the anchor when the tool list is no longer the one that was counted."""
         if self.trusted and _tools_hash(tools) != self._anchor_tools:
             self.invalidate()
 
     def invalidate(self) -> None:
-        """Drop the anchor. The next preflight counts for real."""
         self.anchor_tokens = None
         self.anchor_output_tokens = 0
         self.anchor_chars = 0
@@ -114,7 +95,6 @@ class PromptTokenLedger:
         *,
         window_tokens: int,
     ) -> PromptSizeDecision:
-        """Return an estimate, or ask for a real count when the anchor cannot be used."""
         self.last_preflight_was_real = False
         self._pending_real = None
         self._pending_lo = None
@@ -150,12 +130,6 @@ class PromptTokenLedger:
         messages: Sequence[Message],
         tools: Sequence[ToolDef],
     ) -> int:
-        """Local size when ``count_input_tokens`` fails.
-
-        A trusted anchor with the same tool list keeps the point estimate, even
-        when the change is large or a pressure bar sits in the band. Otherwise
-        the whole request is sized at three characters per token.
-        """
         tools_hash, tools_chars = _tools_fingerprint(tools)
         chars = _messages_chars(messages) + tools_chars
         anchor = self.anchor_tokens
@@ -167,26 +141,18 @@ class PromptTokenLedger:
         return math.ceil(chars / PROMPT_ESTIMATE_CHARS_PER_TOKEN)
 
     def note_real_count(self, tokens: int) -> None:
-        """Remember a count that was just performed, for the trust check on the reply."""
         self.last_preflight_was_real = True
         self._pending_real = tokens
         self._pending_lo = None
         self._pending_hi = None
 
     def note_estimate(self, decision: PromptSizeDecision) -> None:
-        """Remember the band a skipped count committed to, for the self-check."""
         self.last_preflight_was_real = False
         self._pending_real = None
         self._pending_lo = decision.lo
         self._pending_hi = decision.hi
 
     def note_fallback(self, tokens: int) -> None:
-        """Remember a local estimate used because the provider count failed.
-
-        The reply is checked against this guess with the same half-to-twice
-        band as a real count. ``last_preflight_was_real`` stays false so a
-        guess is not recorded as a provider count.
-        """
         self.last_preflight_was_real = False
         self._pending_real = tokens
         self._pending_lo = None
@@ -200,12 +166,6 @@ class PromptTokenLedger:
         messages: Sequence[Message],
         tools: Sequence[ToolDef],
     ) -> None:
-        """Accept the provider's prompt size when it agrees with the preflight.
-
-        A missing report, a real count or fallback the report disagrees with, or
-        an estimate the report falls outside of, drops the anchor for the rest
-        of the request until a later count is confirmed.
-        """
         if prompt_tokens < 1:
             self.invalidate()
             return
@@ -225,10 +185,6 @@ class PromptTokenLedger:
         self.invalidate()
 
     def post_batch_tokens(self, window_tokens: int) -> int | None:
-        """Prompt size plus the reply just produced, when no tier bar sits between them.
-
-        ``None`` means the caller should count the history for real.
-        """
         if not self.trusted or self.anchor_tokens is None or window_tokens <= 0:
             return None
         low = self.anchor_tokens
@@ -260,7 +216,6 @@ def _within_trust(reported: int, counted: int) -> bool:
 
 
 def _band_contains_tier_bar(lo: int, hi: int, window_tokens: int) -> bool:
-    """True when a pressure bar lies inside the closed interval ``lo..hi``."""
     for ratio in _TIER_RATIOS:
         bar = window_tokens * ratio
         if lo <= bar <= hi:
@@ -269,7 +224,6 @@ def _band_contains_tier_bar(lo: int, hi: int, window_tokens: int) -> bool:
 
 
 def _opens_across_tier_bar(low: int, high: int, window_tokens: int) -> bool:
-    """True when ``low`` and ``high`` are on different sides of a pressure bar."""
     for ratio in _TIER_RATIOS:
         bar = window_tokens * ratio
         if low < bar <= high:

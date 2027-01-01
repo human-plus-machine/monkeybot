@@ -1,5 +1,3 @@
-"""Tests for the ``wsp.memory_guard`` process-tree RSS cap."""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,14 +20,12 @@ from monkeybot.core.tools.memory_guard import (
 from monkeybot.core.tools.terminal import TerminalExecutor
 
 _MIB = 1024 * 1024
-# Allocate and touch ~200 MiB, then wait to be killed.
 _HOG = "b = bytearray(200 * 1024 * 1024)\nimport time\ntime.sleep(20)\n"
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="process groups / ps")
 
 
 def _table() -> ProcessTable:
-    # 1 -> 10 -> 11, 1 -> 20 (unrelated)
     return {
         1: Proc(0, 5 * _MIB, pgid=1),
         10: Proc(1, 30 * _MIB, pgid=10),
@@ -55,7 +51,7 @@ def test_over_limit_picks_the_largest_process() -> None:
 def test_tree_usage_skips_zombies_and_excluded_but_keeps_reparented_group() -> None:
     table = _table()
     table[12] = Proc(10, 400 * _MIB, pgid=10, zombie=True)
-    table[13] = Proc(1, 70 * _MIB, pgid=10)  # double-forked: parent is init, group is ours
+    table[13] = Proc(1, 70 * _MIB, pgid=10)
     assert sorted(tree_usage(10, table)) == [(10, 30 * _MIB), (11, 90 * _MIB), (13, 70 * _MIB)]
     assert sorted(tree_usage(10, table, exclude={11})) == [(10, 30 * _MIB), (13, 70 * _MIB)]
     kill = over_limit(10, 90 * _MIB, table, exclude={11})
@@ -84,7 +80,7 @@ async def test_guard_kills_a_slow_dying_process_once(monkeypatch: pytest.MonkeyP
     def table() -> ProcessTable:
         nonlocal polls
         polls += 1
-        return _table()  # pid 11 never leaves: it is still tearing down
+        return _table()
 
     await asyncio.wait_for(
         guard_process_tree(
@@ -124,7 +120,7 @@ async def test_guard_survives_permission_error(monkeypatch: pytest.MonkeyPatch) 
         ),
         timeout=2,
     )
-    assert calls == [11]  # tried once, then left alone; the guard kept running
+    assert calls == [11]
 
 
 @pytest.mark.asyncio
@@ -202,7 +198,6 @@ async def test_execute_under_limit_is_untouched() -> None:
     )
     assert result.exit_code == 0
     assert "memory guard" not in result.stderr
-    # The guard task is gone once execute returns.
     assert not [t for t in asyncio.all_tasks() if t.get_name().startswith("memory-guard-")]
 
 
@@ -218,7 +213,7 @@ async def test_background_job_over_limit_is_killed_and_noted(tmp_path: Path) -> 
         memory_poll_seconds=0.2,
     )
     payload = await poll_background_job(executor, job.job_id, wait_seconds=15, cursor=0)
-    assert payload["status"] == "killed"  # the guard killed the job's own process
+    assert payload["status"] == "killed"
     assert payload["ok"] is False
     assert payload["exit_code"] != 0
     assert "[memory guard] killed pid" in payload["new_output"]

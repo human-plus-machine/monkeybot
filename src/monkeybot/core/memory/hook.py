@@ -1,5 +1,3 @@
-"""Memory hook: enqueue is owned by history; this hook does L2 recall and writer drain."""
-
 from __future__ import annotations
 
 import logging
@@ -21,19 +19,12 @@ _DRAIN_TIMEOUT_S = 5.0
 
 
 def _wake_lines(raw: object) -> list[str]:
-    """Wake-up lines already on the context. Anything else means nothing to skip."""
     if not isinstance(raw, list):
         return []
     return [line for line in raw if isinstance(line, str)]
 
 
 class MemoryHook:
-    """Wire MemPalace read/drain to :class:`HookManager` events.
-
-    Automatic ingest happens when chat history is committed (see ``ingest.py``).
-    This hook injects L2 workspace recall and wakes the per-agent writer.
-    """
-
     def __init__(self, subsystem: Any) -> None:
         self._memory = subsystem
 

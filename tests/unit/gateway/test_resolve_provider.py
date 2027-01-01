@@ -1,5 +1,3 @@
-"""Gateway provider resolution via get_provider_config."""
-
 from __future__ import annotations
 
 import pytest

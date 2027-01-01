@@ -1,5 +1,3 @@
-"""Inspector enforcing ``writable_paths`` globs when a scoped mode permits narrow file writes."""
-
 from __future__ import annotations
 
 import re
@@ -45,8 +43,6 @@ def _extract_write_targets(call: InspectorToolCall) -> list[str]:
 
 
 class WritablePathsInspector:
-    """Restricts write targets to ``ctx.tool_scope.writable_paths`` when non-empty."""
-
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
         patterns = ctx.tool_scope.writable_paths
         if not patterns:

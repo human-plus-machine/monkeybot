@@ -1,5 +1,3 @@
-"""Attachment-related tool definitions."""
-
 from __future__ import annotations
 
 from monkeybot.core.types.types_tools import ToolDef

@@ -1,5 +1,3 @@
-"""monkeybot new — scaffold a bot workspace."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def _prompt_single(
     default_key: str,
     noun: str = "provider",
 ) -> str:
-    """Numbered single-select; Enter keeps default_key."""
     print(title)
     default_idx = 1
     for i, choice in enumerate(choices, start=1):
@@ -56,7 +53,6 @@ def _prompt_single(
             return choices[idx - 1].key
         print(f"  invalid number; using {default_key}", file=sys.stderr)
         return default_key
-    # Allow typing the key / alias directly
     for choice in choices:
         if raw.lower() == choice.key.lower():
             return choice.key
@@ -65,7 +61,6 @@ def _prompt_single(
 
 
 def _prompt_multi(choices: tuple[ExtraChoice, ...], *, title: str) -> list[str]:
-    """Numbered multi-select (comma-separated). Enter = none."""
     if not choices:
         return []
     print(title)
@@ -108,7 +103,6 @@ def _prompt_multi(choices: tuple[ExtraChoice, ...], *, title: str) -> list[str]:
 
 
 def _resolve_extras_from_args(with_args: list[str] | None) -> tuple[list[str], list[str]]:
-    """Return (extras, unknown_tokens)."""
     extras: list[str] = []
     unknown: list[str] = []
     seen: set[str] = set()
@@ -119,7 +113,6 @@ def _resolve_extras_from_args(with_args: list[str] | None) -> tuple[list[str], l
                 continue
             normalized = normalize_extra_token(token)
             if normalized is None:
-                # fake maps to None — treat as skip only if token is fake
                 if token.lower() in {"fake"}:
                     continue
                 unknown.append(token)
@@ -171,7 +164,6 @@ def run_new_command(args: argparse.Namespace) -> int:
             )
         if model is None:
             model = _prompt_line(f"Model name [{_DEFAULT_MODEL}]: ").strip() or _DEFAULT_MODEL
-        # Only prompt for optional deps when --with was not already given.
         if not extras:
             more_providers = additional_provider_extra_choices(provider)
             extras.extend(

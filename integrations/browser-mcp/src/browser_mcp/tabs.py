@@ -1,11 +1,3 @@
-"""Per-tab registry, aliases, and session-routed handles for browser-mcp.
-
-The daemon holds one focused CDP session. Reads can address any tab via a
-cached ``session_id`` (or a Playwright page object) without calling
-``switch_tab``. Actions focus first because headed Chrome throttles timers and
-pauses rendering in background tabs.
-"""
-
 from __future__ import annotations
 
 import json
@@ -19,8 +11,6 @@ from typing import Any
 
 _ALIAS_RE = re.compile(r"^[a-z][a-z0-9_-]{0,23}$")
 _CHROME_INTERNAL = ("chrome://", "chrome-untrusted://", "devtools://", "chrome-extension://")
-# Chrome: "Session with given id not found". Monkeyapp's flatten CDP bridge:
-# "unknown session" when the harness still holds a detached sessionId.
 _SESSION_GONE_MARKERS = ("session with given id", "unknown session")
 logger = logging.getLogger(__name__)
 _SINGLE_TAB_MARKERS = (
@@ -62,21 +52,16 @@ _TAB_LIMIT_ACTION = (
 )
 
 
-class UnknownTabError(LookupError):
-    """Raised when ``tab`` is not an alias or target id in the registry."""
+class UnknownTabError(LookupError): ...
 
 
 class TabLimitError(RuntimeError):
-    """Opening another agent-controlled tab would exceed ``BROWSER_MCP_MAX_TABS``."""
-
     def __init__(self, payload: dict[str, Any]) -> None:
         super().__init__(payload.get("error", "tab_limit_reached"))
         self.payload = payload
 
 
 class SingleTabBackendError(RuntimeError):
-    """The backend cannot create additional targets (in-app Spaces, etc.)."""
-
     def __init__(self, message: str = "this browser backend supports a single tab") -> None:
         super().__init__(message)
 
@@ -108,7 +93,6 @@ def _session_gone(exc: BaseException) -> bool:
 
 
 def is_missing_page_error(exc: BaseException) -> bool:
-    """True when CDP has no live page (empty tabs). Fail-closed on unknown session."""
     return "no page target" in str(exc).lower()
 
 
@@ -169,7 +153,6 @@ def _decode_unserializable_js_value(value: str) -> Any:
 
 
 def runtime_value(response: dict[str, Any], expression: str) -> Any:
-    """Decode a CDP ``Runtime.evaluate`` result dict (not a private harness helper)."""
     result = response.get("result", {}) if isinstance(response, dict) else {}
     details = response.get("exceptionDetails") if isinstance(response, dict) else None
     if not isinstance(result, dict):
@@ -223,8 +206,6 @@ class TabState:
 
 
 class TabHandle:
-    """Evaluate / navigate against one tab. Focused handles use ``helpers.js`` as today."""
-
     def __init__(self, helpers: Any, state: TabState | None, *, focused: bool) -> None:
         self.helpers = helpers
         self.state = state
@@ -569,7 +550,6 @@ class TabRegistry:
     def remember_created(
         self, helpers: Any, *, opened_by_agent: bool, alias: str | None = None
     ) -> TabState:
-        """Refresh and return the newest target, marking it agent-opened if asked."""
         before = set(self._tabs)
         self.refresh(helpers)
         created = [s for tid, s in self._tabs.items() if tid not in before]
@@ -603,7 +583,6 @@ class TabRegistry:
 
 
 def registry() -> TabRegistry:
-    """Tab registry for the chat bound on this thread, else the shared one."""
     from browser_mcp import chat_context
 
     return chat_context.active_registry()

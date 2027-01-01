@@ -1,5 +1,3 @@
-"""CI gate: no new ``os.environ.get`` / ``os.getenv`` of ``ENV_MAP`` keys outside allowlisted modules."""
-
 from __future__ import annotations
 
 import re
@@ -10,7 +8,6 @@ from monkeybot.core.config.runtime_env import ENV_MAP
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _SRC = _REPO_ROOT / "src" / "monkeybot"
 
-# Subprocess transport / pin capture. In-process readers must use current_env / env_value.
 _ALLOWED = frozenset(
     {
         _SRC / "core" / "config" / "snapshot.py",

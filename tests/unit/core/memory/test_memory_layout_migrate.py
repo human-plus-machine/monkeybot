@@ -1,5 +1,3 @@
-"""Tests for data/memory → memory layout migration."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -76,12 +74,10 @@ def test_migrate_skips_when_both_dirs_exist_with_real_notes(tmp_path: Path) -> N
     assert result["action"] == "skipped_both_exist"
     assert (agent / "memory" / "keep.md").read_text() == "new\n"
     assert (agent / "data" / "memory" / "INDEX.md").is_file()
-    # yaml still gets rewritten
     assert result["yaml_updated"] is True
 
 
 def test_migrate_merges_when_dest_is_scaffold_only(tmp_path: Path) -> None:
-    """Re-running init creates empty memory/; migration should merge legacy notes."""
     agent = tmp_path / "default"
     _write_agent(agent)
     mem = agent / "memory"
@@ -124,7 +120,6 @@ def test_migrate_all_default_only_include(tmp_path: Path, monkeypatch: pytest.Mo
     found = discover_local_agent_roots()
     assert {p.name for p in found} == {"alpha", "beta"}
 
-    # Default: only the included agent is migrated.
     results = migrate_all_local_agent_memory_layouts(include=outside)
     by_name = {Path(r["agent_root"]).name: r for r in results}
     assert set(by_name) == {"outside-agent"}

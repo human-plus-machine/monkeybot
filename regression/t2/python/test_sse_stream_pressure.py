@@ -1,5 +1,3 @@
-"""T2-GW-06, T2-GW-07, and T2-GW-21 against the in-process session bus."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +21,6 @@ def _bus(gateway: GatewaySession, session_id: str):
 
 @pytest.mark.case("T2-GW-06")
 async def test_replay_overflow_does_not_invent_ids() -> None:
-    """Past SSE_REPLAY_MAX, a reconnect replays surviving ids and skips the gap."""
     async with open_gateway(script=_HELLO, env={"SSE_REPLAY_MAX": "2"}) as gateway:
         await gateway.create_session("pressure-06")
         async with listening(gateway, "pressure-06") as reader:
@@ -56,7 +53,6 @@ async def test_replay_overflow_does_not_invent_ids() -> None:
 
 @pytest.mark.case("T2-GW-07")
 async def test_nested_lane_flood_keeps_parent_turn_complete() -> None:
-    """More than 256 nested frames do not drop the parent TurnComplete from replay."""
     async with open_gateway(script=_HELLO) as gateway:
         await gateway.create_session("pressure-07")
         bus = _bus(gateway, "pressure-07")
@@ -85,7 +81,6 @@ async def test_nested_lane_flood_keeps_parent_turn_complete() -> None:
 
 @pytest.mark.case("T2-GW-21")
 async def test_slow_subscriber_does_not_block_the_producer() -> None:
-    """A subscriber that never reads still lets the turn finish, and its queue grows."""
     async with open_gateway(script=_HELLO) as gateway:
         await gateway.create_session("pressure-21")
         bus = _bus(gateway, "pressure-21")

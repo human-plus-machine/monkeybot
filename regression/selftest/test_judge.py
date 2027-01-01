@@ -1,14 +1,3 @@
-"""Quick smoke test for the deepeval Gemini judge.
-
-This calls the judge model over the network, so it is marked ``live`` and is
-deselected unless ``--live`` is passed:
-
-    uv run pytest regression/selftest/test_judge.py --live
-
-It passes when the judge answers and fails (with the traceback printed) when
-something is broken.
-"""
-
 from __future__ import annotations
 
 import os
@@ -20,7 +9,6 @@ import pytest
 def main() -> int:
     print("=== deepeval Gemini judge smoke test ===\n")
 
-    # ── env check ──────────────────────────────────────────────────────────────
     project = (
         os.environ.get("GOOGLE_CLOUD_PROJECT")
         or os.environ.get("VERTEX_AI_PROJECT_ID")
@@ -43,7 +31,6 @@ def main() -> int:
         print("FAIL: no GCP project env var set (GOOGLE_CLOUD_PROJECT / VERTEX_AI_PROJECT_ID)")
         return 1
 
-    # ── import check ────────────────────────────────────────────────────────────
     try:
         import google.genai  # noqa: F401
 
@@ -60,7 +47,6 @@ def main() -> int:
         print(f"FAIL: deepeval GeminiModel not importable: {e}")
         return 1
 
-    # ── build judge ─────────────────────────────────────────────────────────────
     try:
         judge = GeminiModel(model="gemini-2.5-flash", project=project, location=location)
         print(f"  GeminiModel init: OK (vertexai={judge.should_use_vertexai()})")
@@ -69,7 +55,6 @@ def main() -> int:
         traceback.print_exc()
         return 1
 
-    # ── single generate call ────────────────────────────────────────────────────
     try:
         response, cost = judge.generate("Reply with exactly the word: HELLO")
         print(f"  generate: OK (response={repr(response[:80])!s} cost={cost})")

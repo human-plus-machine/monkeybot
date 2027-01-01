@@ -1,5 +1,3 @@
-"""Tests for run_command argv parsing."""
-
 from __future__ import annotations
 
 import json
@@ -17,7 +15,6 @@ def test_parse_run_command_argv_list() -> None:
 
 
 def test_parse_run_command_argv_json_string() -> None:
-    """LLM quirk: argv sent as a JSON-encoded list string instead of a real array."""
     raw = json.dumps(["git", "-C", "repos/foo", "grep", "-n", "retry", "file.py"])
     cmd, argv = _parse_run_command({"argv": raw})
     assert cmd == "git"

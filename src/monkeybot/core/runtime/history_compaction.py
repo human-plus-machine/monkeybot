@@ -1,5 +1,3 @@
-"""History compaction / summarization and budgeted tool-response append."""
-
 from __future__ import annotations
 
 import asyncio
@@ -73,8 +71,6 @@ logger = logging.getLogger("monkeybot.core.runtime.loop.history_compaction")
 
 @dataclass(frozen=True, slots=True)
 class _SummaryTranscript:
-    """The turn whose transcript should record the next summary model call."""
-
     writer: TranscriptWriter
     request_id: str
     inner_turn: int
@@ -89,7 +85,6 @@ _summary_transcript: ContextVar[_SummaryTranscript | None] = ContextVar(
 def bind_summary_transcript(
     writer: TranscriptWriter, *, request_id: str, inner_turn: int
 ) -> Token[_SummaryTranscript | None]:
-    """Record summary model calls on ``writer`` until the token is reset."""
     return _summary_transcript.set(
         _SummaryTranscript(writer=writer, request_id=request_id, inner_turn=inner_turn)
     )
@@ -119,12 +114,6 @@ _TRAILER_MAX_FILES = 25
 
 
 def _workspace_trailer_from_ctx(ctx: TurnContext) -> str | None:
-    """Facts about the workspace the harness itself recorded — never LLM-written.
-
-    A summary can misremember which files were touched or whether the tests passed; the
-    ledger saw every write and every command, so state it from there. ``None`` outside
-    coding mode (no ledger) or when nothing has been written or run yet.
-    """
     ledger = ctx.read_ledger
     if ledger is None:
         return None
@@ -155,14 +144,6 @@ def _workspace_trailer_from_ctx(ctx: TurnContext) -> str | None:
 async def _fire_history_compacted(
     hook_manager: HookManager | None, ctx: TurnContext, *, turns_summarized: int
 ) -> None:
-    """Tell hooks that older history was replaced by a summary (awaited, bounded, never raises).
-
-    Reads are cleared here, before hooks run. The summary trailer has already been
-    taken from the ledger's write and command records, which survive ``clear``.
-    Subagents compact through this loop and have no hook manager, so forgetting
-    reads cannot depend on ``ReadLedgerCompactionHook`` being registered. That
-    hook still clears too; a second ``clear`` is a no-op.
-    """
     if turns_summarized <= 0:
         return
     ledger = ctx.read_ledger
@@ -177,23 +158,12 @@ async def _fire_history_compacted(
     )
 
 
-# Fixed harness policy — not env/YAML tunable.
-# Pure bug guard, not a normal-flow limit: row count is otherwise unbounded and
-# only the token-pressure trigger (SUMMARY_TRIGGER_RATIO) should ever compact
-# history. This only fires if token-based summarization is somehow never
-# reached (e.g. a stuck estimate) so it never presents an unbounded row count
-# to the provider or persistence layer.
 HISTORY_LOAD_MAX = 5000
 
-# Always keep the oldest row (usually the original user goal).
 SUMMARY_KEEP_HEAD_COUNT = 1
-# Keep newest rows until they consume this fraction of the model context window.
 SUMMARY_KEEP_TAIL_RATIO = 0.20
-# A transcript shorter than head + this many newest rows + one middle row is not split.
-# Only the single newest row is kept when it does not fit the tail budget.
 SUMMARY_KEEP_TAIL_MIN = 2
 
-# Fixed Markdown template for middle-history compression.
 _COMPACTION_SUMMARY_SYSTEM = """\
 Output exactly the Markdown structure shown inside <template> and keep the \
 section order unchanged. Do not include the <template> tags in your response.
@@ -239,10 +209,6 @@ contract stated by the user.
 - Do not mention the summary process or that context was compacted.\
 """
 
-# Appended to every compacted summary so exploration / format rules survive
-# even when middle-history exemplars are dropped (post-summarization epoch).
-# Keep this a short pointer — full rules live in the harness (avoid drift /
-# duplicated "Standing instructions" blocks accumulating across compactions epochs).
 _POST_COMPACTION_STANDING_HEADING = "## Standing instructions (still in effect after compaction)"
 _POST_COMPACTION_STANDING = f"""\
 {_POST_COMPACTION_STANDING_HEADING}
@@ -255,12 +221,6 @@ again before editing.\
 
 
 async def _await_history_write(task: asyncio.Task[None] | None) -> None:
-    """Await a backgrounded history write, logging (never raising) on failure.
-
-    The final assistant message is persisted off the token-streaming path, but it
-    MUST land before any later ``history.load``/``reset`` (e.g. attachment freeze)
-    so the row is not lost. Callers await this at the turn tail.
-    """
     if task is None:
         return
     try:
@@ -270,7 +230,6 @@ async def _await_history_write(task: asyncio.Task[None] | None) -> None:
 
 
 def _raw_block_char_count(block: ContentBlock) -> int:
-    """Untruncated content length of a single block for keep-budget sizing."""
     if isinstance(block, Text):
         return len(block.text)
     if isinstance(block, ToolRequest):
@@ -278,8 +237,6 @@ def _raw_block_char_count(block: ContentBlock) -> int:
     if isinstance(block, ToolResponse):
         return sum(_raw_block_char_count(b) for b in block.result)
     if isinstance(block, Image):
-        # Char form of the fixed image estimate. The token estimate divides by
-        # ``_CHARS_PER_TOKEN``, so this comes back out as ``IMAGE_TOKEN_ESTIMATE``.
         return IMAGE_TOKEN_ESTIMATE * _CHARS_PER_TOKEN
     if isinstance(block, File):
         return len(block.data) + len(block.mime_type)
@@ -288,11 +245,6 @@ def _raw_block_char_count(block: ContentBlock) -> int:
     if isinstance(block, RedactedThinking):
         return len(block.data)
     if isinstance(block, AttachmentRef):
-        # An image ref resolves to a preview billed at the fixed estimate.
-        # A file ref records the base64 length it replaced, so the estimate
-        # matches the bytes the provider will be sent. Anything else (a user
-        # upload that is not an image, a ref with no recorded length) stays
-        # the small id-and-mime count.
         if block.mime_type in IMAGE_MIME_TYPES:
             return IMAGE_TOKEN_ESTIMATE * _CHARS_PER_TOKEN
         recorded = (block.metadata or {}).get("base64_chars")
@@ -303,27 +255,6 @@ def _raw_block_char_count(block: ContentBlock) -> int:
 
 
 def _raw_message_char_count(message: Message) -> int:
-    """Untruncated content length of ``message`` for sizing, not display.
-
-    Deliberately does not go through ``_summary_line_for_message`` /
-    ``summarize_tool_result_text``: those cap tool-result text (for the LLM
-    summarization prompt) at a fixed char limit, which would make keep-budget
-    decisions blind to large tool outputs — the exact payloads a
-    token-budgeted tail exists to protect against.
-
-    Sizes only provider-visible blocks (stored UI blocks and completed-reply
-    Thinking are stripped before the provider call, so they must not shrink the
-    token-budgeted tail).
-
-    Counts ``File`` payloads and ``Thinking`` traces at full length, and an
-    ``Image`` at ``IMAGE_TOKEN_ESTIMATE``: its base64 is not text, and counting
-    those characters would size one preview as tens of thousands of tokens.
-    An image ``AttachmentRef`` uses that same estimate. A file ref uses the
-    ``base64_chars`` it recorded when the bytes were left out of the row.
-    Falling back to ``type(block).__name__`` would report ~5–8 chars for a
-    multi-kilobyte file or reasoning block and blow past
-    ``SUMMARY_KEEP_TAIL_RATIO``.
-    """
     content = message.content
     if not content:
         return 0
@@ -340,7 +271,6 @@ def _raw_message_char_count(message: Message) -> int:
 
 
 def _estimate_message_tokens(message: Message) -> int:
-    """Cheap local estimate for keep-budget decisions (no provider round-trip)."""
     return estimate_tokens_from_char_count(_raw_message_char_count(message))
 
 
@@ -348,20 +278,12 @@ _PINNED_NOTIFICATION_TYPES = frozenset({"verifierVerdict"})
 
 
 def _is_pinned_block(block: ContentBlock) -> bool:
-    """True for a block compaction must keep even when it sits in the summarized middle."""
     if isinstance(block, SystemNotification):
         return block.notification_type in _PINNED_NOTIFICATION_TYPES
     return isinstance(block, Text) and parse_attachment_descriptor_text(block.text) is not None
 
 
 def _is_pinned_history_row(msg: Message) -> bool:
-    """True when every block on the row must survive compaction.
-
-    Pinned rows are verifier verdicts and frozen attachment-descriptor lines.
-    Other ``SystemNotification`` kinds (thinking / inline / credits) stay compactable.
-    A descriptor mixed into a normal text row is not pinned; the product stores
-    each descriptor as its own line.
-    """
     return bool(msg.content) and all(_is_pinned_block(block) for block in msg.content)
 
 
@@ -377,11 +299,6 @@ def _message_tool_ids(message: Message) -> tuple[set[str], set[str]]:
 
 
 def _is_unpersisted_repair(block: ToolResponse) -> bool:
-    """True for the in-memory placeholder ``repair_tool_turn_integrity`` inserts.
-
-    That row is not stored. Treating it as a tail response pulls its request out
-    of the middle and makes a repaired view look unsplittable.
-    """
     expected = interrupted_tool_result_text(block.tool_name)
     return block.is_error and any(
         isinstance(part, Text) and part.text == expected for part in block.result
@@ -391,27 +308,12 @@ def _is_unpersisted_repair(block: ToolResponse) -> bool:
 def _extend_tail_to_keep_tool_pairs(
     messages: Sequence[Message], tail: list[Message]
 ) -> list[Message]:
-    """Include the tool request when the budget already kept its response.
-
-    The minimum tail can fill up on a huge response plus a newer row, then stop
-    before the request. That stores a response with no request. The request is
-    small; the pair stays together in the tail.
-
-    Only the pair straddling the cut counts: results in the rows that follow
-    the assistant turn, requests in that turn. The turn can itself be split by
-    the cut, because two adjacent assistant rows are one turn to the provider.
-    A result later in the tail with no request in the tail is already unpaired,
-    and a result whose id was answered by an older request is already answered.
-    Neither pulls the tail back. One such result used to make this give up, and
-    a real request was summarized away.
-    """
     if not tail:
         return tail
     start = len(messages) - len(tail)
     if start <= 0:
         return tail
     before = next((m for m in reversed(messages[:start]) if is_provider_visible(m)), None)
-    # Two adjacent assistant rows are one turn to the provider. The cut can land between them.
     in_split_turn = before is not None and before.role == "assistant"
     wanted: set[str] = set()
     for message in tail:
@@ -448,18 +350,6 @@ def _split_accountable(
     window_tokens: int,
     keep_tail_tokens: int | None = None,
 ) -> tuple[list[Message], list[Message], list[Message]]:
-    """Split history into (head, middle, tail) with a token-budgeted recent tail.
-
-    Head and tail slots (and the tail budget) are counted over rows with
-    provider-visible content; UI-only / thinking-only raw rows ride along with
-    their neighbours for free. The newest visible row is always kept. The head
-    and every older tail row stay verbatim only while they fit
-    ``window_tokens * SUMMARY_KEEP_TAIL_RATIO``; past that they are summarized.
-    ``keep_tail_tokens`` replaces that budget in the tail loop only, so a
-    background job can leave room for the rows that arrive before it is applied.
-    The head check always uses the inline budget. A transcript long enough still
-    leaves at least one middle row.
-    """
     n = len(messages)
     visible = [is_provider_visible(m) for m in messages]
     min_for_middle = SUMMARY_KEEP_HEAD_COUNT + SUMMARY_KEEP_TAIL_MIN + 1
@@ -485,7 +375,7 @@ def _split_accountable(
     if head_tokens > inline_tail_budget:
         head = []
         head_end = 0
-    max_tail = n - head_end - 1  # leave ≥1 middle
+    max_tail = n - head_end - 1
 
     tail_rev: list[Message] = []
     visible_in_tail = 0
@@ -496,7 +386,6 @@ def _split_accountable(
         msg = messages[i]
         if visible[i]:
             tok = _estimate_message_tokens(msg)
-            # The newest visible row is kept even when it is larger than the budget.
             if visible_in_tail >= 1 and used + tok > tail_budget:
                 break
             used += tok
@@ -519,11 +408,6 @@ def split_messages_for_compaction(
     window_tokens: int,
     keep_tail_tokens: int | None = None,
 ) -> tuple[list[Message], list[Message], list[Message]]:
-    """Split accountable rows only; pinned notification rows are spliced back later.
-
-    ``keep_tail_tokens`` is the tail budget for this split. Omit it to use
-    ``window_tokens * SUMMARY_KEEP_TAIL_RATIO``.
-    """
     accountable = [msg for msg in messages if not _is_pinned_history_row(msg)]
     return _split_accountable(
         accountable,
@@ -539,7 +423,6 @@ def rebuild_compacted_history(
     summary: Message,
     tail: Sequence[Message],
 ) -> list[Message]:
-    """Keep pinned notification rows in original relative order around compacted rows."""
     head_ids = {id(msg) for msg in head}
     tail_ids = {id(msg) for msg in tail}
     result: list[Message] = []
@@ -570,12 +453,6 @@ def protect_recent_count(
     *,
     window_tokens: int,
 ) -> int:
-    """How many newest *full-list* rows pressure-shaping should leave verbatim.
-
-    Tail length is computed over accountable rows, then expanded to the original
-    span so pinned verdicts interleaved in that tail do not shrink the window
-    the caller applies as ``len(messages) - protect_recent``.
-    """
     _, _, tail = split_messages_for_compaction(messages, window_tokens=window_tokens)
     if not tail:
         return min(len(messages), SUMMARY_KEEP_TAIL_MIN)
@@ -591,7 +468,6 @@ def truncate_history_preserving_pins(
     *,
     max_rows: int,
 ) -> list[Message]:
-    """Keep newest accountable rows plus pinned verdicts, in original order."""
     if max_rows <= 0:
         return []
     if len(messages) <= max_rows:
@@ -628,7 +504,6 @@ def _summarization_viable(
     *,
     window_tokens: int,
 ) -> bool:
-    """True when ``_summarize_history`` on these raw rows would compact something."""
     _, middle, _ = split_messages_for_compaction(messages, window_tokens=window_tokens)
     return bool(_middle_summary_lines(middle, window_tokens=window_tokens))
 
@@ -643,13 +518,6 @@ async def _compact_history_if_needed(
     intent_facts: str | None = None,
     workspace_trailer: str | None = None,
 ) -> int:
-    """Summarize middle history when the thread has exhausted headroom.
-
-    A summary prepared earlier in the background is applied first. A miss, a changed
-    prefix, a tail that has grown past the rows that summary can keep, or a failed
-    job falls through to the inline summarizer.
-    """
-    # Lazy import: background_summary imports this module's split and prompt helpers.
     from .background_summary import apply_pending_summary
 
     applied = await apply_pending_summary(
@@ -686,9 +554,6 @@ async def _append_budgeted_tool_responses(
     prompt_ledger: PromptTokenLedger | None = None,
     attachment_store: AttachmentStore | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Budget tool results against remaining context, append, compact if needed."""
-    # A confirmed repeat is a short stub before the budget runs, so the budget
-    # and the stored row both see one copy of the file.
     prepared, decisions = await replace_repeated_reads(
         chunk_responses,
         history=history,
@@ -696,9 +561,6 @@ async def _append_budgeted_tool_responses(
         ledger=ctx.read_ledger,
     )
     trimmed, needs_compaction = budgeter.fit_content_blocks(prepared)
-    # The budget saw the media blocks. The stored row keeps a reference when
-    # the bytes are already in the attachment store, so later loads do not
-    # carry the base64. The live tool event was built from the original blocks.
     stored = tool_media_to_refs(
         trimmed,
         attachment_store=attachment_store,
@@ -765,12 +627,10 @@ async def _append_budgeted_tool_responses(
 
 _SUMMARY_LEAD = "Create a structured summary from the conversation segment below.\n\n"
 _SUMMARY_SEPARATOR = "\n\n---\n\n"
-# Extra attempts after a provider size rejection, for the whole summary.
 _MAX_SUMMARY_HALVINGS = 3
 
 
 def _summary_user_text(lines: Sequence[str], intent_facts: str | None) -> str:
-    """The user message for one summary call. One chunk is the old single prompt."""
     user_text = _SUMMARY_LEAD + _SUMMARY_SEPARATOR.join(lines)
     if intent_facts:
         user_text = intent_facts + "\n\n" + user_text
@@ -794,7 +654,6 @@ def _trim_line_to_budget(
     budget: int,
     intent_facts: str | None,
 ) -> str:
-    """Shorten ``line`` until it fits after ``prefix``, keeping its head and tail."""
     if _summary_fits([*prefix, line], intent_facts, budget):
         return line
     lo = 1
@@ -810,12 +669,10 @@ def _trim_line_to_budget(
             hi = mid - 1
     if best:
         return best
-    # The fixed prompt already fills the budget. One character keeps the fold moving.
     return line[:1] or line
 
 
 def _carry_line(summary: str) -> str:
-    """Previous summary, in the same shape a stored summary row is re-summarized."""
     return f"assistant: {CONTEXT_SUMMARY_PREFIX}\n{summary}"
 
 
@@ -827,11 +684,6 @@ def _pack_summary_chunk(
     budget: int,
     intent_facts: str | None,
 ) -> tuple[list[str], int]:
-    """Lines for one summary call, and the index of the first line not taken.
-
-    ``carry`` is the summary of the lines already consumed. A line that does not
-    fit in a call by itself is trimmed, so the index always advances.
-    """
     chunk: list[str] = []
     if carry:
         chunk.append(_carry_line(carry))
@@ -864,16 +716,6 @@ async def _generate_summary_text(
     window_tokens: int,
     intent_facts: str | None = None,
 ) -> str | None:
-    """Stream a summary of ``middle``. ``None`` when those rows have nothing to compact.
-
-    The middle is summarized in calls that each fit ``summary_input_budget``. A
-    middle that fits is one call, with the same prompt as before. A larger middle
-    is folded: each later call starts from the summary so far. A provider size
-    rejection halves that call and packs it again, at most three times for the
-    whole summary. The workspace trailer is not applied here. It is taken from
-    the ledger when the summary is written, so files touched after this call
-    still appear.
-    """
     source = _middle_summary_lines(middle, window_tokens=window_tokens)
     if not source:
         return None
@@ -884,7 +726,6 @@ async def _generate_summary_text(
     while index < len(source):
         call_budget = budget
         while True:
-            # Pack from a copy so a rejected attempt's trim does not stick.
             working = list(source)
             chunk, next_index = _pack_summary_chunk(
                 working,
@@ -917,7 +758,6 @@ async def _summarize_chunk(
     *,
     intent_facts: str | None,
 ) -> str:
-    """One summary call. The caller keeps the returned text only if every call succeeds."""
     summarize_messages = [
         Message(
             role="system",
@@ -942,9 +782,6 @@ async def _summarize_chunk(
     recorded = False
     try:
         if binding is not None and exchange_id is not None:
-            # Written before stream() is entered. The write's await is the last
-            # yield before iteration starts, so this record sits at the index
-            # replay consumes for this call.
             await binding.writer.write_provider_request(
                 request_id=binding.request_id,
                 inner_turn=binding.inner_turn,
@@ -979,7 +816,6 @@ async def _stream_summary(
     *,
     model: str,
 ) -> tuple[str, str, dict[str, object]]:
-    """Read one summary stream. The raw text is returned before any stored-row rewrite."""
     summary_text = ""
     thinking_text = ""
     input_tokens = 0
@@ -1022,11 +858,6 @@ async def _stream_summary(
 def _stamp_summary(
     messages: list[Message], summary: Message | None
 ) -> tuple[list[Message], str | None]:
-    """Give ``summary`` a row id and return the list with that object replaced.
-
-    The archive records this id, so the summary row has to carry it before the
-    store writes the replacement. ``None`` when this rewrite has no summary.
-    """
     if summary is None:
         return list(messages), None
     row_id = summary.row_id or new_row_id()
@@ -1053,12 +884,6 @@ async def replace_history_archiving(
     reason: str,
     summary: Message | None = None,
 ) -> int:
-    """Replace the thread and archive the rows the replacement drops.
-
-    ``summary`` is the new summary row for a compaction. A store without
-    ``reset_archiving`` is rewritten with ``reset`` and the dropped rows are
-    not kept. Returns how many rows were archived.
-    """
     stamped, summary_row_id = _stamp_summary(messages, summary)
     archive = getattr(history, "reset_archiving", None)
     if not callable(archive):
@@ -1078,10 +903,8 @@ async def replace_history_archiving(
 
 
 def _finalize_summary_row(text: str, workspace_trailer: str | None) -> Message:
-    """Build the stored summary row, including the apply-time workspace trailer."""
     summary_text = text.strip() or "(empty summary)"
     if workspace_trailer:
-        # A prior compaction's trailer may have been echoed into the new summary; ours replaces it.
         summary_text = summary_text.split(_WORKSPACE_STATE_HEADING)[0].rstrip() or "(empty summary)"
         summary_text = f"{summary_text}\n\n{workspace_trailer}"
     if _POST_COMPACTION_STANDING_HEADING in summary_text:
@@ -1104,13 +927,6 @@ async def _summarize_history(
     intent_facts: str | None = None,
     workspace_trailer: str | None = None,
 ) -> int:
-    """Compress middle history into one assistant summary row. Returns middle row count.
-
-    Loads raw stored rows itself: ``history.reset`` persists whatever it is given, so
-    callers must never hand it a ``transform_context`` view (that would permanently
-    drop verdicts, descriptors, thinking and merged ``row_id``s, and persist
-    synthetic tool repairs).
-    """
     messages = await history.load(thread_id)
     head, middle, tail = split_messages_for_compaction(messages, window_tokens=window_tokens)
     if not _middle_summary_lines(middle, window_tokens=window_tokens):

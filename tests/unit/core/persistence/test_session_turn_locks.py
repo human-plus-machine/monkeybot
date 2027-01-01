@@ -1,5 +1,3 @@
-"""Tests for durable session turn locks."""
-
 from __future__ import annotations
 
 import pytest
@@ -38,7 +36,6 @@ async def test_session_turn_lock_stale_claim_released(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_release_all_claims_frees_fresh_claims(tmp_path) -> None:
-    """A claim left by a killed process is freed even though it is not stale yet."""
     backend = SQLiteStorageBackend(f"sqlite:///{tmp_path / 'all.db'}")
     await backend.open()
     locks = backend.session_turns()
@@ -57,7 +54,6 @@ async def test_release_all_claims_frees_fresh_claims(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_claim_survives_reopen_until_released(tmp_path) -> None:
-    """The lock row is durable: reopening alone does not free it."""
     url = f"sqlite:///{tmp_path / 'durable.db'}"
     first = SQLiteStorageBackend(url)
     await first.open()

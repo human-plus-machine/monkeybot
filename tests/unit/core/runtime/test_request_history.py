@@ -1,5 +1,3 @@
-"""Request-scoped history: one full load per request, checked by a probe."""
-
 from __future__ import annotations
 
 import asyncio
@@ -52,8 +50,6 @@ def _stored(message: Message) -> Message:
 
 
 class MemoryStore:
-    """In-memory store with the same insert shape as SQLite, including ``last_row``."""
-
     def __init__(self) -> None:
         self.rows: dict[str, list[Message]] = {}
         self.ids: dict[str, list[str | None]] = {}
@@ -144,8 +140,6 @@ class MemoryStore:
 
 
 class BareStore:
-    """No ``last_row``. The wrapper must not cache this store."""
-
     def __init__(self) -> None:
         self.rows: list[Message] = []
         self.loads = 0
@@ -394,8 +388,6 @@ class CountingHistory:
 
 
 class NoProbe:
-    """Hides ``last_row`` so the same SQLite store takes the pass-through path."""
-
     def __init__(self, inner: SQLiteHistoryStore) -> None:
         self.inner = inner
 
@@ -487,8 +479,6 @@ async def _drain(history: object, provider: FakeProvider, *, window: int = 200_0
 
 
 class BandProvider(FakeProvider):
-    """Reports a prompt in the 70–85% band. Summary calls carry no tools."""
-
     def __init__(self) -> None:
         super().__init__(
             [

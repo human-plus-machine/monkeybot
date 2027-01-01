@@ -1,5 +1,3 @@
-"""Tests for workspace screenshot path resolution."""
-
 from __future__ import annotations
 
 import os

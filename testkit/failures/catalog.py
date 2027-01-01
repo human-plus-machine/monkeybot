@@ -1,5 +1,3 @@
-"""Parse ``docs/testing.md`` §8. Stdlib only: the ledger imports this from cli/ and browser-mcp."""
-
 from __future__ import annotations
 
 import re
@@ -41,8 +39,7 @@ _AREA_ORDER = (
 _cache: dict[tuple[str, int], Catalog] = {}
 
 
-class CatalogError(ValueError):
-    """``docs/testing.md`` §8 is missing or a row cannot be parsed."""
+class CatalogError(ValueError): ...
 
 
 @dataclass(frozen=True)
@@ -150,7 +147,6 @@ def load_catalog(path: Path | None = None) -> Catalog:
 
 
 def catalog_expect(case_id: str | None, path: Path | None = None) -> str | None:
-    """Expect text for a case id, including ids that fall inside a ``..`` range."""
     if not case_id:
         return None
     catalog_path = path or default_catalog_path()
@@ -167,7 +163,6 @@ def catalog_expect(case_id: str | None, path: Path | None = None) -> str | None:
 
 
 def folder_tier(path: str) -> str | None:
-    """Goal 6: the tier is the folder. ``regression/selftest`` is T1."""
     norm = path.replace("\\", "/").lstrip("./")
     if norm == "regression/selftest" or norm.startswith("regression/selftest/"):
         return "T1"

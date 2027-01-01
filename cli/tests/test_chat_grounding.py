@@ -1,5 +1,3 @@
-"""Tests for CLI rendering of native web-search grounding events."""
-
 from __future__ import annotations
 
 from monkeybot.core.runtime.events import GroundingEvent

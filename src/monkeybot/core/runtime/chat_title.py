@@ -1,9 +1,3 @@
-"""Short chat titles from the first user message and the first assistant reply.
-
-A separate model call. It is not part of the reply the user is waiting on, and it
-uses the same model as the chat.
-"""
-
 from __future__ import annotations
 
 import re
@@ -29,12 +23,10 @@ _TRAIL = " \t.!?:;,-\"'`*_"
 
 
 def title_model_id() -> str:
-    """The configured chat model. Titles use the same model as the conversation."""
     return _agent_model_name(None)
 
 
 def clip_title_source(text: str, limit: int = TITLE_SOURCE_CHARS) -> str:
-    """One line, capped, so a long first message cannot dominate the call."""
     collapsed = " ".join(text.split())
     if len(collapsed) <= limit:
         return collapsed
@@ -42,7 +34,6 @@ def clip_title_source(text: str, limit: int = TITLE_SOURCE_CHARS) -> str:
 
 
 def clean_title(raw: str) -> str | None:
-    """Turn a model reply into a single short title, or None when nothing is left."""
     line = next((part.strip() for part in raw.splitlines() if part.strip()), "")
     if not line:
         return None
@@ -63,7 +54,6 @@ def clean_title(raw: str) -> str | None:
 
 
 def opening_turn_texts(messages: Sequence[Message]) -> tuple[str, str]:
-    """First user text and the first assistant text that is actually words."""
     user = ""
     assistant = ""
     for message in messages:
@@ -82,7 +72,6 @@ async def generate_chat_title(
     user_text: str,
     assistant_text: str,
 ) -> str | None:
-    """Ask ``provider`` for a title. None when there is nothing to name or no title comes back."""
     user = clip_title_source(user_text)
     assistant = clip_title_source(assistant_text)
     if not user and not assistant:

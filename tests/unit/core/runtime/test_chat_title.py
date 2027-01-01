@@ -1,5 +1,3 @@
-"""Title cleanup and the short prompt sent to the chat model."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence

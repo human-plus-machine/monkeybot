@@ -80,7 +80,6 @@ DEFAULT_AGENT_URL = "http://127.0.0.1:8080"
 
 
 def _model_metadata() -> tuple[str, str, str, str]:
-    """(model_provider, model_name, judge_provider, judge_model)."""
     provider, name = _read_agent_model_config()
     judge_provider, judge_model = resolve_judge_provider_model()
     return provider, name, judge_provider, judge_model or name
@@ -89,11 +88,6 @@ def _model_metadata() -> tuple[str, str, str, str]:
 async def run_scenario(
     scenario: Scenario, agent_url: str, *, gateway: Gateway | None = None
 ) -> ScenarioAggregate:
-    """Run one scenario against the agent, score it, and check its assertions and live invariants.
-
-    ``gateway`` is the process this scenario's config booted. ``reload_config`` rewrites
-    that process's config file. The default gateway (no config, no reload) is ``agent_url``.
-    """
     run_id = str(uuid.uuid4())
     workspace_dir: Path | None = None
     try:
@@ -214,7 +208,6 @@ def record_scenario_failure(
     record: RunRecord,
     run_path: Path,
 ) -> None:
-    """One ledger failure for a failed or errored live scenario (5.9.3, tier ``t4``)."""
     errored = aggregate.status == "errored"
     path = display_path(EVAL_ROOT / "scenarios" / f"{scenario.id}.yaml")
     if errored:
@@ -255,12 +248,6 @@ async def run_suite(
     ledger: LedgerWriter | None = None,
     runs_dir: Path = RUNS_DIR,
 ) -> RunRecord:
-    """Run each scenario in order against ``agent_url``.
-
-    After every scenario the run JSON is saved (so a killed run keeps what finished), and a
-    failed or errored scenario is appended to ``ledger`` right away with that file as its
-    artifact. The caller saves the final record.
-    """
     suite_path = SUITES_DIR / f"{suite_id}.yaml"
     suite_mode = load_suite_manifest(suite_path).verifier_mode if suite_path.is_file() else None
     run_id = str(uuid.uuid4())
@@ -314,16 +301,6 @@ def _pct_increase(current: float, base: float) -> float:
 def compare_to_baseline(
     baseline: BaselineFile | None, current: RunRecord, *, require_baseline: bool = False
 ) -> tuple[list[str], list[str]]:
-    """Return ``(hard_failures, warnings)`` per the ticket's regression-gate table.
-
-    Scenario errors/failures in ``current`` are always hard failures, baseline or not —
-    that's this run's own result, not a comparison. ``require_baseline`` (a separate flag
-    from ``--fail-on-regression``) controls only whether a *missing* baseline file is itself
-    a hard failure: without a baseline there is nothing to diff token/cost/latency/p95
-    against, so once a trusted baseline exists, pass ``--require-baseline`` too so a missing
-    file doesn't silently skip that comparison. Until then, a missing baseline is a no-op
-    warning-free pass here — the caller may still print a Warnings line for it.
-    """
     hard: list[str] = []
     warn: list[str] = []
 
@@ -395,11 +372,6 @@ def _fmt_delta(current: float, base: float | None, fmt: str = "{:.0f}") -> str:
 
 
 def _cache_read_share(provider: str, scenarios: list[ScenarioAggregate]) -> float | None:
-    """Cache-read tokens over the provider's prompt total, or None when that total is 0.
-
-    Gemini's prompt count already includes cached tokens. The other providers
-    report uncached input separately, so the total adds the cache fields.
-    """
     reads = 0
     prompt = 0
     for scenario in scenarios:
@@ -433,8 +405,6 @@ def build_markdown_report(
     cur = record.suite_aggregate
     base = baseline.suite_aggregate if baseline else None
     current_share = _cache_read_share(record.model_provider, record.scenarios)
-    # A baseline file does not record its provider. The comparison is one agent,
-    # so both columns use the current provider's counting rule.
     base_share = (
         None if baseline is None else _cache_read_share(record.model_provider, baseline.scenarios)
     )
@@ -605,7 +575,6 @@ def main(argv: list[str] | None = None) -> int:
     else:
         suite_path = SUITES_DIR / f"{args.suite}.yaml"
         suite_id, scenario_ids = load_suite(suite_path)
-        # A live run reads the agent's model from its own config, not the docker default.
         os.environ.setdefault("MONKEYBOT_AGENT_CONFIG", str(preflight.AGENT_CONFIG))
         try:
             preflight.run_preflight(
@@ -677,14 +646,12 @@ def main(argv: list[str] | None = None) -> int:
     report = build_markdown_report(record, baseline, hard, warn)
     print(report + ("\n" + "\n".join(sections) if sections else ""))
 
-    # Guards are an explicit gate: they fail the run without --fail-on-regression.
     exit_status = 1 if guard_hard or (args.fail_on_regression and hard) else 0
     _finish_ledger(ledger, None if args.run else record, exit_status)
     return exit_status
 
 
 def _finish_ledger(ledger: LedgerWriter | None, record: RunRecord | None, exit_status: int) -> None:
-    """Close the run file and print the banner when it holds failures."""
     if ledger is None:
         return
     scenarios = record.scenarios if record is not None else []

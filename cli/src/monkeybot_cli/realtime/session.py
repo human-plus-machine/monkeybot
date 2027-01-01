@@ -1,5 +1,3 @@
-"""Talk session orchestration (audio + text entrypoints)."""
-
 from __future__ import annotations
 
 import logging
@@ -47,7 +45,6 @@ def _parse_sample_rate(fmt: str) -> int:
 
 
 def default_gateway_ws_url() -> str:
-    """Default WebSocket URL from env or ``runtime.port`` (DEFAULT_PORT)."""
     env = os.getenv("MONKEYBOT_GATEWAY_URL")
     if env:
         return env.rstrip("/")
@@ -61,10 +58,6 @@ def _setup_audio_devices(
     chunk_ms: int,
     ptt_key: str,
 ) -> tuple[bool, AudioRecorder | None, AudioPlayer | None, PushToTalkGate | None, int]:
-    """Open player/recorder/PTT for talk. Returns (audio_enabled, recorder, player, ptt, exit_code).
-
-    ``exit_code`` is non-zero when setup failed fatally (caller should return it).
-    """
     audio_input_enabled = not text
     recorder: AudioRecorder | None = None
     player: AudioPlayer | None = None
@@ -113,7 +106,6 @@ def _setup_audio_devices(
                 "Space in an empty composer toggles in-TUI PTT.",
                 file=sys.stderr,
             )
-            # Continue without global PTT — in-TUI Space still works when TTY.
             ptt = None
 
     for hint in device_hints:
@@ -133,7 +125,6 @@ def run_talk_session(
     chunk_ms: int = 200,
     verbose: bool = False,
 ) -> int:
-    """Run a realtime talk session via ``RealtimeSessionController``. Returns exit code."""
     _setup_logging(verbose=verbose)
     get_realtime_config()
     if not session_id:
@@ -254,7 +245,6 @@ def version() -> None:
 
 
 def main() -> None:
-    """Console entrypoint for realtime helpers (prefer ``monkeybot`` from monkeybot-cli)."""
     try:
         app()
     except RuntimeUpgradeError as exc:

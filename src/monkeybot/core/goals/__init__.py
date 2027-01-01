@@ -1,5 +1,3 @@
-"""Native durable goals. Separate from the verifier goal ledger."""
-
 from monkeybot.core.goals.service import (
     DurableGoalService,
     GoalClosedError,

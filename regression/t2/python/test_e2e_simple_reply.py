@@ -1,11 +1,3 @@
-"""Integration: gateway POST flow + agent events on session bus (Story 8).
-
-``httpx.ASGITransport`` buffers until the response body completes, so infinite
-SSE streams never yield to the client. We assert the same published frames by
-subscribing to the :class:`~monkeybot.gateway.sse.session_bus.SessionBus` after
-``POST .../reply`` (the bus is what ``GET .../events`` would stream).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,7 +11,6 @@ from httpx import ASGITransport, AsyncClient
 
 
 def _tier_policy_yaml() -> str:
-    """Minimal valid run_command policy (defaults + no deny-regex layer)."""
     return "deny_patterns: []\n"
 
 
@@ -44,7 +35,6 @@ async def gateway_client(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> AsyncIterator[AsyncClient]:
-    """ASGI client with temp DB, tier policy, and deterministic fake provider."""
     db_file = tmp_path / "mb.db"
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
@@ -81,7 +71,6 @@ async def gateway_client(
 @pytest.mark.t2
 @pytest.mark.asyncio
 async def test_mb_e2e_simple_reply(gateway_client: AsyncClient) -> None:
-    """POST session + reply; bus receives AssistantDelta and TurnComplete (SSE wire shape)."""
     from monkeybot.gateway.sse.app import app
 
     r1 = await gateway_client.post("/sessions", json={})

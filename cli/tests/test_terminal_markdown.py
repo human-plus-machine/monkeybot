@@ -1,5 +1,3 @@
-"""Tests for terminal markdown plain-text rendering."""
-
 from __future__ import annotations
 
 from monkeybot_cli.terminal_markdown import MarkdownPlainStream, plain_text_markdown_line

@@ -1,5 +1,3 @@
-"""POST /api/chat-title names a chat after the first reply, and stays quiet on failure."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator

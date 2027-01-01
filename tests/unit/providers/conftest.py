@@ -1,5 +1,3 @@
-"""Shared typed message fixtures for provider adapter tests (Story 3)."""
-
 from __future__ import annotations
 
 from collections.abc import Iterator

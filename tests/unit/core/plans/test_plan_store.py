@@ -1,5 +1,3 @@
-"""T1-CTX-04: PlanStore markdown checklist parsing, path safety, active selection, and prompt formatting."""
-
 from __future__ import annotations
 
 import os
@@ -58,7 +56,6 @@ def test_plan_store_list_get_active_and_safety(tmp_path: Path) -> None:
     os.utime(newest_open, (2000, 2000))
     os.utime(newer_done, (3000, 3000))
 
-    # Symlink escaping outside plans root must be ignored
     (plans / "escape.md").symlink_to(outside)
 
     store = PlanStore(ws, ".monkeybot/plans")
@@ -69,7 +66,6 @@ def test_plan_store_list_get_active_and_safety(tmp_path: Path) -> None:
         ".monkeybot/plans/older.md",
     ]
 
-    # Auto-active selects newest plan with unchecked items (skipping newer all-done)
     active = store.get_active_plan()
     assert active is not None
     assert active.path == ".monkeybot/plans/nested/current.md"
@@ -77,17 +73,14 @@ def test_plan_store_list_get_active_and_safety(tmp_path: Path) -> None:
     assert active.total == 2
     assert active.next_item is not None and active.next_item.text == "Implement core"
 
-    # Explicit relative selection (both workspace-relative and plans-dir-relative)
     explicit = store.get_active_plan("older.md")
     assert explicit is not None
     assert explicit.path == ".monkeybot/plans/older.md"
 
-    # Traversal / absolute / symlink escapes return None
     assert store.get_plan("../outside.md") is None
     assert store.get_plan(str(outside)) is None
     assert store.get_plan(".monkeybot/plans/escape.md") is None
 
-    # Bounded prompt summary
     summary = PlanStore.format_prompt_summary(active)
     assert ".monkeybot/plans/nested/current.md" in summary
     assert "(1/2 done)" in summary

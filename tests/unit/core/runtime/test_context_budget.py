@@ -1,5 +1,3 @@
-"""Tests for dynamic context budgeting of tool results."""
-
 from __future__ import annotations
 
 import json
@@ -115,12 +113,10 @@ def test_compute_context_pressure_tier_thresholds() -> None:
     assert compute_context_pressure_tier(55_000, 100_000) == "light"
     assert compute_context_pressure_tier(75_000, 100_000) == "moderate"
     assert compute_context_pressure_tier(90_000, 100_000) == "aggressive"
-    # Summarization fires at the same bar as aggressive shaping.
     assert SUMMARY_TRIGGER_RATIO == 0.85
 
 
 def test_moderate_tier_does_not_force_compaction() -> None:
-    """The 85% bar is the only ratio trigger. 75% with a small result does not compact."""
     budgeter = ContextBudgeter.for_window(window_tokens=100_000, used_tokens=75_000)
     blocks = [
         ToolResponse(id="1", tool_name="run_command", result=[Text(text="ok")]),
@@ -141,7 +137,6 @@ def test_trimmed_result_still_needs_compaction() -> None:
 
 
 def test_headroom_under_twice_the_floor_needs_compaction() -> None:
-    """3,000 tokens left is under twice the 2,000-token floor, so the batch compacts."""
     budgeter = ContextBudgeter.for_window(window_tokens=100_000, used_tokens=97_000)
     blocks = [
         ToolResponse(id="1", tool_name="run_command", result=[Text(text="ok")]),
@@ -159,7 +154,6 @@ def test_for_window_tightens_safety_fraction_under_pressure() -> None:
 
 
 def test_fit_preserves_read_file_content_through_budgeter() -> None:
-    """read_file JSON must not lose the content field to ingress redaction."""
     body = "     1|<!DOCTYPE html>\n" + ("     2|<p>hello</p>\n" * 400)
     payload = json.dumps(
         {
@@ -185,7 +179,6 @@ def test_fit_preserves_read_file_content_through_budgeter() -> None:
 
 
 def test_fit_still_sanitizes_run_command_blob_json_fields() -> None:
-    """run_command is not on the sanitize skip list; denylisted blob keys still redact."""
     payload = json.dumps({"ok": True, "stdout": "x" * 2000, "data": "y" * 2000})
     budgeter = ContextBudgeter(window_tokens=200_000, used_tokens=10_000, safety_fraction=0.8)
     blocks = [
@@ -207,7 +200,6 @@ def test_fit_counts_an_image_without_trimming_it() -> None:
     assert trimmed == [block]
     assert budgeter.used_tokens == 10_000 + IMAGE_TOKEN_ESTIMATE
 
-    # The floor path trims text and still has to count an image it leaves in place.
     tight = ContextBudgeter(
         window_tokens=10_000,
         used_tokens=9_500,
@@ -224,14 +216,14 @@ def test_trim_keeps_head_and_tail_so_the_end_of_output_survives() -> None:
     from monkeybot.core.runtime.context_budget import _trim_text_to_token_budget
 
     text = "HEAD-START\n" + "line\n" * 5_000 + "=== 2 failed, 9 passed in 3.2s ==="
-    out = _trim_text_to_token_budget(text, 500)  # ~2000 chars
+    out = _trim_text_to_token_budget(text, 500)
     assert out.startswith("HEAD-START")
     assert out.endswith("=== 2 failed, 9 passed in 3.2s ===")
     assert "truncated for context budget" in out
     assert len(out) < 2_200
     marker_at = out.index("[... truncated")
     head, tail = out[:marker_at], out[marker_at:]
-    assert 0.6 < len(head) / (len(head) + len(tail)) < 0.85  # ~70/30 split
+    assert 0.6 < len(head) / (len(head) + len(tail)) < 0.85
 
 
 def test_trim_leaves_text_that_fits_untouched() -> None:

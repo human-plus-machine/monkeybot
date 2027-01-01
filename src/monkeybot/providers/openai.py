@@ -1,5 +1,3 @@
-"""OpenAI Chat Completions provider (direct ``openai`` SDK, async streaming)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,7 +38,6 @@ from monkeybot.providers.request_budget import (
 )
 from monkeybot.providers.sampling import REASONING_EFFORT_NONE, resolve_model_sampling
 
-# Re-export private names that existing tests import directly from this module.
 _messages_to_openai = messages_to_openai
 _openai_tools = openai_tools
 _openai_messages_token_count = openai_messages_token_count
@@ -48,7 +45,6 @@ _openai_tools_token_count = openai_tools_token_count
 
 __all__ = [
     "OpenAIProvider",
-    # legacy private names kept for tests
     "_messages_to_openai",
     "_openai_tools",
     "_openai_messages_token_count",
@@ -57,8 +53,6 @@ __all__ = [
 
 
 class OpenAIProvider:
-    """OpenAI chat models using the official ``openai`` async client."""
-
     @property
     def name(self) -> str:
         return "openai"
@@ -104,14 +98,10 @@ class OpenAIProvider:
             trim_files=False,
             known_bytes=size,
         )
-        # An unknown model id shares the encoding loaded at import. A known id
-        # loads its file on first use, and a cold cache downloads it with a
-        # blocking request. Either way the lookup stays off the loop.
         enc = await asyncio.to_thread(tiktoken_encoding_for_model, model)
         return await count_openai_compat_input_tokens(enc, msgs, tools, hints=hints)
 
     async def warm_connection(self) -> None:
-        """Open the cached client's socket with a models list, not a completion."""
         await warm_openai_connection()
 
     async def stream(
@@ -140,8 +130,6 @@ class OpenAIProvider:
             oai_messages = [{"role": "system", "content": system}, *oai_messages]
 
         retention = hints.cache_retention if hints is not None else "short"
-        # The model id is a request field. AsyncOpenAI reads OPENAI_* env vars
-        # in its constructor, so those identify the client.
         client = cached_async_openai(("openai",), fingerprint=sdk_env("OPENAI_"))
         kwargs: dict[str, Any] = {
             "model": model,
@@ -152,7 +140,6 @@ class OpenAIProvider:
         if supports_param(model, "temperature"):
             kwargs["temperature"] = self._temperature
         if self._reasoning_effort:
-            # Curator and summarizer calls send an off effort instead of the configured one.
             kwargs["reasoning_effort"] = (
                 REASONING_EFFORT_NONE
                 if suppress_thinking_for_auxiliary_call(messages, tools)
@@ -163,8 +150,6 @@ class OpenAIProvider:
         cache_key = prompt_cache_key(hints)
         if cache_key is not None:
             kwargs["prompt_cache_key"] = cache_key
-        # After the cache fields, so a model that rejected one of them leaves it
-        # off on the next turn instead of paying for another 400.
         omit_known_rejected("openai", model, kwargs)
         if tools:
             kwargs["tools"] = openai_tools(tools)

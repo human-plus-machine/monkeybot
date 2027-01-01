@@ -1,5 +1,3 @@
-"""Eval hook: collects loop-visible signals without changing harness behavior."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -10,30 +8,19 @@ from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 
 @dataclass
 class EvalRecord:
-    """Populated by :class:`EvalHook` and finalized by :mod:`scenario_runner`."""
-
     tool_calls: list[str] = field(default_factory=list)
     memory_injected_lines: list[str] = field(default_factory=list)
     turn_count: int = 0
     completed: bool = False
     trace_id: str | None = None
     errors: list[str] = field(default_factory=list)
-    # (tool name, result text or error envelope), filled for ``executor: real`` scenarios.
     tool_results: list[tuple[str, str]] = field(default_factory=list)
-    # HarnessIntervention names, in order (e.g. ``final_answer_gate``).
     interventions: list[str] = field(default_factory=list)
     provider_calls: int = 0
     workspace: Path | None = None
 
 
 class EvalHook:
-    """Registers PRE_TURN / POST_TURN handlers on a :class:`HookManager`.
-
-    ``POST_TOOL`` hooks are fire-and-forget in the loop (``timeout_s=0``) and may
-    not finish before ``run`` returns; callers should copy tool names from
-    :class:`~tests.core.test_loop.RecordingExecutor`.calls after the run.
-    """
-
     def __init__(self, record: EvalRecord | None = None) -> None:
         self.record = record if record is not None else EvalRecord()
 

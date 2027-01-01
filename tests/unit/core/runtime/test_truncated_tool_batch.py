@@ -1,5 +1,3 @@
-"""Reject truncated / incomplete tool-call batches."""
-
 from __future__ import annotations
 
 import pytest
@@ -60,14 +58,13 @@ def test_rejected_tool_batch_error_truncated_message() -> None:
 
 @pytest.mark.asyncio
 async def test_run_rejects_truncated_batch_without_executing() -> None:
-    """Done(truncated=True) fails every tool even when args look valid (Pi)."""
     prov = FakeProvider(
         [
             [
                 ToolCall(
                     call_id="c1",
                     name="run_command",
-                    args={"command": "rm -rf /"},  # would be dangerous if executed
+                    args={"command": "rm -rf /"},
                 ),
                 Done(truncated=True),
             ],
@@ -150,7 +147,6 @@ async def test_run_rejects_all_parse_error_batch_without_executing() -> None:
 
 @pytest.mark.asyncio
 async def test_run_executes_valid_call_when_sibling_has_parse_error() -> None:
-    """Partial parse_error in a batch must not block the valid sibling call."""
     prov = FakeProvider(
         [
             [

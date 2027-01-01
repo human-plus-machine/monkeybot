@@ -1,5 +1,3 @@
-"""Secret scrubber for ledger records and cassette writers. Stdlib only."""
-
 from __future__ import annotations
 
 import os
@@ -14,8 +12,6 @@ _PROJECT_ENV = (
 )
 _SECRET_SUFFIXES = ("_API_KEY", "_TOKEN", "_SECRET")
 _MIN_SECRET_LEN = 8
-# Project ids shorter than this are left alone so a value like "a" cannot
-# blank out ordinary text. Real project ids are longer.
 _MIN_PROJECT_LEN = 4
 
 _QUOTED_HEADER = re.compile(
@@ -32,7 +28,6 @@ _BARE_HEADER = re.compile(
 
 
 def scrub(text: str) -> str:
-    """Redact secrets. Safe to call again on already-scrubbed text."""
     if not text:
         return text
     text = _QUOTED_HEADER.sub(_redact_quoted, text)
@@ -69,7 +64,6 @@ def _literal_secrets() -> list[str]:
     for name, value in os.environ.items():
         if name.upper().endswith(_SECRET_SUFFIXES) and len(value) >= _MIN_SECRET_LEN:
             found.append(value)
-    # Longer values first so a short secret that is a prefix does not leave a tail.
     found.sort(key=len, reverse=True)
     unique: list[str] = []
     seen: set[str] = set()

@@ -1,5 +1,3 @@
-"""Workspace write scope: WORKSPACE_WRITE_SCOPE_REL."""
-
 from __future__ import annotations
 
 import tempfile

@@ -1,5 +1,3 @@
-"""Skills mount, todo list, scheduled-loop store, and memory subsystem."""
-
 from __future__ import annotations
 
 import shutil
@@ -45,10 +43,6 @@ from testkit.palace import InMemoryPalace
 
 
 def _take_session_id(env: dict[str, str]) -> str:
-    """Session id for this run. ``..`` is allowed so spill sanitization can be seen.
-
-    Popped here so the key never becomes a process environment variable.
-    """
     raw = env.pop(_SESSION_ID_ENV, None)
     if raw is None:
         return _SESSION_ID
@@ -59,13 +53,6 @@ def _take_session_id(env: dict[str, str]) -> str:
 
 
 def _install_patch_rollback_fault(executor: CoreToolExecutor, env: dict[str, str]) -> None:
-    """Fail the second patch write and every rollback delete.
-
-    ``MB_LOOP_PATCH_FAIL=rollback`` is the injected mid-apply failure T2-FILE-19
-    describes. The first write lands; the next write raises; deleting that new
-    file during rollback also raises, so the product reports ``rollback_failed``
-    and the dirty path.
-    """
     raw = env.pop(_PATCH_FAIL_ENV, None)
     if raw is None:
         return
@@ -91,13 +78,6 @@ def _install_patch_rollback_fault(executor: CoreToolExecutor, env: dict[str, str
 
 
 def _scenario_memory_disabled(scenario: Scenario) -> bool:
-    """True when this scenario turns memory off.
-
-    ``agent.base.yaml`` also says ``memory.enabled: false``. Scenarios that
-    do not set the flag still receive a subsystem, so a memory-on case stays
-    on. An explicit ``memory.enabled: false`` passes ``memory=None`` and
-    mempalace is not spawned.
-    """
     if scenario.config is None:
         return False
     dumped = scenario.config.model_dump()
@@ -113,7 +93,6 @@ def _scenario_memory_disabled(scenario: Scenario) -> bool:
 
 
 def _configured_skills_raw(merged: Mapping[str, Any], env: Mapping[str, str]) -> str | None:
-    """Skills path from the scenario document, not a process ``SKILLS_PATH`` pin."""
     raw = env.get("SKILLS_PATH", "")
     if isinstance(raw, str) and raw.strip():
         return raw.strip()
@@ -136,12 +115,6 @@ def _resolve_skills_path(workdir: Path, merged: Mapping[str, Any], env: Mapping[
 
 
 def _mount_skills(workdir: Path) -> Path:
-    """Copy the fixture skills tree and add the escape symlink.
-
-    Discovery is immediate ``SKILL.md`` directories only, so ``diagnostics`` and
-    ``plain`` are visible and ``a/nested`` is not. ``escape`` resolves outside
-    the skills root.
-    """
     skills = workdir / "skills"
     if skills.exists():
         shutil.rmtree(skills)
@@ -155,13 +128,6 @@ def _mount_skills(workdir: Path) -> Path:
 
 
 def _apply_user_slash(ctx: TurnContext, message: str) -> TurnContext:
-    """Resolve ``/slug`` the way the gateway does, including ``/goal``.
-
-    The fixture tree has no ``goal`` directory: skill prompts require
-    ``diagnostics`` then ``plain`` with nothing between them. ``/goal`` still
-    resolves against the scaffold skill so ``create_goal`` sees an invoked
-    skill named goal. That name is not added to the prompt skills list.
-    """
     discovered = list(ctx.skills)
     include_goal = ctx.scheduled_loops_available and all(
         skill.name.lower() != "goal" for skill in discovered
@@ -180,7 +146,6 @@ def _scenario_extra(ctx: RunCtx) -> dict[str, Any]:
 
 
 def _scripted_completion_verifier(ctx: RunCtx) -> Any | None:
-    """Queue of pass/fail/timeout/bad_json outcomes from ``config.completion_judge``."""
     raw = _scenario_extra(ctx).get("completion_judge")
     if not isinstance(raw, str) or not raw.strip():
         return None
@@ -191,7 +156,6 @@ def _scripted_completion_verifier(ctx: RunCtx) -> Any | None:
 
 
 async def _seed_goal(ctx: RunCtx) -> None:
-    """Insert one goal with a known id so a scripted ``update_goal`` can name it."""
     extra = _scenario_extra(ctx)
     goal_id = extra.get("seed_goal_id")
     objective = extra.get("seed_goal_objective")
@@ -221,11 +185,6 @@ async def _store_snapshot(store: ScheduledLoopStore) -> StoreView:
 
 
 def _scenario_sqlite_url(ctx: RunCtx) -> str | None:
-    """SQLite ``DB_URL`` or ``paths.db_url`` from the scenario, if it set one.
-
-    A Postgres or Firestore URL is not an outbox path for this subsystem.
-    The memory bundle owns the shared-outbox boot check for those schemes.
-    """
     raw = ctx.env.get("DB_URL", "").strip()
     if not raw:
         paths = ctx.merged.get("paths")
@@ -342,7 +301,6 @@ class _SessionBundle(Bundle):
         ctx.executor = _ObservedExecutor(tool_executor)
 
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
-        # Index lines stay ahead of the memory hooks, which stay ahead of git.
         register_memory_index(manager, ctx)
         if ctx.hook_memory is not None:
             ctx.hook_memory.register_hooks(manager)

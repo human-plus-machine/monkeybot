@@ -1,5 +1,3 @@
-"""Default tool executor: core filesystem, memory search, shell (allowlisted), and MCP."""
-
 from __future__ import annotations
 
 import asyncio
@@ -167,8 +165,6 @@ from monkeybot.scheduler.interval import parse_interval_ms, parse_optional_durat
 
 logger = logging.getLogger(__name__)
 
-# Workspace snapshot for the file-tool call running on a worker thread.
-# Unset on the event loop, so loop callers keep using the executor's service.
 _CALL_WORKSPACE: contextvars.ContextVar[WorkspaceFileService | None] = contextvars.ContextVar(
     "monkeybot_call_workspace", default=None
 )
@@ -216,12 +212,10 @@ _CORE_TOOL_NAMES = frozenset(
     }
 )
 
-# run_command self-spills in ``_tool_run_command`` so exit_code and the tail survive.
 _SPILL_SKIP_TOOLS = frozenset({"read_file", "load_file", "run_command"})
 
 
 def _hidden_mcp_server_error(ctx: TurnContext, server: str | None) -> str | None:
-    """Error text when ``server`` is hidden from this chat. ``None`` when it may be called."""
     if not server:
         return None
     visibility = ctx.mcp_visibility
@@ -236,7 +230,6 @@ def _hidden_mcp_server_error(ctx: TurnContext, server: str | None) -> str | None
 
 
 def _match_mcp_skill_path(raw_path: str | None, ctx: TurnContext) -> SkillRef | None:
-    """Resolve virtual ``skills/<slug>/SKILL.md`` (or ``skills/<slug>``) to an MCP-hosted skill."""
     if not raw_path:
         return None
     normalized = raw_path.strip().replace("\\", "/").removeprefix("./").rstrip("/")
@@ -254,14 +247,12 @@ def _match_mcp_skill_path(raw_path: str | None, ctx: TurnContext) -> SkillRef | 
 
 
 def _record_mcp_use(ctx: TurnContext, server: str) -> None:
-    """Count a successful call as use so the server stays visible to this chat."""
     visibility = ctx.mcp_visibility
     if visibility is not None and server:
         visibility.record_use(server)
 
 
 def _without_hidden_servers(ctx: TurnContext, items: list[Any]) -> list[Any]:
-    """Drop list rows whose ``server`` is hidden from this chat."""
     visibility = ctx.mcp_visibility
     if visibility is None:
         return items
@@ -275,7 +266,6 @@ def _without_hidden_servers(ctx: TurnContext, items: list[Any]) -> list[Any]:
 
 
 def _mcp_call_meta(ctx: TurnContext) -> dict[str, object]:
-    """Request ``_meta.monkeybot`` so MCP servers can attribute work to a chat."""
     if not str(ctx.session_id).strip():
         logger.debug("mcp call _meta missing thread_id %s", kv(request_id=ctx.request_id))
     return {
@@ -298,7 +288,6 @@ def _tool_handler_kind(name: str, *, mcp: MCPClientPort, extra_tools: dict[str, 
 
 
 def _int_config(raw: object, default: int) -> int:
-    """Coerce a YAML scalar to int, falling back to the code default."""
     if not isinstance(raw, int | float | str) or isinstance(raw, bool):
         return default
     try:
@@ -309,7 +298,6 @@ def _int_config(raw: object, default: int) -> int:
 
 @lru_cache(maxsize=4)
 def workspace_settings_from_config() -> WorkspaceSettings:
-    """Build agent workspace read limits (``read_max_lines`` from YAML; default lines fixed)."""
     from monkeybot.core.config.yaml_loader import load_monkeybot_yaml_dict
 
     _path, doc = load_monkeybot_yaml_dict()
@@ -349,7 +337,6 @@ def _task_child_env(
     artifacts_path: Path | None,
     config: RuntimeConfig | None = None,
 ) -> dict[str, str]:
-    """Build subprocess env overlays for a nested task worker."""
     child_env = {
         "MONKEYBOT_SUBAGENT_WORKSPACE": str(repo_root),
         "MONKEYBOT_AGENT_ROOT": str(agent_root),
@@ -373,7 +360,6 @@ def _task_child_env(
 
 
 def _parse_expect_files(args: dict[str, Any]) -> list[str]:
-    """Validate the optional ``expect_files`` list. Raises ValueError with a reason."""
     raw = args.get("expect_files")
     if raw is None:
         return []
@@ -391,13 +377,10 @@ def _check_expected_artifacts(
     workspace: WorkspaceFileService,
     expect_files: list[str],
 ) -> tuple[bool | None, list[dict[str, Any]]]:
-    """Return (all_present, per-path results). ``(None, [])`` when nothing was asked."""
     if not expect_files:
         return None, []
     results: list[dict[str, Any]] = []
     for rel in expect_files:
-        # Paths were validated at the trust boundary; re-resolve to follow any
-        # workspace root change during the run rather than caching a stale Path.
         results.append({"path": rel, "exists": workspace.resolve_workspace_path(rel).is_file()})
     return all(bool(r["exists"]) for r in results), results
 
@@ -409,7 +392,6 @@ def _record_subagent_drain_event(
     errors: list[str],
     tool_results: list[dict[str, str]],
 ) -> tuple[int, TurnComplete | None]:
-    """Fold one worker event into drain accumulators. Returns (tool_delta, turn_complete)."""
     if isinstance(evt, AssistantDelta):
         deltas.append(evt.delta)
         return 0, None
@@ -431,8 +413,6 @@ def _record_subagent_drain_event(
 
 @dataclass
 class _SubagentDrainAccum:
-    """Mutable drain state for an inline ``task`` subprocess (no nonlocal soup)."""
-
     deltas: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     tool_call_count: int = 0
@@ -441,12 +421,6 @@ class _SubagentDrainAccum:
     exit_reason: str | None = None
 
     def note_exit_reason(self, reason: str, *, force: bool = False) -> None:
-        """Record why the run ended. First writer wins unless ``force``.
-
-        The parent detects ``timeout``/``cancelled`` and forces them, because those
-        kill the child and would otherwise be masked by the ``crashed`` its death
-        reports moments later.
-        """
         if force or self.exit_reason is None:
             self.exit_reason = reason
 
@@ -500,7 +474,6 @@ async def _await_subagent_drain(
     cancel_message: str = _PARENT_CANCEL_TASK_ERR,
     cancel_exit_reason: str = "cancelled",
 ) -> None:
-    """Wait for drain with parent cancel + timeout; record errors/exit_reason in place."""
     errors = accum.errors
     cancel_wait = asyncio.create_task(cancelled.wait()) if cancelled is not None else None
     try:
@@ -558,8 +531,6 @@ async def _await_subagent_drain(
                 with contextlib.suppress(asyncio.CancelledError):
                     await drain_task
     except asyncio.CancelledError:
-        # The tool task itself was cancelled (Send now), not the parent
-        # cancel event. Kill the child or it keeps running after the turn moves on.
         await stop_subagent_process(proc_holder[0], pgid=pgid_holder[0])
         if not drain_task.done():
             drain_task.cancel()
@@ -586,7 +557,6 @@ def _task_result_payload(
     child_thread_id: str,
     subagent_type: str | None,
 ) -> dict[str, Any]:
-    """Assemble the task tool JSON payload from drain accumulators."""
     usage_payload = None
     if turn_complete is not None:
         u = turn_complete.usage
@@ -607,8 +577,6 @@ def _task_result_payload(
         "tool_results": tool_results[-10:],
         "errors": errors,
         "usage": usage_payload,
-        # Overwritten by _tool_task when the caller declared expect_files. None means
-        # "not asked" — never claim knowledge of artifacts nobody named.
         "artifact_exists": None,
         "artifacts": [],
         "scratch_dir": str(scratch),
@@ -637,7 +605,6 @@ async def _run_inline_subagent_with_progress(
     cancel_message: str | None = None,
     cancel_exit_reason: str = "cancelled",
 ) -> dict[str, Any]:
-    """Spawn an inline subagent, forward nested SSE, always emit SubagentCompleted."""
     accum = _SubagentDrainAccum()
     proc_holder: list[asyncio.subprocess.Process | None] = [None]
     pgid_holder: list[int | None] = [None]
@@ -652,9 +619,6 @@ async def _run_inline_subagent_with_progress(
         env = dict(os.environ)
         env.update(child_env)
         env["PYTHONUNBUFFERED"] = "1"
-        # Detach from the parent process group so timeout/cancel can killpg
-        # descendants. A parent SIGKILL/crash will not reap this tree — inline
-        # task has no subagent.pid reap path; those orphans are accepted.
         p = await asyncio.create_subprocess_exec(
             *cmd,
             stdin=asyncio.subprocess.PIPE,
@@ -773,7 +737,6 @@ async def _run_inline_subagent_with_progress(
                 "subagent_type": subagent_type,
             }
     finally:
-        # Always emit a terminal event so the parent SSE UI cannot stick on "running".
         done = payload or {
             "ok": False,
             "exit_reason": accum.exit_reason or "error",
@@ -812,7 +775,6 @@ def _built_in_tool_error(
     hint: str,
     details: dict[str, Any] | None = None,
 ) -> str:
-    """JSON tool-error body for built-in tools (helps the model recover without MCP wrapping)."""
     payload: dict[str, Any] = {
         "ok": False,
         "error_kind": error_kind,
@@ -825,11 +787,6 @@ def _built_in_tool_error(
 
 
 def _task_background_and_context(args: dict[str, Any]) -> tuple[bool, str]:
-    """Split ``background`` into the mode flag and the legacy context alias.
-
-    A bool, or the strings true/false/1/0/yes/no/on/off, selects the mode.
-    Any other string is the old ``background`` alias for ``context``.
-    """
     raw = args.get("background")
     background = False
     legacy = ""
@@ -860,7 +817,6 @@ def _bool_arg(raw: object, *, default: bool) -> bool:
 
 
 def _read_ledger_error(problem: WriteProblem, key: str) -> str:
-    """Policy envelope for an edit refused by the read-before-write ledger."""
     if problem == "read_before_write":
         message = f"{key} has not been read in this context; refusing to edit it blind."
         hint = f"Call read_file on {key}, then repeat the edit against what you read."
@@ -870,20 +826,8 @@ def _read_ledger_error(problem: WriteProblem, key: str) -> str:
     return _built_in_tool_error("policy", message, hint, {"code": problem, "path": key})
 
 
-# Credential broker phase 5.3: tool calls that can route a secret out of the
-# process without ever touching the LLM provider (a shell command, a file
-# write, a browser navigation/input, or an outbound web request) get their
-# serialized arguments scanned before dispatch — a distinct control from the
-# provider-egress scan in loop_hooks.py, which only sees text already headed
-# to the provider.
 _EGRESS_SCAN_FILE_WRITE_TOOLS = frozenset({"write_file", "replace_in_file", "apply_patch"})
 
-# Every browser_* tool is scanned except this small read-only/no-exfil-path
-# set (and the sealed browser_login/browser_passkey pair, which never see raw
-# credential material — they take a grant-scoped username/origin, not a
-# secret). An allowlist of "the browser tools that can leak" bit-rots the
-# moment browser-mcp adds one; a denylist of "the ones that provably can't"
-# does not.
 _EGRESS_SCAN_BROWSER_EXEMPT = frozenset(
     {
         "browser_login",
@@ -910,12 +854,6 @@ _EGRESS_SCAN_BROWSER_EXEMPT = frozenset(
 
 
 def _bare_tool_name(name: str, mcp: MCPClientPort) -> str:
-    """Strips an MCP ``server__`` prefix, if any, so tool-identity checks are prefix-agnostic.
-
-    Defensive against test doubles that implement only the subset of
-    ``MCPClientPort`` a given test needs: this runs on every tool call, far
-    more callers than originally exercised ``split_prefixed_tool``.
-    """
     split = getattr(mcp, "split_prefixed_tool", None)
     if split is None:
         return name
@@ -948,11 +886,8 @@ async def _scan_tool_args_for_egress(
     ctx: TurnContext,
     scanner: SecretScanner | None = None,
 ) -> ToolExecutionResult | None:
-    """Returns a denial result if `args` trip the scan; ``None`` to proceed normally."""
     if not _tool_needs_egress_scan(name, mcp):
         return None
-    # SecretScanner.scan is synchronous urllib — off the event loop so one
-    # slow /json/scan round trip can't stall every other in-flight turn.
     hits = await asyncio.to_thread((scanner or get_scanner()).scan, [_j(args)])
     if not hits:
         return None
@@ -989,7 +924,6 @@ def _incomplete_scan_envelope(
     hint: str,
     valid_options: list[str],
 ) -> str:
-    """Shared ok:false envelope when glob/grep cannot support absence conclusions."""
     details: dict[str, Any] = {}
     extra = getattr(exc, "details", None)
     if isinstance(extra, dict):
@@ -1004,13 +938,6 @@ def _workspace_error_envelope(exc: WorkspaceError) -> str:
     msg = str(exc)
     error_kind: Literal["validation", "policy", "runtime"] = "validation"
     if code == "path_needs_grant":
-        # Distinct from a plain `..`/`~` mistake (invalid_path, below): this
-        # path is syntactically fine and points somewhere real, outside the
-        # workspace, with no grant covering it. The old hint here used to say
-        # "rewrite it as a relative path" — which is exactly the nudge that
-        # made copying the file into the workspace look like the sanctioned
-        # recovery. There is no relative spelling of a file outside the
-        # workspace; the only legitimate path forward is asking for access.
         error_kind = "policy"
         hint = (
             "This is outside your workspace and not (yet) granted. Do not copy, "
@@ -1127,7 +1054,6 @@ def _str_arg(args: dict[str, Any], *keys: str) -> str | None:
 
 
 def _expanded_grants(grants: Iterable[str]) -> list[Path]:
-    """Granted folders as resolved absolute paths; unexpandable entries are dropped."""
     out: list[Path] = []
     for grant in grants:
         with contextlib.suppress(OSError, WorkspaceError):
@@ -1136,8 +1062,6 @@ def _expanded_grants(grants: Iterable[str]) -> list[Path]:
 
 
 class CoreToolExecutor(ToolExecutorPort):
-    """Executes built-in tools and delegates ``server__tool`` calls to :class:`MCPClient`."""
-
     def __init__(
         self,
         *,
@@ -1178,7 +1102,6 @@ class CoreToolExecutor(ToolExecutorPort):
         )
         self._memory = memory
         self._mcp = mcp
-        # Coding mode only: with a ledger, edits require a prior read of the same bytes.
         self._read_ledger = read_ledger
         self._attachment_store = attachment_store
         self._run_store = run_store
@@ -1202,7 +1125,6 @@ class CoreToolExecutor(ToolExecutorPort):
                 self._diagnostics = None
         self._terminal: TerminalExecutor | SandboxExecutor
         self._host_terminal: TerminalExecutor | None = None
-        # Set when this turn's shell uses the session job table, host or sandbox.
         self._session_jobs: SessionJobs | None = None
         self._sandbox_session = sandbox_session
         if terminal is not None:
@@ -1219,12 +1141,8 @@ class CoreToolExecutor(ToolExecutorPort):
                 if run_command_allowed_path_prefixes is not None
                 else tuple(ALLOWED_PATHS)
             )
-        # None preserves an injected TerminalExecutor's hidden_paths via
-        # restricted(); only memory-off supplies an explicit override.
         hidden_paths: tuple[Path, ...] | None = None
         if self._memory is None:
-            # Memory off is a capability decision, so it applies to whatever
-            # executor ends up running commands, including an injected one.
             hidden_paths = memory_hidden_paths(self._workspace.repo_root)
             paths = tuple(
                 path
@@ -1235,15 +1153,9 @@ class CoreToolExecutor(ToolExecutorPort):
             )
             cmds = tuple(cmd for cmd in cmds if cmd != "mempalace")
         if terminal is None:
-            # Allow absolute argv paths under the resolved skills root (``skills/...``
-            # argv is mapped onto it; scripts live outside the workspace cwd).
             skills = str(self._skills_path)
             extra = [skills, f"{skills}/"]
             if run_command_allowed_path_prefixes is None:
-                # Built-in defaults only: the agent's own ``tests``/``src`` trees (relative
-                # or absolute). ``_validate_paths`` still resolves them, so ``../memory``
-                # and symlink escapes stay outside, and ``.env``/config stay unreachable.
-                # A configured allowlist is the operator's call and is not widened.
                 root = str(self._workspace.repo_root)
                 extra += ["./tests/", "./src/", f"{root}/tests/", f"{root}/src/"]
             paths = tuple(dict.fromkeys((*paths, *extra)))
@@ -1297,9 +1209,6 @@ class CoreToolExecutor(ToolExecutorPort):
                 max_job_seconds=_job_cfg.max_job_seconds,
             )
         if isinstance(self._terminal, SandboxExecutor):
-            # The palace is deliberately not mounted into the sandbox, so
-            # authorized memory reads need a host terminal regardless of
-            # whether the sandbox was auto-created or injected.
             self._host_terminal = TerminalExecutor(
                 allowed_commands=cmds,
                 allowed_path_prefixes=paths,
@@ -1317,17 +1226,14 @@ class CoreToolExecutor(ToolExecutorPort):
 
     @property
     def mcp(self) -> MCPClientPort:
-        """MCP client used for built-in MCP tools and ``server__tool`` dispatch."""
         return self._mcp
 
     @property
     def loops_advertised(self) -> bool:
-        """Whether scheduled-loop lifecycle tools are advertised to the model."""
         return self._loops_registry.advertised
 
     @property
     def loops_registry(self) -> LoopsToolRegistry:
-        """Shared progressive-loop advertisement registry (process-scoped when wired by gateway)."""
         return self._loops_registry
 
     def _run_command_security_envelope(self, exc: SecurityError) -> str:
@@ -1360,12 +1266,6 @@ class CoreToolExecutor(ToolExecutorPort):
         )
 
     def running_background_jobs(self) -> list[Any]:
-        """Turn-owned jobs still running.
-
-        A session job table outlives the turn, so those jobs are not listed.
-        The turn-end nudge only exists to stop a finish that would kill a job
-        this turn owns.
-        """
         jobs: list[Any] = []
         for executor in (self._terminal, self._host_terminal):
             if getattr(executor, "jobs_survive_turn", False):
@@ -1396,7 +1296,6 @@ class CoreToolExecutor(ToolExecutorPort):
         return self._terminal
 
     async def aclose(self) -> list[Any]:
-        """Release shell executors. Returns background jobs killed at turn end."""
         killed: list[Any] = []
         for executor in (self._terminal, self._host_terminal):
             if executor is None:
@@ -1412,18 +1311,10 @@ class CoreToolExecutor(ToolExecutorPort):
         return killed
 
     def _ws(self) -> WorkspaceFileService:
-        """Workspace for this call: the per-call snapshot on a worker, else the shared one."""
         current = _CALL_WORKSPACE.get()
         return self._workspace if current is None else current
 
     def _workspace_for_call(self, name: str, ctx: TurnContext) -> WorkspaceFileService:
-        """Granted read roots for this call, without mutating the shared service.
-
-        Read tools run concurrently, and each must keep the roots it started
-        with. A later call that drops a grant builds its own copy; it does not
-        clear the copy a scan is already walking. Tools that do not take path
-        grants share the executor's service, which has no extra roots.
-        """
         if name not in PATH_GRANT_TOOLS | WRITE_PATH_GRANT_TOOLS:
             return self._workspace
         read_roots: set[str] = set(ctx.turn_path_grants)
@@ -1444,7 +1335,6 @@ class CoreToolExecutor(ToolExecutorPort):
         cancel: FsCancel,
         **kwargs: Any,
     ) -> Any:
-        """Run ``fn`` on the file-tool pool, with ``workspace`` visible as :meth:`_ws`."""
 
         def _invoke() -> Any:
             token = _CALL_WORKSPACE.set(workspace)
@@ -1705,8 +1595,6 @@ class CoreToolExecutor(ToolExecutorPort):
             else:
                 if not skip_sanitize:
                     result_text = sanitize_tool_result_text(result_text)
-                # Floor at spill_threshold so sub-threshold results are never
-                # truncated without a spill file; read_file floors at read budget.
                 hard_cap = budgets.inline_hard_cap
                 if name == "read_file":
                     hard_cap = max(hard_cap, budgets.spill_read_budget)
@@ -1739,7 +1627,6 @@ class CoreToolExecutor(ToolExecutorPort):
         workspace: WorkspaceFileService,
         cancel: FsCancel,
     ) -> str:
-        """Attach inline post-edit diagnostics to a successful write/edit/patch payload."""
         svc = self._diagnostics
         if svc is None or not svc.enabled:
             return result_text
@@ -1915,7 +1802,6 @@ class CoreToolExecutor(ToolExecutorPort):
         offset = _coerce_int(args.get("offset"), 1) or 1
         limit = _coerce_int(args.get("limit"), None)
         budgets = spill_budgets_from_window(ctx.context_window_tokens)
-        # Budget content before JSON encoding (~10% headroom for escaping/envelope).
         max_chars = max(1, int(budgets.spill_read_budget * 0.9))
         spill_path = _is_under_spill_path(self._ws().repo_root, path)
         try:
@@ -2003,7 +1889,6 @@ class CoreToolExecutor(ToolExecutorPort):
             return (None, _workspace_error_envelope(exc))
 
     def _ledger_key(self, path: str) -> tuple[str, Path] | None:
-        """Ledger key and physical path for a writable workspace path, or ``None`` if invalid."""
         try:
             fp = self._ws().require_writable_path(path)
             return self._ws().repo_rel(fp), fp
@@ -2033,13 +1918,12 @@ class CoreToolExecutor(ToolExecutorPort):
             self._read_ledger.forget(keyed[0])
 
     def _edit_guard(self, path: str) -> str | None:
-        """Error envelope when an edit to existing ``path`` breaks the read-before-write rule."""
         ledger = self._read_ledger
         if ledger is None:
             return None
         keyed = self._ledger_key(path)
         if keyed is None or not keyed[1].is_file():
-            return None  # invalid path or a new file: the tool reports / allows it itself
+            return None
         key, fp = keyed
         problem = ledger.check_write(key, stamp_of(fp))
         return None if problem is None else _read_ledger_error(problem, key)
@@ -2256,8 +2140,6 @@ class CoreToolExecutor(ToolExecutorPort):
             _j(
                 {
                     "ok": True,
-                    # The read-only ``skills/`` mount, not the host path: an absolute
-                    # path outside the workspace would send file tools to the grant ask.
                     "skills_path": "skills",
                     "skills": rows,
                 }
@@ -2266,7 +2148,6 @@ class CoreToolExecutor(ToolExecutorPort):
         )
 
     async def _tool_read_mcp_skill(self, skill: SkillRef, ctx: TurnContext) -> ToolExecutionResult:
-        """Read an MCP-hosted skill via ``resources/read`` + digest check, and unhide its server."""
         server_name = skill.mcp_server
         if not server_name:
             return ToolExecutionResult.err(
@@ -2334,18 +2215,12 @@ class CoreToolExecutor(ToolExecutorPort):
         return replace(res, mcp_registry_mutated=mutated)
 
     def _skills_argv(self, argv: list[str]) -> list[str]:
-        """Point ``skills/...`` arguments at the read-only skills root, as the file tools do.
-
-        Raises ``WorkspaceError`` when one climbs out with ``..`` or links outside the root.
-        """
         out: list[str] = []
         for arg in argv:
             rel = arg.replace("\\", "/").removeprefix("./")
             if rel != "skills" and not rel.startswith("skills/"):
                 out.append(arg)
                 continue
-            # A shell follows a ``workspace/skills`` symlink before ``..``, so
-            # ``skills/../.env`` would land beside the skills root, not in the workspace.
             if not self._workspace._is_skills_path(rel):
                 raise WorkspaceError(
                     f"Invalid argv: {arg} climbs out of skills/", code="path_escape"
@@ -2608,7 +2483,6 @@ class CoreToolExecutor(ToolExecutorPort):
         return (_j(payload), None)
 
     def _resolve_run_command_cwd(self, args: dict[str, Any], ctx: TurnContext) -> Path:
-        """Workspace-relative cwd, or a granted / temp directory outside it."""
         raw = args.get("cwd")
         if raw is None or (isinstance(raw, str) and not raw.strip()):
             return self._workspace.repo_root
@@ -2625,7 +2499,6 @@ class CoreToolExecutor(ToolExecutorPort):
             if not self._in_workspace(cwd):
                 from monkeybot.computer.safety import is_credential_path
 
-                # A broad grant (``~/Library``) must not make a credential store a cwd.
                 if is_credential_path(cwd):
                     raise WorkspaceError(
                         f"Invalid cwd: {stripped} is inside a protected directory",
@@ -2653,8 +2526,6 @@ class CoreToolExecutor(ToolExecutorPort):
     def _command_cwd_allowed(self, cwd: Path, ctx: TurnContext) -> bool:
         roots = [self._workspace.repo_root]
         if not isinstance(self._terminal, SandboxExecutor):
-            # The container mounts only the workspace: a granted host folder
-            # would be accepted here and then be missing inside it.
             roots.extend(self._workspace.linked_folder_roots())
             roots.extend(self._granted_command_paths(ctx))
         for extra in (Path(tempfile.gettempdir()), Path("/tmp"), Path("/private/tmp")):
@@ -2664,25 +2535,6 @@ class CoreToolExecutor(ToolExecutorPort):
         return any(cwd == root or root in cwd.parents for root in roots)
 
     def _jail_roots(self, ctx: TurnContext, cmd: str) -> JailRoots:
-        """Deny-by-default filesystem policy for one `run_command` call.
-
-        `deny` is the user's home directory — the only boundary that
-        actually matters here (see `computer/safety.py::_allowed_roots`'s
-        identical convention). Everything a command legitimately needs is
-        named explicitly on top of that: the workspace and artifacts root
-        (read+write), the per-workspace toolchain cache (read+write — uv,
-        Playwright, and matplotlib must not write ``~/.cache``), the memory
-        palace when memory is on (read+write, it's a sibling of the
-        workspace, not under it), OS temp dirs (read+write, many toolchains
-        stage there), skills and the interpreter's own install prefix
-        (read-only — the interpreter can live under $HOME for a bundled
-        desktop app), PATH ``bin`` directories that sit inside the denied home
-        (read-only — onefile tools such as bundled ``yt-dlp`` have to read
-        their own executable), an installed on-device Whisper model directory
-        (read-only), Chroma's installed MiniLM model for ``mempalace``
-        (read-only), and any folder the user has granted read access to,
-        durably or for this turn (read-only).
-        """
         read_write: list[Path] = [
             self._workspace.repo_root,
             toolchain_cache_directory(self._workspace.repo_root),
@@ -2698,12 +2550,6 @@ class CoreToolExecutor(ToolExecutorPort):
             with contextlib.suppress(Exception):
                 read_write.append(self._memory.palace_path)
 
-        # OS temp dirs are `shared_write`, not `read_write`: generic
-        # infrastructure nobody deliberately chose, so — unlike the roots
-        # above — JailRoots keeps `deny` in force underneath them. A memory
-        # palace deliberately relocated under /tmp (a real deployment shape;
-        # see memory_hidden_paths) must stay hidden even though /tmp itself
-        # is writable.
         shared_write: list[Path] = [Path(tempfile.gettempdir())]
         for extra_tmp in ("/tmp", "/private/tmp"):
             if os.path.isdir(extra_tmp):
@@ -2713,10 +2559,6 @@ class CoreToolExecutor(ToolExecutorPort):
         for prefix in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix):
             read_only.append(Path(prefix))
         read_only.append(Path(sys.executable).resolve().parent)
-        # Grants are stored as the user typed them (``~/Desktop`` included). Expand
-        # them once, here, with the same helper the inspector and file tools use:
-        # the jail mounts exactly what those layers approved, and an entry that
-        # cannot be expanded (``~bob``) is dropped rather than mounted.
         write_granted = _expanded_grants(ctx.turn_write_path_grants)
         read_granted = _expanded_grants(ctx.turn_path_grants)
         if self._grants_cache is not None:
@@ -2755,12 +2597,6 @@ class CoreToolExecutor(ToolExecutorPort):
     def _credential_jail_denies(
         self, read_write: Sequence[Path], read_only: Sequence[Path]
     ) -> list[Path]:
-        """Credential directories, unless hiding one would also hide a jail root.
-
-        A write grant on ``~/Library`` must not reopen ``Library/Keychains``.
-        The workspace often lives under ``~/.monkeybot``, which is itself a
-        credential directory: denying that parent would hide the workspace.
-        """
         from monkeybot.computer.safety import credential_directories, is_within
 
         keep = [path for path in (*read_write, *read_only) if path.exists()]
@@ -2879,25 +2715,16 @@ class CoreToolExecutor(ToolExecutorPort):
                 "extra_allowed_commands": extra_allowed_commands,
             }
             if isinstance(executor, TerminalExecutor):
-                # jail_roots is a TerminalExecutor-only concept — SandboxExecutor
-                # runs in a container that already isolates the host filesystem.
                 jail_roots = self._jail_roots(ctx, cmd)
                 execute_kwargs["jail_roots"] = jail_roots
                 execute_kwargs["extra_allowed_paths"] = [
                     *self._workspace.linked_all_roots(),
                     *self._granted_command_paths(ctx),
                 ]
-                # Host processes only: a sandbox container has its own memory limit.
                 guard_cfg = ctx.config.wsp.memory_guard if ctx.config is not None else None
                 if guard_cfg is not None and guard_cfg.enabled:
                     execute_kwargs["memory_limit_bytes"] = guard_cfg.limit_mb * 1024 * 1024
                     execute_kwargs["memory_poll_seconds"] = guard_cfg.poll_seconds
-                # Same boundary: default caches live under the denied home.
-                # The container path keeps the host environment instead, and so
-                # does a host where the jail fails open (~/.cache is reachable).
-                # mempalace never needs the caches, and the tool-cache is
-                # workspace-writable (by the container, in sandbox mode), so its
-                # uv-bin must not take part in resolving the host mempalace.
                 env_overrides: dict[str, str] = {}
                 if cmd != "mempalace" and (await asyncio.to_thread(isolation_support)).available:
                     env_overrides = toolchain_cache_env(
@@ -3003,8 +2830,6 @@ class CoreToolExecutor(ToolExecutorPort):
             if spill_path
             else "The full streams could not be saved."
         )
-        # Excerpts are sized in raw chars, but JSON escapes (``\u001b``, ``\n``) can
-        # grow them past the hard cap, which would cut the JSON; halve until it fits.
         unit_chars = max(1, budgets.inline_hard_cap // 12)
         collapsed = collapse_run_command_streams(result.stdout, result.stderr)
         base: dict[str, Any] = {"ok": ok, "exit_code": result.exit_code}
@@ -3027,7 +2852,6 @@ class CoreToolExecutor(ToolExecutorPort):
             if unit_chars == 1:
                 break
             unit_chars = max(1, unit_chars // 2)
-        # Even minimal excerpts exceed the cap: drop them rather than let the JSON be cut.
         bare = {
             **base,
             "stdout_chars": len(result.stdout),
@@ -3406,7 +3230,6 @@ class CoreToolExecutor(ToolExecutorPort):
         *,
         ok_payload: Callable[[Any], dict[str, Any]] | None = None,
     ) -> tuple[str | None, str | None]:
-        """Run an MCP meta-tool coroutine; log and surface typed failures like enable_mcp."""
         try:
             result = await coro
         except MCPServerNotConnectedError as exc:
@@ -4023,7 +3846,6 @@ class CoreToolExecutor(ToolExecutorPort):
         *,
         goal_id: str,
     ) -> tuple[str | None, str | None]:
-        """Return completion evidence JSON, or a tool error string."""
         existing = await service.get(goal_id)
         if existing is None or existing.session_id != ctx.session_id:
             return (

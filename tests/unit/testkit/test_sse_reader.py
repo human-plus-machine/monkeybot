@@ -1,5 +1,3 @@
-"""Streaming SSE reader: frames arrive before the response ends."""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,11 +23,6 @@ def test_parser_reads_id_data_and_comment_across_chunks() -> None:
 
 
 async def test_reader_stops_before_the_response_ends() -> None:
-    """A frame that matches is returned while the ASGI app is still sending.
-
-    ``httpx.ASGITransport`` buffers until ``more_body`` is false, so this app
-    would never return through that transport: it holds the body open.
-    """
     hold = asyncio.Event()
     reached_hold = asyncio.Event()
     finished = asyncio.Event()

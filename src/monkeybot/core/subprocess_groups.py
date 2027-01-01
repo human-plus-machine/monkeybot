@@ -1,5 +1,3 @@
-"""Process-group helpers for killing subprocess trees on timeout/cancel."""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,7 +23,6 @@ def process_group_id(pid: int | None) -> int | None:
 
 
 def _direct_child_pids(pid: int) -> list[int]:
-    """Return immediate child PIDs of ``pid`` (best effort)."""
     if pid <= 0:
         return []
     children_path = Path(f"/proc/{pid}/task/{pid}/children")
@@ -59,7 +56,6 @@ def _direct_child_pids(pid: int) -> list[int]:
 
 
 def iter_process_tree(root_pid: int) -> list[int]:
-    """Return ``root_pid`` and descendant PIDs, parents before children."""
     if root_pid <= 0:
         return []
     ordered: list[int] = []
@@ -94,7 +90,6 @@ def _signal_pid_or_group(pid: int, sig: int) -> None:
 
 
 def signal_process_tree(root_pid: int, sig: int) -> None:
-    """Signal each live process in the tree, deepest first (each in its own pg)."""
     for pid in reversed(iter_process_tree(root_pid)):
         _signal_pid_or_group(pid, sig)
 
@@ -103,7 +98,6 @@ def kill_process_group(
     pgid: int | None,
     proc: asyncio.subprocess.Process | None = None,
 ) -> None:
-    """SIGKILL ``pgid`` when known so pipe-holding descendants die too."""
     if pgid is not None and SUPPORTS_PROCESS_GROUPS:
         try:
             os.killpg(pgid, signal.SIGKILL)
@@ -116,13 +110,6 @@ def kill_process_group(
 
 
 def _signal_group_and_tree(root_pid: int | None, pgid: int | None, sig: int) -> None:
-    """Signal the known ``pgid`` directly, plus walk the live tree from ``root_pid``.
-
-    ``root_pid`` must be a still-live leader. Once asyncio has reaped the child,
-    that PID is freed and walking it can ``killpg`` an unrelated recycled
-    process. The spawn-time ``pgid`` is then the only safe signal that still
-    reaches descendants.
-    """
     if root_pid is not None:
         signal_process_tree(root_pid, sig)
     if pgid is not None:
@@ -135,7 +122,6 @@ async def stop_subagent_process(
     *,
     pgid: int | None = None,
 ) -> None:
-    """SIGTERM/SIGKILL the subagent tree (or direct child) on timeout/cancel."""
     if proc is None and pgid is None:
         return
     root_pid = proc.pid if proc is not None and proc.returncode is None else None
@@ -162,11 +148,6 @@ async def stop_subagent_process(
 
 
 def process_identity(pid: int) -> str | None:
-    """Stable token for ``pid``, or None if the process is gone.
-
-    Used so a restart does not SIGKILL a reused PID. Prefer Linux ``/proc``
-    starttime; fall back to ``ps`` start time on other Unix platforms.
-    """
     if pid <= 0:
         return None
     proc_stat = Path(f"/proc/{pid}/stat")
@@ -208,7 +189,6 @@ def process_identity(pid: int) -> str | None:
 
 
 def write_subagent_pid(scratch: Path, pid: int) -> None:
-    """Record ``pid`` and its identity under ``scratch/subagent.pid``."""
     identity = process_identity(pid)
     if identity is None:
         return
@@ -241,7 +221,6 @@ def read_subagent_pid(scratch: Path) -> tuple[int, str] | None:
 
 
 def kill_recorded_subagent(scratch: Path) -> None:
-    """Kill the process group recorded in ``scratch/subagent.pid``, if it is still that process."""
     recorded = read_subagent_pid(scratch)
     if recorded is None:
         return

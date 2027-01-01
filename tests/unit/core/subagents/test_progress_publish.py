@@ -1,5 +1,3 @@
-"""Unit tests for nested subagent progress publish helpers (Story 2)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,8 +28,6 @@ _CORRELATION: dict[str, str | None] = {
 
 
 class FakePublisher:
-    """Test double for EventPublisherPort."""
-
     def __init__(self, *, fail: bool = False) -> None:
         self.events: list[AgentEvent] = []
         self.fail = fail
@@ -84,7 +80,6 @@ async def test_safe_publish_warns_every_nth_failure(
         for _ in range(PUBLISH_WARN_EVERY):
             await safe_publish(pub, evt, fail_count=flag, run_id="run-1")
     warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
-    # 1st + Nth (e.g. 25) → two warnings
     assert flag == [PUBLISH_WARN_EVERY]
     assert len(warnings) == 2
 
@@ -229,7 +224,6 @@ async def test_aclose_flushes_remainder() -> None:
 
 @pytest.mark.asyncio
 async def test_coalesce_flushes_on_request_id_change() -> None:
-    """Deltas from a new child request_id must not merge into the prior buffer."""
     pub = FakePublisher()
     flag = [0]
     coalescer = AssistantDeltaCoalescer(

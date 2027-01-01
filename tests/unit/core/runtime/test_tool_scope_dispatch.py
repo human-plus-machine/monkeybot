@@ -1,5 +1,3 @@
-"""T1-SUB-02: dispatch guard enforces ctx.tools as single source of truth."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -93,7 +91,6 @@ async def test_scoped_dispatch_rejects_tool_not_in_ctx_tools() -> None:
     allowed = next(r for r in results if r.call_id == "c2")
     assert allowed.error is None
 
-    # Disallowed tool never reached inspector or executor.
     assert inspector.calls == ["read_file"]
     assert [call.name for call in executor.calls] == ["read_file"]
     assert any(isinstance(e, TurnComplete) for e in events)
@@ -125,7 +122,6 @@ def test_refresh_tools_after_mcp_change_preserves_tool_scope() -> None:
 @pytest.mark.case("T1-SUB-02")
 @pytest.mark.asyncio
 async def test_unrestricted_scope_preserves_synthetic_test_context_behavior() -> None:
-    """When tool_scope is ALL_TOOLS, synthetic test contexts with partial tools still dispatch."""
     ctx = dataclasses.replace(_ctx(), tools=[], tool_scope=ALL_TOOLS)
     prov = FakeProvider(
         [

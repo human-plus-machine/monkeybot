@@ -1,5 +1,3 @@
-"""Turn-end verification gate: unit behaviour and an end-to-end run through the real loop."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -97,7 +95,7 @@ async def test_rejects_only_up_to_max_rejections_then_stops_holding() -> None:
     gate, _ = _gate(max_rejections=1)
     await _tool(gate, "write_file", {"path": "a.py"}, '{"ok": true}')
     assert (await _final(gate)).reject_final_answer is not None
-    assert (await _before(gate)).hold_assistant_text is False  # nothing left to reject with
+    assert (await _before(gate)).hold_assistant_text is False
     assert (await _final(gate)).reject_final_answer is None
 
     never, _ = _gate(max_rejections=0)
@@ -118,7 +116,6 @@ async def test_passing_verify_command_clears_failing_one_does_not() -> None:
     await _tool(gate2, "run_command", {"argv": ["python", "-m", "pytest", "-q"]}, PYTEST_OK)
     assert (await _before(gate2)).hold_assistant_text is False
     assert (await _final(gate2)).reject_final_answer is None
-    # A new edit after the passing run needs verifying again.
     await _tool(gate2, "replace_in_file", {"path": "a.py"}, '{"ok": true}')
     assert (await _final(gate2)).reject_final_answer is not None
 
@@ -152,12 +149,11 @@ async def test_default_verify_commands_are_recognised(args: dict[str, Any]) -> N
 @pytest.mark.parametrize(
     ("args", "result"),
     [
-        ({"argv": ["ls", "-la"]}, PYTEST_OK),  # not a verify command
+        ({"argv": ["ls", "-la"]}, PYTEST_OK),
         ({"argv": ["cat", "ruff.toml"]}, PYTEST_OK),
-        ({"argv": ["pytest"]}, "not json"),  # no explicit ok:true -> not evidence
+        ({"argv": ["pytest"]}, "not json"),
         ({"argv": ["pytest"]}, json.dumps({"ok": "yes"})),
         ({"argv": ["echo", "pytest passed"]}, PYTEST_OK),
-        # Exit 0 does not mean the check passed.
         ({"argv": ["bash", "-c", "pytest || true"]}, PYTEST_OK),
         ({"argv": ["bash", "-c", "pytest; echo ok"]}, PYTEST_OK),
         ({"argv": ["bash", "-c", "echo $(pytest)"]}, PYTEST_OK),
@@ -167,7 +163,6 @@ async def test_default_verify_commands_are_recognised(args: dict[str, Any]) -> N
         ({"argv": ["bash", "-c", "pytest &"]}, PYTEST_OK),
         ({"argv": ["bash", "-c", 'echo "$(pytest)"']}, PYTEST_OK),
         ({"argv": ["bash", "-c", "echo `pytest`"]}, PYTEST_OK),
-        # Starting a job is not a finished run.
         (
             {"argv": ["pytest"], "background": True},
             json.dumps({"ok": True, "background": True, "job_id": "j1", "status": "running"}),
@@ -223,7 +218,7 @@ async def test_open_todos_reject_but_stale_todos_do_not(tmp_path: Path) -> None:
 
     gate, _ = _gate()
     await _tool(gate, "read_file", {"path": "a.py"}, '{"ok": true}')
-    assert (await _final(gate, ctx)).reject_final_answer is None  # todos predate this message
+    assert (await _final(gate, ctx)).reject_final_answer is None
 
     await _tool(gate, "todo_list", {"action": "list"}, '{"ok": true}')
     final = await _final(gate, ctx)
@@ -254,7 +249,7 @@ async def test_new_user_message_resets_everything() -> None:
     assert (await _before(gate)).hold_assistant_text is False
     assert (await _final(gate)).reject_final_answer is None
     await _tool(gate, "write_file", {"path": "b.py"}, '{"ok": true}')
-    assert (await _final(gate)).reject_final_answer is not None  # rejection budget is per message
+    assert (await _final(gate)).reject_final_answer is not None
 
 
 @pytest.mark.asyncio
@@ -268,7 +263,6 @@ async def test_user_messages_cannot_grow_thread_state_without_bound() -> None:
         payload.thread_id = f"other-{index}"
         await gate.on_user_message(payload)
     assert len(gate._by_thread) <= _THREAD_STATE_CAP
-    # The oldest thread was evicted, so its unverified edit no longer blocks.
     assert (await _final(gate)).reject_final_answer is None
     latest = _payload(HookEvent.POST_TOOL, tool_name="write_file", tool_args={"path": "b.py"})
     latest.thread_id = f"other-{_THREAD_STATE_CAP + 9}"
@@ -299,12 +293,7 @@ async def test_a_buggy_observation_never_raises() -> None:
     )
 
 
-# --- end to end through the real loop ---
-
-
 class _ScriptedExecutor(RecordingExecutor):
-    """Returns canned JSON per tool name so POST_TOOL sees realistic results."""
-
     RESULTS = {
         "write_file": json.dumps({"ok": True, "path": "a.py", "bytes": 3}),
         "run_command": PYTEST_OK,
@@ -356,9 +345,7 @@ async def test_loop_rejects_an_unverified_final_answer_then_accepts_the_verified
     ]
     events, prov, hist = await _run_loop(script)
     deltas = "".join(e.delta for e in events if getattr(e, "kind", None) == "AssistantDelta")
-    assert (
-        deltas == "Verified: pytest -q -> 5 passed."
-    )  # the unverified claim never reached the user
+    assert deltas == "Verified: pytest -q -> 5 passed."
     gates = [
         e
         for e in events

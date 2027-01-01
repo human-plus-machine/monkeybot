@@ -1,13 +1,3 @@
-"""Tests for v2 SSE gateway routes.
-
-JSON routes use ``httpx.AsyncClient`` + ``ASGITransport`` (fine for finite bodies).
-
-**Long-lived SSE:** In-process clients buffer until the ASGI response completes, so
-``GET /sessions/{id}/events`` cannot be exercised as an infinite stream here. Replay,
-pings, and the live subscriber queue are covered in ``test_session_bus.py``; agent
-frames over the bus are covered in ``tests/integration/test_mb_e2e_simple_reply.py``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +18,6 @@ from testkit.gateway_ports import FakeLoopPort
 
 
 class HoldingLoopPort:
-    """Never completes, so the session stays busy until cancel/side effect."""
-
     def __init__(self) -> None:
         self._hold = asyncio.Event()
 
@@ -88,11 +76,6 @@ async def test_duplicate_session_returns_409(
 async def test_post_session_rejects_subagent_prefixed_id(
     client: AsyncClient,
 ) -> None:
-    """Regression for PR #179 review: a user-supplied session_id starting with
-    the reserved 'subagent:' prefix would be silently excluded from
-    list_threads/--continue (same filter that hides internal subagent
-    transcripts). Reject it at creation instead of accepting it silently.
-    """
     r = await client.post("/sessions", json={"session_id": "subagent:foo"})
     assert r.status_code == 400
     err = r.json()["error"]
@@ -522,7 +505,6 @@ async def test_workspace_prefers_workspace_subdirectory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    """When ``<cwd>/workspace`` exists, file API is rooted there (sibling harness dirs stay hidden)."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "monkeybot_config").mkdir()
     (tmp_path / "monkeybot_config" / "secret.yaml").write_text("nope", encoding="utf-8")
@@ -663,7 +645,6 @@ async def test_chat_history_detail_includes_thinking(registry: SessionRegistry) 
             assert [r["editable"] for r in rows] == [True, False, False]
             assert [r["rewritable"] for r in rows] == [True, True, True]
             assert [r["rewindable"] for r in rows] == [True, True, True]
-            # The first message can be edited but not restored.
             assert [r["restorable"] for r in rows] == [False, False, False]
             assert rows[1]["anchor"] == rows[2]["anchor"] != rows[0]["anchor"]
             assert body["branch_id"] == "root"

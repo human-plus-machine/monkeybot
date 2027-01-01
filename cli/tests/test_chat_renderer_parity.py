@@ -1,5 +1,3 @@
-"""Parity checks for ChatRenderer / EVENT_KINDS coverage."""
-
 from __future__ import annotations
 
 from monkeybot_cli.chat_renderer import EVENT_KINDS, ChatRenderer

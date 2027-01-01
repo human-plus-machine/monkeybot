@@ -1,5 +1,3 @@
-"""Tests for the cross-agent command/folder grant store."""
-
 from __future__ import annotations
 
 import time
@@ -32,7 +30,6 @@ def test_add_and_load_command_grant(tmp_path: Path) -> None:
     add_command_grant(path, command="ffmpeg", created_at="2026-01-01T00:00:00+00:00")
     grants = load_grants(path)
     assert [c.command for c in grants.commands] == ["ffmpeg"]
-    # File is machine-owned: mode 0600.
     assert oct(path.stat().st_mode)[-3:] == "600"
 
 
@@ -163,16 +160,12 @@ def test_persist_hook_noop_for_unowned_tool(tmp_path: Path) -> None:
 def test_file_lock_times_out_with_backoff_when_stat_keeps_failing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Regression test: a lock file that keeps failing `stat()` (e.g.
-    disappears between the EEXIST and the stat call, then reappears — or is
-    otherwise unreadable) must still respect the deadline and back off with
-    `time.sleep`, not spin hot in a tight retry loop with no timeout."""
     monkeypatch.setattr(grant_store, "_LOCK_TIMEOUT_S", 0.2)
     monkeypatch.setattr(grant_store, "_LOCK_POLL_S", 0.02)
     path = tmp_path / "grants.json"
     lock_path = _lock_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock_path.write_text("held", encoding="utf-8")  # simulate another holder
+    lock_path.write_text("held", encoding="utf-8")
 
     sleep_calls = 0
     real_sleep = time.sleep

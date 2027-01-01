@@ -1,24 +1,3 @@
-"""Convert a session ``transcript.ndjson`` into a T3a trajectory cassette.
-
-The writer stubs repeated bytes by reference (``schema_seq``, ``text_seq``,
-``content_seq``, ``result_seq``, ``base_seq`` + ``diff``). The transcript reader
-expands those first, so every record this module reads holds real bytes.
-
-Each ``ProviderResponse`` becomes one cassette call: ``thinking``, then the
-``tool_call`` events, then one ``text``, then ``usage`` and ``done``. Each
-``VerifierVerdict`` becomes one judge completion. Classifier rows come from
-``--ledger``, the session SQLite database, because they are not provider calls.
-The transcript keeps no explicit ``truncated`` flag; a ``truncated_batch``
-intervention with detail ``stream_truncated`` right after a response says that
-response was cut off, and sets ``done.truncated``. A thinking signature is a
-separate ``ThinkingBlockComplete`` record just before its response.
-
-Text is scrubbed with :mod:`testkit.scrub` before it is written.
-
-    uv run python -m regression.t3.tools.from_transcript <transcript dir or file> \\
-        --scenario coding/fix_failing_test --out regression/t3/trajectories/x.cassette.json
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -54,12 +33,10 @@ _TRUNCATED_INTERVENTION = "truncated_batch"
 _TRUNCATED_DETAIL = "stream_truncated"
 
 
-class TranscriptConversionError(ValueError):
-    """The transcript lacks something a cassette needs."""
+class TranscriptConversionError(ValueError): ...
 
 
 def transcript_path(source: Path) -> Path:
-    """``source`` is a session directory or the ``transcript.ndjson`` inside it."""
     path = Path(source)
     if path.is_dir():
         path = path / TRANSCRIPT_FILENAME
@@ -77,17 +54,6 @@ def from_transcript(
     exclude_request_ids: Collection[str] = (),
     ledger: Path | None = None,
 ) -> Cassette:
-    """Build a cassette from one session transcript.
-
-    ``source_label`` is stored as ``source_transcript`` (a repo-relative path, or
-    ``None`` when the transcript is not kept). ``exclude_request_ids`` drops every
-    record of those requests, for example a lock-check probe turn.
-
-    Agent replies come from ``ProviderResponse`` records. Judge completions come
-    from ``VerifierVerdict`` records. Classifier rows are not in the transcript;
-    pass ``ledger`` (the session SQLite database) to read them for the manifest's
-    ``session_id``.
-    """
     path = transcript_path(source)
     skipped = set(exclude_request_ids)
     records = [
@@ -131,8 +97,6 @@ def from_transcript(
 
 @dataclass
 class _Slot:
-    """One provider call in request order. ``exchange_id`` pairs a summary that overlaps chat."""
-
     request: CassetteRequest
     sequential: bool
     call: CassetteCall | None = None
@@ -140,14 +104,6 @@ class _Slot:
 
 
 class _Build:
-    """Single pass over resolved records. Holds the call being assembled.
-
-    Chat calls pair the latest request with the next response. A summary call
-    carries ``exchange_id`` on both records, so its response can land after the
-    next chat call without taking that chat call's place. Slots stay in request
-    order, which is the order replay enters ``stream()``.
-    """
-
     def __init__(self) -> None:
         self.calls: list[CassetteCall] = []
         self.judge: list[CassetteJudgeCompletion] = []
@@ -183,7 +139,6 @@ class _Build:
                 self.judge.append(completion)
 
     def finish(self) -> None:
-        """Emit filled slots in request order."""
         calls: list[CassetteCall] = []
         for slot in self._slots:
             if slot.dropped or slot.call is None:
@@ -214,7 +169,6 @@ class _Build:
             full = [tool for tool in tools if isinstance(tool, dict)]
             names = [str(tool.get("name") or "") for tool in full]
         elif isinstance(tools, dict) and isinstance(tools.get("names"), list):
-            # A stub whose source record is not in this file: names survive, schemas do not.
             names = [str(name) for name in tools["names"]]
         if update_cursor:
             self._tool_names = names
@@ -300,11 +254,6 @@ class _Build:
 
 
 def classifier_rows_from_ledger(db_path: Path, thread_id: str) -> list[CassetteClassifierRow]:
-    """Human goal-ledger rows for ``thread_id``, in ``seq`` order.
-
-    Each row is one classifier decision. Constraint ``source_entry_id`` is a
-    ledger id assigned at insert time, so it is not part of the replay row.
-    """
     path = Path(db_path)
     if not path.is_file():
         raise TranscriptConversionError(f"no goal ledger at {path}")
@@ -386,11 +335,6 @@ def _json_list(raw: object) -> list[Any]:
 
 
 def _judge_completion(record: dict[str, Any]) -> CassetteJudgeCompletion | None:
-    """The judge JSON a ``VerifierVerdict`` was parsed from.
-
-    Model correction text is not stored on the verdict. Status, severity,
-    confidence, and rationale are the fields the judge parser keeps.
-    """
     status = _text(record.get("status"))
     if not status:
         return None

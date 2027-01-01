@@ -1,5 +1,3 @@
-"""monkeybot loop — manage prompt-first scheduled loops."""
-
 from __future__ import annotations
 
 import argparse

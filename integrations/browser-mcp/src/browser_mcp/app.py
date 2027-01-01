@@ -1,5 +1,3 @@
-"""MCPServer instance, tool-lock, and the public-error wrapper."""
-
 from __future__ import annotations
 
 import functools
@@ -18,8 +16,6 @@ _P = ParamSpec("_P")
 
 
 class _ChatScopeMiddleware:
-    """Expose request ``_meta`` via ``chat_scope`` for the duration of an MCP request."""
-
     async def __call__(self, ctx: Any, call_next: Any) -> Any:
         token = chat_scope.enter_request_meta(getattr(ctx, "meta", None))
         try:
@@ -103,7 +99,6 @@ def _run_tool(
     args: tuple[Any, ...],
     kwargs: dict[str, Any],
 ) -> str:
-    """Run one tool against ``ctx`` only. Other chats keep their own lock and daemon."""
     tokens = chat_context.enter(ctx)
     try:
         with ctx.lock, perf.timed_tool(fn.__name__) as rec:
@@ -119,20 +114,6 @@ def _run_tool(
 
 
 def _public_tool(fn: Callable[_P, str]) -> Callable[_P, str]:
-    """Register-time wrapper that keeps CDP tokens out of tool failures.
-
-    ``BU_CDP_WS`` carries the in-app bridge token, browser-harness logs the
-    endpoint it connects to, and FastMCP turns any raised exception into
-    agent-visible ``ToolError`` text. Redacting inside individual helpers only
-    covers the call sites someone remembered, so every tool goes through here.
-
-    The object FastMCP calls is ``_async_entry`` (see ``server``): the thread
-    id is read on the event loop, then context lookup and the tool body run
-    in a worker under that chat's lock. Context lookup can wait out a daemon
-    shutdown, so it must not run on the loop. Direct calls stay synchronous
-    so tests can invoke tools without an event loop. Two chats therefore run
-    at the same time; one chat's calls stay ordered.
-    """
 
     @functools.wraps(fn)
     def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> str:
@@ -149,9 +130,6 @@ def _public_tool(fn: Callable[_P, str]) -> Callable[_P, str]:
 
         return await anyio.to_thread.run_sync(run)
 
-    # FastMCP copies fn.__doc__ as-is (not inspect.getdoc), so without this the
-    # model sees the 4-space body indent from the source. @mcp.tool() wraps
-    # this function, so the cleaned docstring is what list_tools returns.
     wrapper.__doc__ = inspect.getdoc(fn)
     wrapper._async_entry = async_entry  # type: ignore[attr-defined]
     return wrapper
@@ -159,8 +137,6 @@ def _public_tool(fn: Callable[_P, str]) -> Callable[_P, str]:
 
 @dataclass(frozen=True, slots=True)
 class PreparedAction:
-    """Shared result of the per-tool observe/harness/tab preamble."""
-
     error: str | None
     helpers: Any = None
     handle: Any = None
@@ -169,7 +145,6 @@ class PreparedAction:
 
 
 def observe_mode(observe: str | None, *, default: str = "diff") -> tuple[str, str | None]:
-    """Return (mode, error_json). error_json is set when observe is unknown."""
     mode = resolve_action_observe(observe, default=default)
     if mode not in results.ACTION_OBSERVE_MODES:
         return mode, results.observe_error(
@@ -186,7 +161,6 @@ def prepare_action(
     focus: bool = False,
     capture_url: bool = False,
 ) -> PreparedAction:
-    """Bind the backend and resolve a tab. Pass ``default`` to validate observe mode."""
     mode = "diff"
     if default is not None:
         mode, error = observe_mode(observe, default=default)

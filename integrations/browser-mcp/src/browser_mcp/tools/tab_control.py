@@ -1,5 +1,3 @@
-"""Tab list, switch, open, close, and fan-out read."""
-
 from __future__ import annotations
 
 import logging

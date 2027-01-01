@@ -1,5 +1,3 @@
-"""Shared pytest configuration for the monkeybot test suite."""
-
 from __future__ import annotations
 
 import gc
@@ -12,7 +10,6 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _default_sandbox_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Avoid accidental SANDBOX_ENABLED leakage between tests (sandbox tests opt in)."""
     monkeypatch.setenv("SANDBOX_ENABLED", "false")
 
 
@@ -33,7 +30,6 @@ _LAYOUT_ENV_KEYS = (
 
 @pytest.fixture(autouse=True)
 def _isolate_exported_layout_environment() -> None:
-    """Prevent one gateway lifespan from changing a later test's agent layout."""
     before = {key: os.environ.get(key) for key in _LAYOUT_ENV_KEYS}
     yield
     for key, value in before.items():
@@ -47,12 +43,6 @@ def _isolate_exported_layout_environment() -> None:
 
 
 def _stop_leaked_aiosqlite_connections(*, timeout: float = 0.5) -> int:
-    """Force-stop aiosqlite worker threads left open by tests.
-
-    aiosqlite ``Connection`` workers are non-daemon threads blocked on
-    ``SimpleQueue.get()``. An unclosed connection makes ``Py_FinalizeEx``
-    hang forever after the suite finishes, which looks like a frozen run.
-    """
     try:
         import aiosqlite
     except ImportError:
@@ -66,7 +56,6 @@ def _stop_leaked_aiosqlite_connections(*, timeout: float = 0.5) -> int:
         if thread is None or not thread.is_alive():
             continue
         try:
-            # Prefer the library's own stop path (queues _STOP_RUNNING_SENTINEL).
             stop = getattr(obj, "stop", None)
             if callable(stop):
                 stop()
@@ -87,7 +76,6 @@ def _reap_leaked_aiosqlite_after_test() -> Any:
 
 @pytest.fixture(autouse=True)
 def _fast_provider_retries() -> Any:
-    """Loop retries keep their counts, but tests do not sleep through the backoff."""
     from monkeybot.core.runtime.provider_retry import testing_policy, use_retry_policy
 
     with use_retry_policy(testing_policy()):
@@ -96,7 +84,6 @@ def _fast_provider_retries() -> Any:
 
 @pytest.fixture(autouse=True)
 def _clear_provider_sdk_clients() -> Any:
-    """A patched SDK constructor must not be skipped by a client cached in an earlier test."""
     from monkeybot.providers._sdk_client import clear_sdk_clients
 
     clear_sdk_clients()

@@ -1,5 +1,3 @@
-"""ask_user: a structured question the host answers before the tool returns."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -13,7 +11,6 @@ _MAX_CHOICES = 6
 
 
 def parse_ask_user_args(args: dict[str, Any]) -> tuple[str, tuple[str, ...]] | str:
-    """Return ``(question, choices)`` or an error string."""
     raw_question = args.get("question")
     question = raw_question.strip() if isinstance(raw_question, str) else ""
     if not question:
@@ -48,11 +45,6 @@ async def await_ask_user_answer(
     question: str,
     choices: tuple[str, ...],
 ) -> str | None:
-    """Publish the question and wait until the host posts an answer.
-
-    Returns the answer, or ``None`` when this session cannot ask.
-    ``asyncio.CancelledError`` propagates when the turn is stopped.
-    """
     publish = getattr(bus, "publish_data", None)
     register = getattr(bus, "register_pending", None)
     if publish is None or register is None or not call_id:

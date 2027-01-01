@@ -1,11 +1,3 @@
-"""Text safe to put on a client Error frame.
-
-Provider SDKs stringify to the response body. That body can carry request
-payloads and account details, so the client gets a fixed sentence for the
-kind of failure, plus the HTTP status and the request id when those are
-known. The raw exception stays in the server log.
-"""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.context_overflow import is_context_overflow
@@ -37,13 +29,10 @@ _BOTOCORE_CREDENTIAL_ERRORS = frozenset(
 
 
 def client_error_text(exc: BaseException, *, request_id: str) -> str:
-    """One sentence for the client. Never the provider's response body."""
     facing = _user_facing_message(exc)
     if facing is not None:
         return facing
     if is_context_overflow(exc):
-        # Imported here: turn_loop is the owner of the sentence, and it imports
-        # this module for the Error frame.
         from monkeybot.core.runtime.turn_loop import CONTEXT_OVERFLOW_ERROR
 
         return CONTEXT_OVERFLOW_ERROR
@@ -73,7 +62,6 @@ def _is_credential_error(exc: BaseException) -> bool:
 
 
 def _user_facing_message(exc: BaseException) -> str | None:
-    """The outermost exception that already wrote its own client sentence."""
     for item in related_exceptions(exc):
         if getattr(item, "user_facing", False) is True:
             return str(item)

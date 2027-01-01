@@ -1,5 +1,3 @@
-"""Regression tests for browser OAuth failure paths. No live authorization server."""
-
 from __future__ import annotations
 
 import argparse
@@ -39,7 +37,6 @@ def _free_port() -> int:
 
 
 def _route_async_clients(monkeypatch: pytest.MonkeyPatch, handler) -> None:
-    """Send every ``httpx`` / ``httpx2`` ``AsyncClient`` built inside oauth_flow through ``handler``."""
     real_client = httpx.AsyncClient
     real_client2 = httpx2.AsyncClient
 

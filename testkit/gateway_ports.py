@@ -1,5 +1,3 @@
-"""In-process loop port double for SSE route tests."""
-
 from __future__ import annotations
 
 from monkeybot.core.runtime.events import AssistantDelta, Thinking, TurnComplete, UsageTotals
@@ -9,8 +7,6 @@ from monkeybot.gateway.sse.sse import agent_event_to_wire_dict, json_dumps_wire
 
 
 class FakeLoopPort:
-    """Publishes a short canned event sequence then clears busy state."""
-
     def __init__(self, registry: SessionRegistry) -> None:
         self._registry = registry
 

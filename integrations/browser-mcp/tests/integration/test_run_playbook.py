@@ -1,8 +1,3 @@
-"""Live-browser checks for executable playbooks.
-
-Skipped unless ``BROWSER_MCP_INTEGRATION=1``.
-"""
-
 from __future__ import annotations
 
 import json

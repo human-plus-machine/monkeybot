@@ -1,5 +1,3 @@
-"""Tool execution result types."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -37,7 +35,6 @@ class ToolExecutionResult:
 
 
 def unwrap_tool_execution_result(result: ToolExecutionResult) -> tuple[str | None, str | None]:
-    """Collapse blocks to ``(text, None)`` or ``(None, error)`` for text-only callers."""
     if result.error is not None:
         return None, result.error
     parts = [b.text for b in result.blocks if isinstance(b, Text)]

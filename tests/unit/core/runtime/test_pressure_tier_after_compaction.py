@@ -1,10 +1,3 @@
-"""The shaping tier follows the latest prompt count, not the request peak.
-
-Compaction rewrites history and recounts it. The peak on ``Usage`` stays at the
-pre-compaction size for the rest of the request, and reading it kept older tool
-results shaped after the prompt had already dropped.
-"""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -66,14 +59,12 @@ def _assert_call_matches_last_usage(
     *,
     window: int,
 ) -> None:
-    """Shaping on this call follows the last ContextUsage emitted before it."""
     text = _texts(messages)
     if KEEP not in text:
         return
     usages = [event.estimated_tokens for event in events if isinstance(event, ContextUsage)]
     assert usages, "provider call before any context usage"
     tier = compute_context_pressure_tier(usages[-1], window)
-    # Moderate starts a background summary and leaves sent rows verbatim.
     if tier == "aggressive":
         assert _shaped(text), f"tier {tier} at {usages[-1]} tokens left the old result verbatim"
         assert text.count(KEEP) < 40
@@ -83,13 +74,6 @@ def _assert_call_matches_last_usage(
 
 
 class _Provider:
-    """Main turns from a script. Summary calls answer themselves.
-
-    ``count_input_tokens`` reports ``high`` while the bulk row is still in the
-    prompt and ``low`` after compaction removes it. ``fail_low_count`` raises
-    on that 1-based low count, which is how a recount failure is simulated.
-    """
-
     def __init__(
         self,
         main: list[BaseException | str],
@@ -170,11 +154,6 @@ def _old_result() -> str:
 
 
 def _history(*, bulk: bool) -> list[Message]:
-    """An old tool result, then a row compaction can remove, then a short tail.
-
-    The old result is the head, so it survives compaction and sits outside the
-    protected tail, which is the only place read-time shaping can touch it.
-    """
     rows = [
         Message(
             role="user",
@@ -247,7 +226,6 @@ async def test_preflight_compaction_sends_the_same_turn_unshaped(tmp_path) -> No
 
 
 async def test_moderate_band_does_not_shape(tmp_path) -> None:
-    """76% is under the compaction bar, so the old result stays verbatim."""
     events: list[object] = []
     provider = _Provider(["done"], events)
     await _drive(tmp_path, provider, events, _history(bulk=True))
@@ -264,7 +242,6 @@ async def test_compaction_that_summarizes_nothing_keeps_the_high_count(tmp_path)
         high=OVER,
         low=OVER,
     )
-    # Three rows after the new user message: below the minimum that leaves a middle.
     short = [
         Message(role="user", content=[Text(text="one")]),
         Message(role="assistant", content=[Text(text="two")]),
@@ -281,8 +258,6 @@ async def test_compaction_that_summarizes_nothing_keeps_the_high_count(tmp_path)
 
 async def test_failed_recount_after_compaction_does_not_use_the_peak(tmp_path) -> None:
     events: list[object] = []
-    # Low counts: the post-compaction recount, the next preflight, then the
-    # recount for the second tool batch. Only that third one fails.
     provider = _Provider(["tool", "tool", "done"], events, fail_low_count=3)
     fresh = FRESH + "x" * 12_000
     history = FakeHistory(_history(bulk=True))
@@ -307,9 +282,6 @@ async def test_failed_recount_after_compaction_does_not_use_the_peak(tmp_path) -
         if isinstance(block, ToolResponse)
         and FRESH in (text := _texts([Message(role="user", content=[block])]))
     ]
-    # The first batch ran at the real 76% count and was trimmed. The batch whose
-    # recount failed must keep the full result: the fallback is the 25% recount,
-    # and the 76% peak would have trimmed it again.
     assert len(fresh_results) == 2
     assert _TRUNCATED in fresh_results[0]
     assert fresh in fresh_results[1]
@@ -327,7 +299,6 @@ def _row_texts(messages: Sequence[Message]) -> list[str]:
 
 
 def _without_live_tail(rows: list[str]) -> list[str]:
-    """Drop the send-time context tail, which is not part of stored history."""
     marker = "\n## System context update\n"
     out: list[str] = []
     for row in rows:
@@ -337,14 +308,6 @@ def _without_live_tail(rows: list[str]) -> list[str]:
 
 
 class _WideProvider:
-    """Scripted main turns. Counts stay at 76% through two tool turns, then hit 85%.
-
-    ``count`` fixes every count, for a history that cannot be summarized.
-    The two tool turns each take a preflight and a post-tool recount, all at
-    76%. The next count is that recount's successor, the preflight that crosses
-    the bar. Later counts are the size after compaction.
-    """
-
     def __init__(
         self,
         main: list[str],
@@ -443,15 +406,12 @@ async def _drive_wide(
 
 
 async def test_tool_batch_in_the_band_compacts_at_85(tmp_path) -> None:
-    """A 76% tool batch does not compact, and the next call at 85% compacts once."""
     events: list[object] = []
     provider = _WideProvider(["tool", "tool", "done"], events)
     await _drive_wide(tmp_path, provider, events, _history(bulk=True))
     assert isinstance(events[-1], TurnComplete), provider.counts
     assert not any(isinstance(event, Error) for event in events), provider.counts
     assert provider.main_calls == 3, provider.counts
-    # The live tail is attached to the last message and is not stored, so the
-    # next call's copy of that message does not carry it.
     durable = [_without_live_tail(rows) for rows in provider.rows]
     assert durable[1][: len(durable[0])] == durable[0]
     kept = [row for row in provider.rows[0] if KEEP in row]
@@ -468,7 +428,6 @@ async def test_tool_batch_in_the_band_compacts_at_85(tmp_path) -> None:
 
 
 async def test_unsplittable_history_at_the_bar_is_shaped(tmp_path) -> None:
-    """85% with nothing to summarize is the aggressive tier, so the old result is shaped."""
     events: list[object] = []
     provider = _WideProvider(["done"], events, count=_BAR)
     short = [

@@ -1,5 +1,3 @@
-"""Durable memory outbox: row model, SQL helpers, and the store protocol."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,6 @@ _PERMANENT_ERROR_CLASSES = frozenset(
     }
 )
 
-# Column order is coupled to OutboxRow and _row_from_sql.
 _OUTBOX_SELECT = """
         SELECT id, agent_id, thread_id, turn_id, message_id, role, content, workspace_id,
                wing, room, created_at, status, attempts, next_attempt_at,
@@ -40,8 +37,7 @@ _OUTBOX_SELECT = """
 """
 
 
-class PermanentMemoryError(ValueError):
-    """Classified as a permanent outbox failure (dead-letter immediately)."""
+class PermanentMemoryError(ValueError): ...
 
 
 @dataclass(frozen=True)
@@ -85,8 +81,6 @@ class OutboxRow:
 
 
 class OutboxStore(Protocol):
-    """Durable outbox used by the memory writer. Implemented per storage backend."""
-
     async def insert_pending(
         self,
         *,
@@ -200,7 +194,6 @@ async def insert_pending(
     palace_id: str = "",
     commit: bool = True,
 ) -> str | None:
-    """Insert a pending outbox row. Returns None when the id is already committed."""
     row_id = outbox_id(agent_id=agent_id, thread_id=thread_id, message_id=message_id, role=role)
     cur = await conn.execute("SELECT status FROM memory_outbox WHERE id = ?", (row_id,))
     existing = await cur.fetchone()
@@ -357,12 +350,6 @@ async def mark_retry(
 
 
 async def release_processing(conn: aiosqlite.Connection, *, lease_owner: str) -> int:
-    """Return this writer's in-flight rows to pending.
-
-    A drain that gave up on a hung embedder has already claimed the rows.
-    Only rows still ``processing`` for ``lease_owner`` change, so a commit
-    that won the race stays committed.
-    """
     cur = await conn.execute(
         """
         UPDATE memory_outbox
@@ -442,8 +429,6 @@ async def dead_depth(conn: aiosqlite.Connection, *, agent_id: str | None = None)
 
 
 class SqliteOutboxStore:
-    """OutboxStore backed by a shared aiosqlite connection."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,

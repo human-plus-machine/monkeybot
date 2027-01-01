@@ -1,5 +1,3 @@
-"""Textual ChatApp smoke tests."""
-
 from __future__ import annotations
 
 import asyncio
@@ -136,7 +134,6 @@ def test_shift_enter_inserts_newline_and_does_not_send(tmp_path: Path) -> None:
 
 
 def test_misreported_shift_enter_inserts_newline(tmp_path: Path) -> None:
-    """modifyOtherKeys labels Shift+Enter as shift+CR, which used to do nothing."""
     from textual.events import Key
 
     async def _run() -> None:
@@ -252,7 +249,6 @@ def test_tool_and_turn_flow(tmp_path: Path) -> None:
         async with app.run_test() as pilot:
             app._handle_event(ChatUiEvent("turn_started", {}))
             app._handle_event(ChatUiEvent("assistant_start", {}))
-            # No assistant widget until first delta
             assert list(app.query(AssistantTurn)) == []
             app._handle_event(ChatUiEvent("assistant_delta", {"delta": "Checking.\n"}))
             await pilot.pause()
@@ -370,7 +366,6 @@ def test_hitl_elicit_schema_and_empty_enter(tmp_path: Path) -> None:
             assert "city (string)" in rendered
             assert app._hitl_active is True
 
-            # Empty Enter must not resolve elicitation
             app._resolve_hitl("")
             assert app._hitl_active is True
             assert answers == []
@@ -456,7 +451,6 @@ def test_hitl_timeout_cancels(tmp_path: Path) -> None:
             )
             await pilot.pause()
             assert app._hitl_active is True
-            # Force expiry via card tick path
             card = app._hitl_card
             assert card is not None
             card.mounted_at = card.mounted_at.replace(year=2000)
@@ -853,7 +847,6 @@ def test_paste_inserts_without_submit(tmp_path: Path) -> None:
             assert "line1\nline2\nline3" in composer.text
             assert submitted == []
             await pilot.pause()
-            # Timer may clear the guard during pause; paste must still not submit.
             assert "line1\nline2\nline3" in composer.text
             assert submitted == []
 
@@ -1061,7 +1054,6 @@ def test_assistant_flush_timer_lazy_and_paused(tmp_path: Path) -> None:
             turn.append_delta("hello")
             await pilot.pause()
             assert turn._flush_timer is not None
-            # Drain pending via flush; timer should stop when empty.
             turn._flush_markdown()
             assert turn._flush_timer is None
             assert turn._raw == "hello"
@@ -1098,7 +1090,6 @@ def test_no_animations_immediate_flush_and_static_tool(tmp_path: Path) -> None:
             title_text = str(tool.title)
             assert "read" in title_text or "x" in title_text
 
-            # Tool argv JSON / globs must not crash Textual markup parsing in titles.
             shell = ToolCallBlock(
                 'Shell  argv: ["grep", "-r", "getIdToken", "--include=*.ts"]',
                 tool="run_command",
@@ -1123,9 +1114,7 @@ def test_no_animations_immediate_flush_and_static_tool(tmp_path: Path) -> None:
 
 
 def test_tool_call_block_title_survives_markup_chars() -> None:
-    """Regression: argv JSON brackets previously raised MarkupError in Collapsible titles."""
     title = 'Shell  argv: ["grep", "-r", "x", "--include=*.ts" --include=*.tsx"]'
-    # Crash was on __init__ / Collapsible title parse — constructing is enough.
     block = ToolCallBlock(title, tool="run_command", args={"argv": '["grep", "--include=*.ts"]'})
     assert "[" in str(block.title)
     assert "*.ts" in str(block.title)
@@ -1133,7 +1122,6 @@ def test_tool_call_block_title_survives_markup_chars() -> None:
 
 
 def test_realtime_barge_in_skips_queue(monkeypatch) -> None:
-    """When turn_based is False, active turn should not queue composer submits."""
     from pathlib import Path
     from unittest.mock import MagicMock
 
@@ -1227,7 +1215,6 @@ def test_thinking_trace_streams_and_finishes(tmp_path: Path) -> None:
 
             app._ev_thinking_block_complete({})
             await pilot.pause()
-            # Finished block stays mounted and collapsed; pointer kept for late re-entry.
             assert app._thinking_trace is not None
             assert app._thinking_trace.has_class("-done")
             assert app._thinking_trace.collapsed is True
@@ -1254,7 +1241,6 @@ def test_thinking_trace_streams_and_finishes(tmp_path: Path) -> None:
 
 
 def test_late_thinking_delta_reopens_same_block(tmp_path: Path) -> None:
-    """Thinking that re-enters after assistant text must not mount below the reply."""
 
     async def _run() -> None:
         app = ChatApp(
@@ -1279,7 +1265,6 @@ def test_late_thinking_delta_reopens_same_block(tmp_path: Path) -> None:
             await pilot.pause()
             assert app._assistant is not None
 
-            # Late fragment that belongs to the earlier thought.
             app._ev_thinking_block_delta({"text": " build."})
             app._ev_thinking_block_complete({})
             await pilot.pause()
@@ -1290,7 +1275,6 @@ def test_late_thinking_delta_reopens_same_block(tmp_path: Path) -> None:
             assert traces[0].has_class("-done")
             assert traces[0].collapsed is True
 
-            # Thinking block must still sit above the assistant turn.
             children = list(app._transcript().children)
             assert children.index(traces[0]) < children.index(app._assistant)
 
@@ -1298,7 +1282,6 @@ def test_late_thinking_delta_reopens_same_block(tmp_path: Path) -> None:
 
 
 def test_scrollbar_thumb_tracks_scroll_position(tmp_path: Path) -> None:
-    """TranscriptPane must update the scrollbar thumb when scroll_y changes."""
 
     async def _run() -> None:
         app = ChatApp(
@@ -1359,7 +1342,6 @@ def test_jump_to_bottom_reenables_auto_scroll(tmp_path: Path) -> None:
             assert transcript.is_vertical_scroll_end
             assert btn.display is False
 
-            # Streaming follow stays on while auto-scroll is enabled.
             app._mount(SystemLine("newest"))
             await pilot.pause()
             assert app._auto_scroll is True
@@ -1371,7 +1353,6 @@ def test_jump_to_bottom_reenables_auto_scroll(tmp_path: Path) -> None:
 
 
 def test_batch_mount_sticks_to_bottom(tmp_path: Path) -> None:
-    """Rapid mounts must land at the true bottom after a single refresh."""
 
     async def _run() -> None:
         app = ChatApp(
@@ -1397,7 +1378,6 @@ def test_batch_mount_sticks_to_bottom(tmp_path: Path) -> None:
 
 
 def test_follow_scroll_does_not_yank_after_scroll_up(tmp_path: Path) -> None:
-    """Deferred follow must not jump back down after the user scrolls up."""
 
     async def _run() -> None:
         app = ChatApp(
@@ -1416,8 +1396,6 @@ def test_follow_scroll_does_not_yank_after_scroll_up(tmp_path: Path) -> None:
             transcript = app._transcript()
             assert transcript.is_vertical_scroll_end
 
-            # Schedule follow while still at bottom (auto=True), then scroll up
-            # before the refresh callback runs — the old scroll_end path yanked.
             app._follow_scroll()
             transcript.scroll_relative(y=-20, animate=False, immediate=True)
             await pilot.pause()
@@ -1712,7 +1690,6 @@ def test_slash_new_blocked_while_submit_in_flight(tmp_path: Path) -> None:
 
 
 def test_send_user_message_sets_submit_in_flight_before_worker(tmp_path: Path) -> None:
-    """Regression: flag must be set synchronously before @work schedules."""
     app = ChatApp(
         base="http://127.0.0.1:9",
         agent_root=tmp_path,
@@ -1730,7 +1707,6 @@ def test_send_user_message_sets_submit_in_flight_before_worker(tmp_path: Path) -
     app._submit_message = _capture_submit  # type: ignore[method-assign]
     app._mount_user = lambda _t: None  # type: ignore[method-assign]
 
-    # Avoid Textual widget lookups outside run_test.
     class _Composer:
         def push_history(self, _line: str) -> None:
             return None
@@ -2031,7 +2007,6 @@ def test_at_mention_reloads_stale_file_index(tmp_path: Path) -> None:
 
         app._load_file_index = fake_reload  # type: ignore[method-assign]
         async with app.run_test() as pilot:
-            # Never loaded (loaded_at is None) -> triggers a reload.
             composer = app.query_one("#prompt", Composer)
             composer.load_text("@fre")
             composer.move_cursor(composer.document.end)
@@ -2040,7 +2015,6 @@ def test_at_mention_reloads_stale_file_index(tmp_path: Path) -> None:
             assert reload_calls["n"] == 1
             assert app._file_index == ["fresh.md"]
 
-            # Fresh index -> no reload on the next keystroke.
             composer.load_text("@fres")
             composer.move_cursor(composer.document.end)
             app._update_palette(composer)
@@ -2092,15 +2066,12 @@ def test_file_palette_refreshes_when_async_index_load_completes(tmp_path: Path) 
         app._load_file_index = lambda: None  # type: ignore[method-assign]
         async with app.run_test() as pilot:
             composer = app.query_one("#prompt", Composer)
-            # Index isn't loaded yet, so with no matches to show the palette
-            # hides itself even though the cursor is still on an @ token.
             composer.load_text("@rea")
             composer.move_cursor(composer.document.end)
             app._update_palette(composer)
             await pilot.pause()
             assert app._palette_mode is None
 
-            # Simulate the background worker finishing after the keystroke.
             app._file_index = ["readme.md"]
             app._file_index_loaded_at = time.monotonic()
             app._refresh_file_palette()
@@ -2225,8 +2196,6 @@ def test_at_completion_failure_is_logged_not_swallowed_silently(tmp_path: Path, 
             with caplog.at_level(logging.ERROR, logger="monkeybot_cli.chat_tui_widgets"):
                 result = composer._apply_at_completion()
 
-            # Fails closed (no crash, no silent no-op) with a diagnostic logged,
-            # instead of the broad `suppress(Exception)` that hid this before.
             assert result is False
             assert composer.text == "@rea"
             assert any("@ file completion failed" in rec.message for rec in caplog.records)
@@ -2522,7 +2491,6 @@ def test_slash_mode_list_switch_busy_guard_and_badge(tmp_path: Path) -> None:
                 for body in systems
             )
 
-            # Busy turn blocks /mode <name>
             app._turn_active = True
             app.query_one("#prompt", Composer).post_message(Composer.Submitted("/mode plan"))
             await pilot.pause()
@@ -2532,7 +2500,6 @@ def test_slash_mode_list_switch_busy_guard_and_badge(tmp_path: Path) -> None:
                 for w in app.query(SystemLine)
             )
 
-            # Idle /mode plan switches and updates status bar badge
             app._turn_active = False
             app.query_one("#prompt", Composer).post_message(Composer.Submitted("/mode plan"))
             await pilot.pause()
@@ -2540,7 +2507,6 @@ def test_slash_mode_list_switch_busy_guard_and_badge(tmp_path: Path) -> None:
             assert app._session_mode == "plan"
             assert "◆ plan" in app._status_line()
 
-            # Reactive SSE mode_changed event updates badge
             app._handle_event(ChatUiEvent("mode_changed", {"mode": "agent"}))
             assert app._session_mode == "agent"
             assert "◆ agent" in app._status_line()
@@ -2611,7 +2577,6 @@ def test_plans_and_dynamic_server_commands_tui(tmp_path: Path) -> None:
                 )
             )
 
-            # /plans lists workspace plans with progress
             app.query_one("#prompt", Composer).post_message(Composer.Submitted("/plans"))
             await pilot.pause()
             app._controller.list_plans.assert_awaited_once()
@@ -2621,14 +2586,12 @@ def test_plans_and_dynamic_server_commands_tui(tmp_path: Path) -> None:
                 for body in systems
             )
 
-            # /plans <path> pins active plan
             app.query_one("#prompt", Composer).post_message(
                 Composer.Submitted("/plans .monkeybot/plans/feature.md")
             )
             await pilot.pause()
             app._controller.set_active_plan.assert_awaited_once_with(".monkeybot/plans/feature.md")
 
-            # Dynamic slash command /start-work appears in /help and executes via controller
             app.query_one("#prompt", Composer).post_message(Composer.Submitted("/help"))
             await pilot.pause()
             assert any("/start-work" in w.body for w in app.query(SystemLine))

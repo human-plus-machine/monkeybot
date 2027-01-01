@@ -1,9 +1,3 @@
-"""Unified scenario model (§5.2).
-
-``mode`` decides which keys are legal. Unknown keys are an error. This module
-loads and validates. Assertion keys are checked here (§5.3.1); nothing is run.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -80,8 +74,6 @@ _LEGAL_KEYS: dict[Mode, frozenset[str]] = {
 
 
 class InvariantSkip(BaseModel):
-    """One global-invariant opt-out. ``reason`` is required and must be non-blank."""
-
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1)
@@ -99,8 +91,6 @@ class InvariantSkip(BaseModel):
 
 
 class ScenarioConfig(BaseModel):
-    """Overrides merged over the base agent config, plus ``env``."""
-
     model_config = ConfigDict(extra="allow")
 
     env: dict[str, str] = Field(default_factory=dict)
@@ -123,8 +113,6 @@ class ScenarioConfig(BaseModel):
 
 
 class PolicyFixtures(BaseModel):
-    """Fixture names for the three policy files."""
-
     model_config = ConfigDict(extra="forbid")
 
     command_allowlist: str | None = None
@@ -133,8 +121,6 @@ class PolicyFixtures(BaseModel):
 
 
 class PalaceDrawer(BaseModel):
-    """One seed drawer for ``InMemoryPalace``."""
-
     model_config = ConfigDict(extra="forbid")
 
     drawer_id: str = Field(min_length=1)
@@ -146,8 +132,6 @@ class PalaceDrawer(BaseModel):
 
 
 class MemorySeed(BaseModel):
-    """``index`` lines, ``palace`` drawers, or both."""
-
     model_config = ConfigDict(extra="forbid")
 
     index: list[str] = Field(default_factory=list)
@@ -155,8 +139,6 @@ class MemorySeed(BaseModel):
 
 
 class Scenario(BaseModel):
-    """One regression scenario. Construct through :func:`load_scenario` so ``id`` matches the path."""
-
     model_config = ConfigDict(extra="forbid", arbitrary_types_allowed=True)
 
     id: str = Field(min_length=1)
@@ -264,7 +246,6 @@ class Scenario(BaseModel):
 
 
 def _live_step_rules(steps: list[Step]) -> None:
-    """Live steps: only actions the live runner runs; a drop is always paired with a resume."""
     for step in steps:
         if step.action not in LIVE_ACTIONS:
             allowed = ", ".join(sorted(LIVE_ACTIONS))
@@ -288,12 +269,6 @@ def _live_step_rules(steps: list[Step]) -> None:
 
 
 def scenario_id_from_path(path: Path, *, root: Path | None = None) -> str:
-    """Derive a scenario id from its file path.
-
-    The id is the path relative to ``root`` (the repository root by default),
-    without the ``.yaml`` or ``.yml`` suffix, using ``/`` separators. A file
-    outside ``root`` keeps its own path with the suffix removed.
-    """
     candidate = Path(path)
     if candidate.suffix.lower() not in _SCENARIO_SUFFIXES:
         raise ValueError(f"scenario path must end in .yaml or .yml, got {candidate.name!r}")
@@ -309,7 +284,6 @@ def scenario_id_from_path(path: Path, *, root: Path | None = None) -> str:
 
 
 def load_scenario(path: Path, *, root: Path | None = None) -> Scenario:
-    """Load one scenario YAML file. The YAML ``id`` must match the path when present."""
     source = Path(path)
     derived = scenario_id_from_path(source, root=root)
     loaded = yaml.safe_load(source.read_text(encoding="utf-8"))

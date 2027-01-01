@@ -1,8 +1,3 @@
-"""One tiny scripted scenario per loop-driver step.
-
-Gateway and realtime steps are rejected here. Their drivers own them.
-"""
-
 from __future__ import annotations
 
 import asyncio

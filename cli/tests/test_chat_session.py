@@ -1,5 +1,3 @@
-"""Unit tests for ChatSessionController."""
-
 from __future__ import annotations
 
 import asyncio
@@ -79,7 +77,6 @@ def test_context_usage_event_emits_usage_updated() -> None:
 
 
 def test_context_summarized_does_not_fetch_usage() -> None:
-    """Persisted /usage mid-turn would clobber the live post-compaction ring."""
     from monkeybot.core.runtime.events import ContextSummarized
     from monkeybot_cli.chat_session import _TurnState
 
@@ -443,7 +440,6 @@ def test_close_deletes_session_and_captures_report_dir() -> None:
             == "/tmp/ws/.monkeybot/transcripts/20260714T150000Z_sess-close"
         )
         client.aclose.assert_awaited_once()
-        # Idempotent
         await controller.close()
         assert client.delete.await_count == 1
 
@@ -556,7 +552,6 @@ def test_get_and_set_mode_and_sse_event() -> None:
         with pytest.raises(RuntimeError, match="Unknown mode"):
             await controller.set_mode("bad")
 
-        # SSE SessionModeChanged without request_id updates active_mode in idle watch
         controller._event_queue.put_nowait(
             '{"type":"SessionModeChanged","request_id":"","session_id":"sess-mode","previous_mode":"plan","mode":"agent","reason":"user"}'
         )

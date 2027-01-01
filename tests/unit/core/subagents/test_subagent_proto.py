@@ -1,5 +1,3 @@
-"""Unit tests for monkeybot.core.subagents.subagent_proto."""
-
 from __future__ import annotations
 
 import asyncio
@@ -35,8 +33,6 @@ from monkeybot.core.tools.scope import ALL_TOOLS, READ_ONLY_TOOLS, ToolScope
 
 
 class FakeStdin:
-    """Capture subprocess stdin writes."""
-
     def __init__(self) -> None:
         self.chunks: list[bytes] = []
 
@@ -51,8 +47,6 @@ class FakeStdin:
 
 
 class FakeStdout:
-    """Async readline over scripted NDJSON lines."""
-
     def __init__(self, lines: list[str]) -> None:
         self._lines = lines
         self._i = 0
@@ -465,7 +459,6 @@ async def test_default_subprocess_exec_discards_stderr_to_avoid_deadlock(tmp_pat
 async def test_default_subprocess_exec_reads_ndjson_lines_over_64kib(
     tmp_path: Path,
 ) -> None:
-    """Regression: SystemPromptSnapshot NDJSON can exceed asyncio's default 64 KiB limit."""
     assert SUBAGENT_STDOUT_LINE_LIMIT > 65536
     big_text = "m" * (70 * 1024)
     line = event_to_json(SystemPromptSnapshot(request_id="r", inner_turn=1, text=big_text))
@@ -488,7 +481,6 @@ async def test_default_subprocess_exec_reads_ndjson_lines_over_64kib(
 async def test_spawn_subagent_streams_oversized_system_prompt_snapshot(
     tmp_scratch: Path,
 ) -> None:
-    """End-to-end: parent can drain a >64 KiB SystemPromptSnapshot NDJSON line."""
     big_text = "n" * (70 * 1024)
     snap = SystemPromptSnapshot(request_id="r", inner_turn=0, text=big_text)
     lines = [

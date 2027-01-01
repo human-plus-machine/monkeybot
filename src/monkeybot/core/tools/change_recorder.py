@@ -1,12 +1,3 @@
-"""Before/after snapshots of workspace writes, for review and undo.
-
-``write_file``, ``replace_in_file``, and ``apply_patch`` overwrite the file
-before the client hears about it, and their results do not include the
-previous body. This recorder reads the pre-image, lets the tool run, then
-stores both sides (content-addressed, size-capped) under
-``.monkeybot/changes/{session}/`` so the app can show a diff and restore.
-"""
-
 from __future__ import annotations
 
 import difflib
@@ -41,8 +32,6 @@ FileAction = Literal["create", "modify", "delete", "move"]
 
 
 class ChangeRevertError(Exception):
-    """Undo refused. ``code`` is ``conflict`` or ``too_large``; ``paths`` names the files."""
-
     def __init__(self, code: str, paths: list[str]) -> None:
         self.code = code
         self.paths = paths
@@ -51,8 +40,6 @@ class ChangeRevertError(Exception):
 
 @dataclass(frozen=True)
 class Preimage:
-    """One path captured before a write tool runs."""
-
     path: str
     before_sha: str | None
     before: bytes | None
@@ -64,8 +51,6 @@ class Preimage:
 
 @dataclass(frozen=True)
 class FileChangeRecord:
-    """One recorded file mutation. Bodies live in blobs, not on this object."""
-
     change_id: str
     request_id: str
     call_id: str
@@ -146,7 +131,6 @@ def _is_text(data: bytes) -> bool:
 
 
 def _fingerprint(path: Path) -> tuple[str | None, bytes | None, bool, bool]:
-    """Return ``(sha, bytes or None, is_text, too_large)``. Absent file is all empty."""
     if not path.is_file():
         return None, None, True, False
     size = path.stat().st_size
@@ -177,11 +161,6 @@ def _canon(workspace: WorkspaceFileService, rel: str) -> tuple[str, Path] | None
     except WorkspaceError:
         return None
     rel = workspace.repo_rel(fp)
-    # Undo is workspace-scoped: a write into a granted home folder has no
-    # repo-relative key (``repo_rel`` reports its absolute path), and
-    # ``ChangeStore`` can neither verify nor restore anything outside its root.
-    # Recording it would surface an Undo that conflicts, or — forced — claims
-    # success without touching the file.
     if Path(rel).is_absolute() or rel.startswith("\\"):
         return None
     return rel, fp
@@ -192,7 +171,6 @@ def capture_preimages(
     tool: str,
     args: dict[str, Any],
 ) -> list[Preimage]:
-    """Read every file a write tool is about to touch. Failures yield no snapshot."""
     try:
         return _capture_preimages(workspace, tool, args)
     except Exception:
@@ -316,8 +294,6 @@ def _capture_preimages(
 
 
 class ChangeStore:
-    """Blob store + append-only log for one workspace."""
-
     def __init__(
         self,
         workspace_root: Path,
@@ -367,8 +343,6 @@ class ChangeStore:
             logger.warning("skipping change record for unsafe session id")
             return ()
         records: list[FileChangeRecord] = []
-        # Defence in depth for callers that bypass ``_canon``: never log a
-        # path (or move source) outside the workspace.
         preimages = [
             pre
             for pre in preimages
@@ -471,11 +445,6 @@ class ChangeStore:
         request_id: str | None = None,
         force: bool = False,
     ) -> list[str]:
-        """Restore each path to the earliest pre-image in the selection.
-
-        Raises :class:`ChangeRevertError` when the file no longer matches the
-        recorded result (unless ``force``) or a snapshot was too large to keep.
-        """
         with _lock_for(self.root):
             entries = self._read_log(session_id)
             already = self._reverted_ids(session_id)
@@ -643,8 +612,6 @@ class ChangeStore:
     def _restore(self, session_id: str, path: str, earliest: dict[str, object]) -> None:
         current = _within(self.root, path, self._links_store)
         if current is None:
-            # Fail closed: never mark a change reverted that we did not restore
-            # (a pre-fix log can hold absolute out-of-workspace paths).
             raise ChangeRevertError("conflict", [path])
         action = earliest.get("action")
         before_sha = earliest.get("before_sha")
@@ -669,8 +636,6 @@ class ChangeStore:
         data = blob.read_bytes()
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            # Write in place so permissions/inodes stay intact and cross-device
-            # linked folders never hit EXDEV.
             target.write_bytes(data)
         else:
             tmp = target.with_suffix(target.suffix + ".change_tmp")
@@ -699,7 +664,6 @@ def _resolve_existing(root: Path, rel: str) -> Path:
 
 
 def _within(root: Path, rel: str, links_store: LinkedRootsStore | None = None) -> Path | None:
-    """``rel`` resolved under ``root`` (or a registered linked root), or None if it escapes."""
     if not rel or "\x00" in rel or rel.startswith(("/", "\\")):
         return None
     parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
@@ -778,7 +742,6 @@ def _include_later(
     selected: list[dict[str, object]],
     reverted: set[str],
 ) -> list[dict[str, object]]:
-    """Keep later edits of a selected path in the undo, so they cannot reapply it."""
     if not selected:
         return []
     selected_ids = {
@@ -812,7 +775,6 @@ def _include_later(
 
 
 def _chain_groups(entries: list[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
-    """Group a selection by where each file ended up. A move continues its source."""
     chains: dict[str, list[dict[str, object]]] = {}
     at: dict[str, str] = {}
     for entry in entries:
@@ -843,8 +805,6 @@ def _tree_size(path: Path) -> int:
 
 
 class UndoNoteHook:
-    """Injects queued undo notes into the next turn so the model hears about them."""
-
     def register(self, manager: object) -> None:
         from monkeybot.core.hooks import HookEvent, HookManager  # noqa: PLC0415
 

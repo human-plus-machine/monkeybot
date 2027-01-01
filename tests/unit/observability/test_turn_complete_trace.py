@@ -1,5 +1,3 @@
-"""TurnComplete optional trace_id (Story 4)."""
-
 from __future__ import annotations
 
 import json

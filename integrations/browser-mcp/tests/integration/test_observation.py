@@ -1,8 +1,3 @@
-"""Live-browser checks for Phase 3 observation diet.
-
-Skipped unless ``BROWSER_MCP_INTEGRATION=1``.
-"""
-
 from __future__ import annotations
 
 import json

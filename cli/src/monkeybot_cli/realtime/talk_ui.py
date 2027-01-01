@@ -1,5 +1,3 @@
-"""Wire ``monkeybot talk`` (text or audio) through the shared Chat TUI / plain renderer."""
-
 from __future__ import annotations
 
 import asyncio
@@ -169,7 +167,6 @@ def run_talk_ui_session(
     audio_player: Any | None = None,
     push_to_talk: Any | None = None,
 ) -> int:
-    """Run talk via ChatApp (TTY) or plain renderer, with optional audio I/O."""
     cwd = Path.cwd()
     config_path = resolve_config(None, cwd=cwd)
     load_agent_dotenv(cwd=cwd, config_path=config_path)
@@ -236,7 +233,6 @@ def run_talk_text_session(
     start_gateway: bool = True,
     verbose: bool = False,
 ) -> int:
-    """Backward-compatible text-only entry."""
     return run_talk_ui_session(
         gateway_url=gateway_url,
         session_id=session_id,

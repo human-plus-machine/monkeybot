@@ -1,10 +1,3 @@
-"""Deterministic, trusted verifier interventions.
-
-Judge/LLM free-form text is telemetry only. Anything injected into the agent
-system prompt is generated here from tracker signal names the harness already
-trusts.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
@@ -47,12 +40,10 @@ _DETAIL_PATH_CAP = 5
 
 
 def ordered_signals(signals: Iterable[str]) -> tuple[str, ...]:
-    """De-duplicate while preserving first-seen order."""
     return tuple(dict.fromkeys(s for s in signals if s))
 
 
 def _detail_clause(signal: str, details: Mapping[str, Sequence[str]] | None) -> str:
-    """Trusted path list for one signal. Empty when the tracker recorded none."""
     if signal != "write_without_read" or not details:
         return ""
     paths = [path for path in details.get(signal, ()) if path]
@@ -71,7 +62,6 @@ def correction_text(
     *,
     details: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
-    """Trusted one-block nudge. Always starts with ``[Verifier]``."""
     known = [s for s in ordered_signals(signals) if s in SIGNAL_INSTRUCTIONS]
     parts: list[str] = []
     for signal in known:
@@ -84,7 +74,6 @@ def correction_text(
 
 
 def replan_text(signals: Iterable[str]) -> str:
-    """Trusted replan note plus the one-turn no-tools instruction."""
     normalized = ordered_signals(signals)
     tail = _RESEARCH_SPIN_REPLAN_TAIL if "research_spin" in normalized else _REPLAN_TAIL
     return f"{correction_text(normalized)}\n{tail}"

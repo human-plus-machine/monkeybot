@@ -1,5 +1,3 @@
-"""Abort the current inner step so a promoted steer can run immediately."""
-
 from __future__ import annotations
 
 import asyncio
@@ -10,13 +8,10 @@ from typing import Any, TypeVar
 T = TypeVar("T")
 
 
-class StepPreemptedError(Exception):
-    """The current step was aborted because the user sent a message now."""
+class StepPreemptedError(Exception): ...
 
 
 class StreamStalledError(TimeoutError):
-    """No stream event arrived within the idle timeout."""
-
     def __init__(self, idle_timeout_s: float) -> None:
         super().__init__(f"Provider stream stalled: no event for {idle_timeout_s:g}s")
         self.idle_timeout_s = idle_timeout_s
@@ -29,17 +24,6 @@ async def race_preempt(
     cancelled: asyncio.Event | None = None,
     idle_timeout_s: float | None = None,
 ) -> T:
-    """Return ``awaitable``'s result, or abort it when ``preempt`` is set.
-
-    Stop wins. When ``cancelled`` is set, the awaitable is abandoned and
-    ``CancelledError`` is raised so the existing cancel path ends the turn.
-    A preempt that fires first abandons the awaitable and raises
-    :class:`StepPreemptedError`. A stream that already ended
-    (``StopAsyncIteration``) is returned as-is so a finished step is not
-    thrown away. ``idle_timeout_s`` aborts a wait that produces nothing and
-    raises :class:`StreamStalledError`; it never outranks Stop or a steer.
-    Zero or negative disables it.
-    """
     if idle_timeout_s is not None and idle_timeout_s <= 0:
         idle_timeout_s = None
     task: asyncio.Task[T] = asyncio.ensure_future(awaitable)
@@ -86,12 +70,6 @@ async def race_preempt(
 
 
 class StreamPreemptGuard:
-    """Reusable preemption / cancel / idle guard across all chunks of one stream.
-
-    Creates the ``preempt.wait()`` and ``cancelled.wait()`` waiter tasks once per
-    stream instead of allocating and cancelling them on every streamed token.
-    """
-
     def __init__(
         self,
         preempt: asyncio.Event | None,
@@ -138,7 +116,6 @@ class StreamPreemptGuard:
         if self._preempt_wait is not None:
             waiters.add(self._preempt_wait)
         elif self._preempt is not None and self._preempt.is_set():
-            # Fast-path once preempt fired without losing StopAsyncIteration precedence.
             ended_done, _ = await asyncio.wait({task}, timeout=0)
             if ended_done and _stream_ended(task):
                 return task.result()
@@ -175,7 +152,6 @@ def _stream_ended(task: asyncio.Task[object]) -> bool:
 
 
 async def _abandon(task: asyncio.Task[object]) -> None:
-    """Cancel unfinished work and retrieve any result so it is not logged later."""
     if not task.done():
         task.cancel()
         with contextlib.suppress(asyncio.CancelledError):

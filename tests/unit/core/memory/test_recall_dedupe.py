@@ -1,5 +1,3 @@
-"""Recall drops drawers the wake-up block already shows."""
-
 from __future__ import annotations
 
 import json

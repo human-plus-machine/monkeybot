@@ -1,5 +1,3 @@
-"""T1-GW-09: Gateway HTTP routes for workspace plans, declarative slash commands, and template rendering."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -120,17 +118,14 @@ async def test_commands_and_plans_gateway_endpoints() -> None:
             ".monkeybot/plans/**/*.md"
         ]
 
-        # Unknown command -> 404 COMMAND_NOT_FOUND
         missing_cmd = await gateway.client.post("/sessions/s1/commands/unknown", json={})
         assert missing_cmd.status_code == 404
         assert error_code(missing_cmd) == "COMMAND_NOT_FOUND"
 
-        # requires_active_plan with no plans -> 409 NO_ACTIVE_PLAN
         no_plan = await gateway.client.post("/sessions/s1/commands/start-work", json={})
         assert no_plan.status_code == 409
         assert error_code(no_plan) == "NO_ACTIVE_PLAN"
 
-        # Create workspace plans + outside symlink escape test
         plans_dir = gateway.agent_root / "workspace" / ".monkeybot" / "plans"
         plans_dir.mkdir(parents=True, exist_ok=True)
         plan_a = plans_dir / "alpha.md"
@@ -148,7 +143,6 @@ async def test_commands_and_plans_gateway_endpoints() -> None:
         assert listed_body["plans"][0]["total_items"] == 1
         assert listed_body["plans"][0]["completed_items"] == 0
 
-        # Invalid/escaping paths -> 400 INVALID_PLAN_PATH; missing inside plans_dir -> 404 PLAN_NOT_FOUND
         for bad in ("../secret.md", "/abs.md", ".monkeybot/plans/escape.md"):
             bad_put = await gateway.client.put("/sessions/s1/plans/active", json={"path": bad})
             assert bad_put.status_code == 400
@@ -168,11 +162,8 @@ async def test_commands_and_plans_gateway_endpoints() -> None:
 
         clear = await gateway.client.put("/sessions/s1/plans/active", json={"path": None})
         assert clear.status_code == 200
-        assert (
-            clear.json()["active_plan_path"] == ".monkeybot/plans/alpha.md"
-        )  # auto-active fallback
+        assert clear.json()["active_plan_path"] == ".monkeybot/plans/alpha.md"
 
-        # Invoking start-work switches mode to agent + emits SessionModeChanged + runs turn
         async with listening(gateway, "s1") as reader:
             await reader.until("ActiveRequests")
             invoke = await gateway.client.post(
@@ -188,7 +179,6 @@ async def test_commands_and_plans_gateway_endpoints() -> None:
             assert mode_evts[0]["mode"] == "agent"
             assert mode_evts[0]["reason"] == "command:start-work"
 
-    # Busy session returns 409 SESSION_BUSY on POST /commands/{name}
     async with open_gateway(script=_ASK_SCRIPT, config=config) as gateway:
         created = await gateway.client.post(
             "/sessions", json={"session_id": "s-busy", "mode": "agent"}
@@ -253,7 +243,6 @@ async def test_workspace_plan_survives_gateway_restart_and_resumes_next_step(
         assert r1.status_code == 200
         assert r1.json()["active_plan_path"] == ".monkeybot/plans/resume.md"
 
-    # Simulate gateway restart against the same workspace and a fresh session
     async with open_gateway(script=_SIMPLE_SCRIPT, config=config, env=env) as gw2:
         await gw2.create_session("s-after")
         r2 = await gw2.client.get("/sessions/s-after/plans")

@@ -1,5 +1,3 @@
-"""Tests for the YAML-only ``wsp:`` section (pieces ported from wsp_harness)."""
-
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,11 +1,3 @@
-"""T2-SHELL-17: an unavailable workspace jail fails open.
-
-The jail is forced unavailable so the pin does not depend on this host having
-seatbelt or user namespaces, and so a host that has them still exercises the
-fail-open branch. The product skips the jail on those hosts; this test does
-not skip.
-"""
-
 from __future__ import annotations
 
 import json

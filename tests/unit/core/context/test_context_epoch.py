@@ -1,5 +1,3 @@
-"""Tests for :mod:`monkeybot.core.context.epoch`."""
-
 from __future__ import annotations
 
 from monkeybot.core.context.epoch import ContextEpochTracker, fingerprint_text
@@ -142,7 +140,6 @@ def test_changed_sources_falls_back_to_volatile_without_part_fingerprints() -> N
 
 
 def test_peek_matches_reconcile_without_mutating_state() -> None:
-    """peek() must report the same admit reconcile() would, without advancing state."""
     tracker = ContextEpochTracker()
     tracker.reconcile(
         stable_baseline="STABLE",
@@ -163,12 +160,9 @@ def test_peek_matches_reconcile_without_mutating_state() -> None:
         stable_fingerprint="s1",
         volatile_fingerprint="v2",
     )
-    # Calling peek() repeatedly must be idempotent (no state mutation).
     assert peeked_first.kind == "volatile_updated"
     assert peeked_first == peeked_second
 
-    # A real reconcile() with the same inputs afterwards must produce an
-    # identical admit — proof peek() did not advance state.
     admit = tracker.reconcile(
         stable_baseline="STABLE",
         volatile_text="\n\n## Skills\n- s2",
@@ -189,7 +183,6 @@ def test_peek_on_fresh_tracker_opens_epoch_without_mutating() -> None:
     assert peeked.kind == "new_epoch"
     assert peeked.epoch_id == 1
 
-    # State must be untouched: a real reconcile() still opens epoch 1, not 2.
     admit = tracker.reconcile(
         stable_baseline="STABLE",
         volatile_text="V",
@@ -201,9 +194,6 @@ def test_peek_on_fresh_tracker_opens_epoch_without_mutating() -> None:
 
 
 def test_whole_text_tail_keeps_remaining_sections() -> None:
-    """A caller that does not pass sections gets the whole new render, not a
-    blanket "cleared" line, when some of the volatile text remains.
-    """
     tracker = ContextEpochTracker()
     tracker.reconcile(
         stable_baseline="STABLE",
@@ -223,9 +213,6 @@ def test_whole_text_tail_keeps_remaining_sections() -> None:
 
 
 def test_an_empty_section_is_left_out_and_the_rest_stay() -> None:
-    """A section with no text is omitted. Every section that still has text is
-    in the tail, including one that did not change.
-    """
     date = "\n\n## Current date\n2026-07-15"
     skills = "\n\n## Skills\n- s1"
     tracker = ContextEpochTracker()

@@ -1,5 +1,3 @@
-"""Textual widgets for the ``monkeybot chat`` TUI."""
-
 from __future__ import annotations
 
 import base64
@@ -28,14 +26,11 @@ from monkeybot_cli.chat_tool_display import format_tool_expand_body
 _SPIN = "⠋⠙⠹⠸⠴⠦⠧⠇⠏"
 _HISTORY_LIMIT = 500
 _COMPOSER_PLACEHOLDER = "Message the agent — / commands · @ files · ! shell"
-# Enter's raw bytes. modifyOtherKeys and a few terminals report Shift/Alt+Enter
-# as these characters instead of the name "enter".
 _ENTER_KEY_NAMES = frozenset({"enter", "\r", "\n"})
 _NEWLINE_MODIFIERS = frozenset({"shift", "alt"})
 
 
 def _plain_title(text: str) -> Content:
-    """Collapsible titles parse Textual markup; tool argv often contains ``[`` / ``*``."""
     return Content.from_text(text, markup=False)
 
 
@@ -44,7 +39,6 @@ _HINT_MAX = 72
 
 
 def activity_label(kind: str, hint: str = "") -> str:
-    """One activity row: kind padded so hints share a column (``Thought  …``)."""
     kind = " ".join(kind.split())
     hint = " ".join(hint.split())
     if len(hint) > _HINT_MAX:
@@ -55,7 +49,6 @@ def activity_label(kind: str, hint: str = "") -> str:
 
 
 def activity_label_from_title(title: str) -> str:
-    """Align a ``Kind  hint`` title that ``tool_collapsed_title`` already built."""
     kind, sep, hint = title.partition("  ")
     if not sep:
         return activity_label(kind)
@@ -63,7 +56,6 @@ def activity_label_from_title(title: str) -> str:
 
 
 def _set_collapsed_mark(widget: Collapsible, mark: str) -> None:
-    """The disclosure symbol is the row's only glyph (spinner, ▸, ✓, ✗)."""
     title = widget._title
     if title.collapsed_symbol == mark:
         return
@@ -72,7 +64,6 @@ def _set_collapsed_mark(widget: Collapsible, mark: str) -> None:
 
 
 def write_osc52_clipboard(app: App[object], text: str) -> bool:
-    """Best-effort OSC 52 clipboard write via the Textual driver."""
     try:
         payload = base64.b64encode(text.encode("utf-8")).decode("ascii")
         seq = f"\x1b]52;c;{payload}\x07"
@@ -88,8 +79,6 @@ def write_osc52_clipboard(app: App[object], text: str) -> bool:
 
 
 class ThinkingLine(Static):
-    """Transient dim status row in the transcript (thinking / summarizing)."""
-
     DEFAULT_CSS = """
     ThinkingLine {
         width: 1fr;
@@ -116,7 +105,6 @@ class ThinkingLine(Static):
         if self._animations_enabled():
             self._timer = self.set_interval(0.25, self._tick)
         else:
-            # Elapsed seconds without spinner glyph.
             self._timer = self.set_interval(1.0, self._tick)
         self._tick()
 
@@ -143,8 +131,6 @@ class ThinkingLine(Static):
 
 
 class ThinkingTrace(Collapsible):
-    """Collapsed thinking row. Click it (or focus it and press Enter) to read the trace."""
-
     DEFAULT_CSS = """
     ThinkingTrace {
         width: 1fr;
@@ -209,7 +195,6 @@ class ThinkingTrace(Collapsible):
         self.title = _plain_title(activity_label("Thought", self._preview()))  # type: ignore[assignment]
 
     def reopen(self) -> None:
-        """Allow late thinking deltas to continue this block after a premature close."""
         self._done = False
         self.remove_class("-done")
         self.title = _plain_title("Thinking…")  # type: ignore[assignment]
@@ -244,8 +229,6 @@ class ThinkingTrace(Collapsible):
 
 
 class SystemLine(Static):
-    """Dim full-width system / error line."""
-
     DEFAULT_CSS = """
     SystemLine {
         width: 1fr;
@@ -272,8 +255,6 @@ class SystemLine(Static):
 
 
 class GroundingBlock(Collapsible):
-    """Collapsed web-search row. Open it to read the source links."""
-
     DEFAULT_CSS = """
     GroundingBlock {
         width: 1fr;
@@ -318,8 +299,6 @@ class GroundingBlock(Collapsible):
 
 
 class EarlierTurns(Collapsible):
-    """Summary of trimmed older transcript widgets."""
-
     DEFAULT_CSS = """
     EarlierTurns {
         width: 1fr;
@@ -360,8 +339,6 @@ class EarlierTurns(Collapsible):
 
 
 class UserTurn(Static):
-    """Single-column user message."""
-
     DEFAULT_CSS = """
     UserTurn {
         width: 1fr;
@@ -391,8 +368,6 @@ class UserTurn(Static):
 
 
 class AssistantTurn(Vertical):
-    """Single-column assistant reply with live markdown + streaming cursor."""
-
     DEFAULT_CSS = """
     AssistantTurn {
         width: 1fr;
@@ -481,7 +456,6 @@ class AssistantTurn(Vertical):
         self._pending = ""
         nodes = self.query(Markdown)
         if nodes:
-            # Append-only: O(chunk) vs full reparse via update(_raw).
             nodes.first().append(chunk)
         if not self._pending and self._flush_timer is not None:
             self._flush_timer.stop()
@@ -489,8 +463,6 @@ class AssistantTurn(Vertical):
 
 
 class ToolCallBlock(Collapsible):
-    """Collapsed grey tool row; expand for Command/Result sections."""
-
     DEFAULT_CSS = """
     ToolCallBlock {
         width: 1fr;
@@ -596,8 +568,6 @@ class ToolCallBlock(Collapsible):
 
 
 class EmptyHint(Static):
-    """First-run empty state."""
-
     DEFAULT_CSS = """
     EmptyHint {
         width: 1fr;
@@ -617,8 +587,6 @@ class EmptyHint(Static):
 
 
 class HitlCard(Static):
-    """Inline HITL prompt in the transcript (confirm or elicit)."""
-
     DEFAULT_CSS = """
     HitlCard {
         width: 1fr;
@@ -724,8 +692,6 @@ class HitlCard(Static):
 
 
 class ComposerBusySpinner(Static):
-    """One-glyph spinner beside the composer while the agent turn is running."""
-
     DEFAULT_CSS = """
     ComposerBusySpinner {
         width: 2;
@@ -804,8 +770,6 @@ _SHORTCUT_ROWS: tuple[tuple[str, str], ...] = (
 
 
 class ShortcutsScreen(ModalScreen[None]):
-    """Full keyboard-shortcut reference, dismissed with Esc/q/?."""
-
     DEFAULT_CSS = """
     ShortcutsScreen {
         align: center middle;
@@ -853,12 +817,6 @@ class ShortcutsScreen(ModalScreen[None]):
 
 
 def is_newline_key(key: str) -> bool:
-    """True when this key should insert a newline instead of sending.
-
-    Kitty-protocol terminals report ``shift+enter``. modifyOtherKeys and some
-    macOS terminals report the same chord as ``shift+`` plus a raw CR or LF.
-    ``ctrl+j`` is the chord every terminal can deliver.
-    """
     if key in {"shift+enter", "alt+enter", "ctrl+j", "newline"}:
         return True
     parts = key.split("+")
@@ -868,12 +826,6 @@ def is_newline_key(key: str) -> bool:
 
 
 def install_terminal_newline_keys() -> None:
-    """Teach Textual's parser the Enter chords it currently mislabels.
-
-    Alt+Enter arrives as ESC then CR, and Textual drops the Alt because Enter
-    is not a single-character key. modifyOtherKeys Shift+Enter arrives as
-    ``shift+`` plus a raw carriage return, which matches no binding.
-    """
     from textual._xterm_parser import XTermParser
 
     current = XTermParser._sequence_to_key_events
@@ -897,8 +849,6 @@ def install_terminal_newline_keys() -> None:
 
 
 class Composer(TextArea):
-    """Growing multiline input: Enter sends, Shift+Enter/Ctrl+J newline, history, slash."""
-
     class Submitted(Message):
         def __init__(self, text: str) -> None:
             super().__init__()
@@ -957,7 +907,6 @@ class Composer(TextArea):
         self._draft = ""
 
     def recall_last(self) -> None:
-        """Load the most recent submitted message back into the composer for editing."""
         if not self._history:
             return
         self.load_text(self._history[-1])
@@ -1130,7 +1079,6 @@ class Composer(TextArea):
         self._paste_guard = False
 
     def _apply_at_completion(self) -> bool:
-        """If the @ file palette is open, splice the picked path in and return True."""
         app = self.app
         complete = getattr(app, "complete_at_from_palette", None)
         if not callable(complete):
@@ -1208,8 +1156,6 @@ class Composer(TextArea):
             event.prevent_default()
             event.stop()
             return
-        # TextArea._on_key runs next via the message MRO and inserts printable
-        # characters. Calling it here as well only creates an unawaited coroutine.
         self.call_after_refresh(self._sync_height)
 
     def _handle_search_key(self, event: Key) -> None:
@@ -1251,15 +1197,10 @@ class Composer(TextArea):
 
 
 class TranscriptPane(VerticalScroll):
-    """Transcript scroller that syncs sticky auto-follow from scroll position."""
-
     def on_mount(self) -> None:
-        # Stick to bottom as turns stream in; ChatApp releases on user scroll-up.
         self.anchor(True)
 
     def watch_scroll_y(self, old: float, new: float) -> None:
-        # Must preserve Widget.watch_scroll_y behavior — overriding without this
-        # leaves the scrollbar thumb stuck and skips _refresh_scroll.
         if self.show_vertical_scrollbar:
             self.vertical_scrollbar.position = new
         if self._anchored and self._anchor_released:

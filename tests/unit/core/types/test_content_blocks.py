@@ -1,10 +1,3 @@
-"""Serde and failure-mode tests for typed ContentBlock union and Message.
-
-Variant checklist (paired tests in this module): Text, Image, ToolRequest,
-ToolResponse, ToolConfirmationRequest, ActionRequired, FrontendToolRequest,
-Thinking, RedactedThinking, SystemNotification.
-"""
-
 from __future__ import annotations
 
 import json

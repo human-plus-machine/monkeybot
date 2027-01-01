@@ -1,12 +1,3 @@
-"""Optional per-stream timestamps for profiling.
-
-The OpenAI-compatible adapter buffers tool-argument fragments and yields one
-``ToolCall`` after the HTTP stream ends. A profiler that only sees that event
-cannot tell a first token from the time spent writing arguments. Binding a
-:class:`StreamMarks` around a stream records when content chunks actually
-arrived. With nothing bound, the mark calls are a no-op.
-"""
-
 from __future__ import annotations
 
 import time
@@ -20,8 +11,6 @@ _current: ContextVar[StreamMarks | None] = ContextVar("mb_stream_marks", default
 
 @dataclass
 class StreamMarks:
-    """Chunk arrival times, relative to ``started`` (``time.perf_counter``)."""
-
     started: float
     first_at: float | None = None
     last_at: float | None = None
@@ -41,11 +30,6 @@ def reset_stream_marks(token: Token[StreamMarks | None]) -> None:
 
 @contextmanager
 def suppress_stream_marks() -> Iterator[None]:
-    """Hide marks bound on this task.
-
-    ``asyncio.create_task`` copies the current context, so a summary started
-    during a profiled turn would otherwise write the user stream's marks.
-    """
     token = _current.set(None)
     try:
         yield
@@ -54,7 +38,6 @@ def suppress_stream_marks() -> Iterator[None]:
 
 
 def mark_content(kind: str) -> None:
-    """Record a text, thinking, or tool-name chunk from the model."""
     marks = _current.get()
     if marks is None:
         return
@@ -66,7 +49,6 @@ def mark_content(kind: str) -> None:
 
 
 def mark_tool_args(nchars: int) -> None:
-    """Record one tool-argument fragment. ``nchars`` is the fragment length."""
     if nchars <= 0:
         return
     marks = _current.get()
@@ -84,7 +66,6 @@ def mark_tool_args(nchars: int) -> None:
 
 
 def marks_report(marks: StreamMarks) -> dict[str, float | int | str | None]:
-    """Milliseconds from ``marks.started`` to the recorded chunk times."""
 
     def rel(at: float | None) -> float | None:
         if at is None:

@@ -1,5 +1,3 @@
-"""T1-CTX-03: mode context resolution, tool filtering, ContextEpoch transitions, VerificationGate opt-out, and task anti-escalation."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -140,12 +138,10 @@ async def test_resolve_mode_overrides_and_build_context(tmp_path: Path) -> None:
         "github__write",
     }.isdisjoint(tool_names)
 
-    # Preserved `task` survives refresh_tools_after_mcp_change
     refresh_tools_after_mcp_change(ctx, mcp)
     assert "task" in {t.name for t in ctx.tools}
     assert "github__write" not in {t.name for t in ctx.tools}
 
-    # Without any read-only persona, `tools: read_only` + `allow_task=True` omits `task`
     no_ro_resolved = resolve_mode_overrides(
         SessionModeConfig(name="strict-ro", tool_scope=READ_ONLY_TOOLS, allow_task=True),
         default_agent_md_path=agent_md,
@@ -205,7 +201,6 @@ async def test_mode_switch_opens_one_epoch_and_keeps_inner_turns_stable(tmp_path
 @pytest.mark.asyncio
 async def test_verification_gate_skips_when_mode_opts_out() -> None:
     gate = VerificationGate(VerificationGateConfig(enabled=True))
-    # Simulate an earlier edit before switching to read-only plan mode
     await gate.on_post_tool(
         HookPayload(
             event=HookEvent.POST_TOOL,
@@ -233,7 +228,6 @@ async def test_verification_gate_skips_when_mode_opts_out() -> None:
     assert before.hold_assistant_text is False
     assert final.reject_final_answer is None
 
-    # Regular mode still enforces the gate
     regular_final = HookPayload(
         event=HookEvent.PRE_FINAL_ANSWER,
         thread_id="t1",

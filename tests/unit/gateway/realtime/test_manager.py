@@ -1,5 +1,3 @@
-"""Tests for the realtime session manager and concurrency guardrails."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -57,7 +55,6 @@ async def test_remove_only_drops_matching_connection() -> None:
     first = object()
     second = object()
     manager.register("s1", first)  # type: ignore[arg-type]
-    # Stale close for a replaced connection must not clear the live entry.
     manager.remove("s1", second)  # type: ignore[arg-type]
     assert manager.get("s1") is first
     manager.remove("s1", first)  # type: ignore[arg-type]
@@ -94,7 +91,6 @@ async def test_concurrent_acquire_respects_limit() -> None:
 
 @pytest.mark.asyncio
 async def test_get_or_create_todo_store_reuses_while_session_live(tmp_path: Path) -> None:
-    """While a session is cached, repeated lookups must return the same store."""
     manager = RealtimeSessionManager(_make_config(5))
     store1 = await manager.get_or_create_todo_store("s1", workspace_root=tmp_path)
     await store1.add("First task")
@@ -106,8 +102,6 @@ async def test_get_or_create_todo_store_reuses_while_session_live(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_remove_evicts_todo_store_and_reconnect_rehydrates(tmp_path: Path) -> None:
-    """remove() must drop the cached store (no unbounded growth). A reconnect on
-    the same session id reloads from todos.json when disk mirroring is on."""
     manager = RealtimeSessionManager(_make_config(5))
     await manager.acquire_slot("s1")
     state = object()

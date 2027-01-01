@@ -1,5 +1,3 @@
-"""Firestore persistence for prompt-first scheduled agent loops."""
-
 from __future__ import annotations
 
 import asyncio
@@ -82,8 +80,6 @@ def _create_payload(values: PlannedScheduledLoop) -> dict[str, object]:
 
 
 class FirestoreScheduledLoopStore:
-    """Firestore-backed scheduled-loop store."""
-
     def __init__(self, client: AsyncClient, prefix: str) -> None:
         self._client = client
         self._collection = _collection_name(prefix, "scheduled_loops")
@@ -97,12 +93,6 @@ class FirestoreScheduledLoopStore:
 
     @staticmethod
     def _try_doc_to_row(doc_id: str, data: dict[str, object]) -> ScheduledLoopRow | None:
-        """Map a doc to a row, skipping (and logging) malformed documents.
-
-        A single bad doc (e.g. ``interval_ms <= 0`` from legacy/hand-edited
-        data) must not raise out of list_all/list_due and stall every other
-        loop's poll cycle.
-        """
         try:
             return doc_to_scheduled_loop_row(doc_id, data)
         except ValueError as exc:
@@ -153,12 +143,6 @@ class FirestoreScheduledLoopStore:
         await self._in_transaction(self._doc(loop_id), _create_body)
 
     async def _insert_goal(self, values: PlannedScheduledLoop, payload: dict[str, object]) -> None:
-        """Write the goal and claim its session lock in one transaction.
-
-        Firestore has no partial unique index, so a per-session lock document
-        serializes concurrent creates. A lock pointing at a goal that is gone or
-        already closed is stale and gets overwritten.
-        """
         loop_id = values.loop_id
         doc_ref = self._doc(loop_id)
         lock_ref = self._goal_lock_doc(values.session_id)
@@ -215,8 +199,6 @@ class FirestoreScheduledLoopStore:
 
     async def list_kind(self, kind: str) -> list[ScheduledLoopRow]:
         if _validated_kind(kind) == KIND_LOOP:
-            # Docs written before `kind` existed carry no field to filter on,
-            # so scan and let the row mapper default them to KIND_LOOP.
             return [row for row in await self.list_all() if row.kind == KIND_LOOP]
         rows: list[ScheduledLoopRow] = []
         query = self._client.collection(self._collection).where(
@@ -304,7 +286,6 @@ class FirestoreScheduledLoopStore:
         return await self.get(loop_id)
 
     async def _release_one_stale_claim(self, loop_id: str, cutoff: int) -> bool:
-        """Transactionally clear one stale claim; no-op if heartbeat renewed past cutoff."""
         doc_ref = self._doc(loop_id)
 
         async def _release_body(
@@ -424,11 +405,6 @@ class FirestoreScheduledLoopStore:
         reason: str,
         now_ms: int | None = None,
     ) -> bool:
-        """Release claim and push next tick forward (e.g. session busy).
-
-        Must re-check ``worker_id`` + ``tick_in_flight`` inside a transaction —
-        a stale-release + reclaim race can otherwise clear another worker's claim.
-        """
         doc_ref = self._doc(loop_id)
 
         async def _defer_body(

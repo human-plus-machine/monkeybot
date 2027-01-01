@@ -1,5 +1,3 @@
-"""Agent-facing workspace root (workspace file API + loop ``workspace_root``)."""
-
 from __future__ import annotations
 
 from monkeybot.core.workspace_layout import resolve_agent_workspace_root

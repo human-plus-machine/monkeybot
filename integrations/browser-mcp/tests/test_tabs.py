@@ -1,5 +1,3 @@
-"""Unit tests for the Phase 2 tab registry, focus rules, and cap."""
-
 from __future__ import annotations
 
 import json
@@ -76,7 +74,6 @@ def test_refresh_assigns_and_retires_aliases() -> None:
     assert "t3" in aliases
     with pytest.raises(UnknownTabError, match="unknown tab 't1'"):
         reg.resolve("t1")
-    # Retired aliases are never reused.
     assert reg.resolve("t3").target_id == "ccc"
 
 

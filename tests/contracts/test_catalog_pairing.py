@@ -1,5 +1,3 @@
-"""Pair docs/testing.md §8 with case IDs cited by tests."""
-
 from __future__ import annotations
 
 import ast
@@ -103,7 +101,6 @@ def _path_violations(
 
 
 def _monkeyapp_violations(root: Path, row: CatalogRow, listed: str, skips: list[str]) -> list[str]:
-    """A ``monkeyapp:`` Test cell is checked only when the sibling repo is present."""
     relative = listed.removeprefix("monkeyapp:").strip()
     sibling = (root.parent / "monkeyapp").resolve()
     parts = Path(relative).parts

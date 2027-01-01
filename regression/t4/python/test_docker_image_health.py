@@ -1,11 +1,3 @@
-"""T4-OPS-01: the built Docker image answers ``/health`` on 8080. Manual / nightly.
-
-Builds ``docker/Dockerfile`` from the repo root (the build downloads packages) unless
-``MONKEYBOT_DOCKER_IMAGE`` names an image that is already built. The container runs with the
-compose overlay (``docker/demo.yaml``, fake provider), so it needs no credentials. Port 8080 in
-the container is published on a free loopback port.
-"""
-
 from __future__ import annotations
 
 import json

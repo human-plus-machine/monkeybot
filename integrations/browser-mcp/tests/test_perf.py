@@ -1,5 +1,3 @@
-"""Unit tests for opt-in browser-mcp performance instrumentation."""
-
 from __future__ import annotations
 
 import json
@@ -212,7 +210,6 @@ def test_browser_harness_wraps_helpers_when_enabled(monkeypatch: pytest.MonkeyPa
     assert isinstance(wrapped, perf.CountingHelpers)
     assert perf.unwrap(wrapped) is helpers
     assert got_admin is admin
-    # Cached binding stays unwrapped so identity tests without perf stay green.
     assert chat_context.shared().bh == (helpers, admin)
 
 
@@ -221,7 +218,6 @@ def test_log_write_failure_does_not_fail_the_tool(
 ) -> None:
     monkeypatch.setenv("BROWSER_MCP_PERF", "1")
     monkeypatch.setenv("BROWSER_MCP_PERF_LOG", str(tmp_path / "missing-dir-not-created-as-file"))
-    # Point the log path at a directory so open-for-append fails.
     blocked = tmp_path / "blocked"
     blocked.mkdir()
     monkeypatch.setenv("BROWSER_MCP_PERF_LOG", str(blocked))

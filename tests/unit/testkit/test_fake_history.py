@@ -1,5 +1,3 @@
-"""FakeHistory covers the HistoryStore methods the loop tests call."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import Message

@@ -1,9 +1,3 @@
-"""OpenTelemetry tracing for monkeybot (optional ``[observability]`` extra).
-
-Master switch: ``MONKEYBOT_OTEL_ENABLED`` must be truthy to opt in. When unset,
-tracing stays disabled even if OTel packages are installed (explicit rollout).
-"""
-
 from __future__ import annotations
 
 import importlib
@@ -41,10 +35,6 @@ logger = logging.getLogger(__name__)
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
-# A tool span mirrors input and output three times (raw key, Phoenix, Langfuse), so a
-# span near the 1 MiB cap is about 6 MiB. Eight of those stay under the OTLP exporter's
-# 64 MiB request limit; the SDK default of 512 does not, and a batch over that limit is
-# dropped whole. SQLite uses the same count so one export does not hold a hundred MiB.
 _EXPORT_BATCH_SIZE = 8
 
 
@@ -60,11 +50,6 @@ def _env_sdk_disabled() -> bool:
 
 
 def _otlp_export_batch_size() -> int:
-    """Spans per OTLP request. A missing or invalid override stays at ``_EXPORT_BATCH_SIZE``.
-
-    Passing ``None`` would let the SDK read ``OTEL_BSP_MAX_EXPORT_BATCH_SIZE`` and, on a
-    value it cannot parse, fall back to 512.
-    """
     raw = os.environ.get("OTEL_BSP_MAX_EXPORT_BATCH_SIZE")
     if raw is None or not raw.strip():
         return _EXPORT_BATCH_SIZE
@@ -87,7 +72,6 @@ def is_observability_enabled() -> bool:
 
 
 def _create_span_processor(exporter: str) -> Any:
-    """Build a span processor for ``otlp``, ``console``, or ``sqlite``. Tests may monkeypatch."""
     from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
     if exporter == "otlp":

@@ -1,5 +1,3 @@
-"""Firestore history store tests (require a running Firestore emulator)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -33,18 +31,7 @@ def require_emulator() -> None:
         pytest.skip("FIRESTORE_EMULATOR_HOST not set")
 
 
-# ---------------------------------------------------------------------------
-# Pure-logic tests — no emulator required.
-# ---------------------------------------------------------------------------
-
-
 def test_summary_doc_id_is_deterministic_and_slash_safe() -> None:
-    """Regression for PR #179 review: a raw thread_id appended into the
-    summary doc id broke the moment it contained '/' (Firestore forbids '/'
-    in a document id, and thread_id — accepted verbatim from --session <id>)
-    is never validated against that. Hashing scope+thread_id together
-    produces a fixed-length hex id that can never contain '/'.
-    """
     store = FirestoreHistoryStore(None, "prefix", "agent-a")  # type: ignore[arg-type]
     doc_id = store._summary_doc_id("weird/thread/id")
     assert "/" not in doc_id
@@ -68,15 +55,6 @@ def test_legacy_summary_document_id_rejects_illegal_ids() -> None:
 
 
 def test_summary_doc_id_matches_public_function() -> None:
-    """Regression for PR #179 review: the operator migration recipe
-    (docs/migrations/agent-scope-namespacing.md) told operators to compute
-    sha256(agent_scope + thread_id), which didn't match the real formula
-    (a NUL-separated hash) — following it would have written a summary doc
-    at the wrong id, reproducing the exact stale/duplicate-summary bug the
-    migration exists to fix. The store's internal id must always equal the
-    public, importable firestore_summary_doc_id() operators actually call
-    (see the doc), so the two can never drift again.
-    """
     store = FirestoreHistoryStore(None, "prefix", "agent-a")  # type: ignore[arg-type]
     assert store._summary_doc_id("thread-x") == firestore_summary_doc_id("agent-a", "thread-x")
 
@@ -91,15 +69,6 @@ class _FakeDoc:
 
 
 class _FakeQuery:
-    """Respects limit()/start_after() for real, unlike a query stub that just
-    streams everything: list_threads()'s pagination-around-the-filter fix
-    (PR #179 review) is invisible to tests unless limit() actually truncates.
-
-    ``order_by`` stays a no-op — callers must hand in ``docs`` pre-sorted the
-    way a real Firestore query would return them (newest ``last_message_at``
-    first), which every test below does explicitly.
-    """
-
     def __init__(self, docs: list[_FakeDoc]) -> None:
         self._docs = docs
 
@@ -145,15 +114,7 @@ class _FakeFirestoreClient:
 
 @pytest.mark.asyncio
 async def test_list_threads_excludes_subagent_transcripts() -> None:
-    """Regression for PR #179 review: filtering only at append() time left
-    subagent summary docs written *before* that guard existed still listable
-    — a finished subagent could outrank its parent as "newest" and get
-    resumed by --continue instead of the actual previous chat. list_threads()
-    must filter client-side too, since Firestore has no "does not start with"
-    query.
-    """
     docs = [
-        # Pre-sorted newest-first, matching what a real descending query returns.
         _FakeDoc(
             {
                 "thread_id": "subagent:main-thread:abc123",
@@ -179,11 +140,6 @@ async def test_list_threads_excludes_subagent_transcripts() -> None:
 
 @pytest.mark.asyncio
 async def test_list_threads_paginates_past_filtered_subagent_at_limit_one() -> None:
-    """Regression for PR #179 review: .limit(cap) ran before the client-side
-    subagent filter, so --continue's limit=1 returned nothing whenever the
-    single newest doc was a subagent summary — even with a perfectly valid
-    parent thread ranked right behind it. Must overfetch/paginate instead.
-    """
     docs = [
         _FakeDoc(
             {
@@ -210,10 +166,6 @@ async def test_list_threads_paginates_past_filtered_subagent_at_limit_one() -> N
 
 @pytest.mark.asyncio
 async def test_list_threads_stops_at_cap_without_overfetching_forever() -> None:
-    """Sanity check on the pagination loop: once cap real threads are found,
-    it must stop rather than keep paginating through the rest of the
-    collection.
-    """
     docs = [
         _FakeDoc(
             {
@@ -233,9 +185,6 @@ async def test_list_threads_stops_at_cap_without_overfetching_forever() -> None:
 
 @pytest.mark.asyncio
 async def test_list_threads_exhausts_collection_of_only_subagent_docs() -> None:
-    """All docs are subagent summaries — must terminate (not loop forever)
-    and return an empty list rather than exhausting on an infinite retry.
-    """
     docs = [
         _FakeDoc(
             {
@@ -255,11 +204,6 @@ async def test_list_threads_exhausts_collection_of_only_subagent_docs() -> None:
 
 @pytest.mark.asyncio
 async def test_list_threads_dedupes_legacy_raw_summary() -> None:
-    """A raw-id summary and the hashed summary for one thread are one entry.
-
-    The newer document is first, which is what the descending query returns,
-    and a page full of duplicates still reaches the next thread.
-    """
     docs = [
         _FakeDoc(
             {
@@ -295,8 +239,6 @@ async def test_list_threads_dedupes_legacy_raw_summary() -> None:
 
 
 class _OverlapQuery:
-    """Blocks each read until both the newest-row stream and the count have started."""
-
     def __init__(self) -> None:
         self.events: list[str] = []
         self._release = asyncio.Event()
@@ -381,9 +323,6 @@ async def test_firestore_list_threads_uses_threads_collection(firestore_history)
 
 @pytest.mark.asyncio
 async def test_firestore_list_threads_isolated_by_agent_scope(require_emulator: None) -> None:
-    """Regression for PR #179 review: agents sharing one Firestore database
-    must not see each other's threads via list_threads/load.
-    """
     prefix = f"test_{uuid.uuid4().hex[:8]}"
     client = AsyncClient(project="monkeybot-test", database="(default)")
     store_a = FirestoreHistoryStore(client, prefix, "agent-a")
@@ -474,7 +413,6 @@ async def test_firestore_concurrent_message_id_is_idempotent(firestore_history) 
 
 
 def _count_rpcs(client: AsyncClient) -> dict[str, int]:
-    """Count Firestore RPCs on ``client``. Later calls replace nothing already wrapped."""
     counts: dict[str, int] = {}
     api = client._firestore_api
     for name in (

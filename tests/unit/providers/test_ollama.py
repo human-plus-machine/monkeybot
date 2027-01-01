@@ -1,5 +1,3 @@
-"""Ollama provider URL resolution and credential-free construction."""
-
 from __future__ import annotations
 
 import logging
@@ -85,7 +83,6 @@ def test_api_key_without_url_targets_ollama_cloud(
 
 
 def test_explicit_url_wins_over_cloud_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Key + explicit URL keeps local/proxy routing (pre-cloud behavior)."""
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://localhost:11434")
     monkeypatch.setenv("OLLAMA_API_KEY", "proxy-secret")
     provider = OllamaProvider()

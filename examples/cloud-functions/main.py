@@ -1,15 +1,4 @@
 # ruff: noqa: INP001 — example entrypoint, not a package
-"""GCP Cloud Functions (2nd gen, Python 3.12) — Pattern B harness-as-library.
-
-Environment: same as ``examples/lambda/handler.py`` (DB_URL, AGENT_MD_PATH, SKILLS_PATH,
-WORKSPACE_ROOT, optional MEMORY_STORAGE_URI / MCP_CONFIG / MONKEYBOT_OPEN_MCP).
-
-``hook_manager=None``: see module docstring on ``examples/lambda/handler.py`` (hook-driven
-memory capture is off unless you wire a ``HookManager``).
-
-Entry: ``handler`` is synchronous; each invocation uses ``asyncio.run`` for the async harness.
-Cold-start deps are cached in a module global across warm invocations.
-"""
 
 from __future__ import annotations
 
@@ -68,6 +57,5 @@ async def _handle_async(request_json: dict[str, Any]) -> dict[str, Any]:
 
 
 def handler(request: Any) -> dict[str, Any]:
-    """HTTP Cloud Function entrypoint."""
     body = request.get_json(silent=True) or {} if hasattr(request, "get_json") else {}
     return asyncio.run(_handle_async(body))

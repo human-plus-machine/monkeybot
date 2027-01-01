@@ -1,5 +1,3 @@
-"""Shared chat renderer contract and session controller protocol."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -8,7 +6,6 @@ if TYPE_CHECKING:
     from monkeybot_cli.chat_session import ChatUiEvent, HitlAnswer
     from monkeybot_cli.chat_status_bar import UsageStore
 
-# Every kind emitted by session controllers (and expected by renderers).
 EVENT_KINDS: frozenset[str] = frozenset(
     {
         "usage_updated",
@@ -50,8 +47,6 @@ EVENT_KINDS: frozenset[str] = frozenset(
 
 @runtime_checkable
 class SessionController(Protocol):
-    """Minimal surface the TUI / plain renderer need from a session backend."""
-
     turn_based: bool
     stream_alive: bool
     stream_error: bool
@@ -81,8 +76,6 @@ class SessionController(Protocol):
 
 @runtime_checkable
 class ChatRenderer(Protocol):
-    """Sink for ``ChatUiEvent``s from a session controller."""
-
     def on_event(self, event: ChatUiEvent, controller: SessionController) -> None: ...
 
 

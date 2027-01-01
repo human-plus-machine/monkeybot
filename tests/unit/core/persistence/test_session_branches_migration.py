@@ -1,5 +1,3 @@
-"""Upgrade the pre-row-id session_branches table on gateway startup."""
-
 from __future__ import annotations
 
 import logging
@@ -147,7 +145,6 @@ async def test_rebuild_skips_table_another_gateway_already_rebuilt() -> None:
         )
         await conn.commit()
 
-        # A second gateway that read the legacy shape before the first rebuilt it.
         await _rebuild_legacy_session_branches(conn)
 
         cur = await conn.execute("SELECT agent_scope, fork_row_id FROM session_branches")

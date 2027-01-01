@@ -1,5 +1,3 @@
-"""Tests for the durable "Always allow" JSON overlay (``computer/approvals.py``)."""
-
 from __future__ import annotations
 
 import json
@@ -85,11 +83,6 @@ def test_written_file_is_valid_pretty_json(tmp_path: Path) -> None:
 
 
 def test_no_stray_temp_files_left_behind(tmp_path: Path) -> None:
-    """The exclusive-create lock file is removed once released — unlike an
-    flock-held file, which stays on disk (just unlocked) forever. Leaving no
-    trace also means a Node process using the identical protocol (see
-    `electron/main/agent-approvals.ts::withApprovalsLock`) never has to treat
-    an always-present `approvals.json.lock` as ambiguous with a stale hold."""
     add_approval(
         tmp_path / "approvals.json",
         tool="computer_open",
@@ -103,9 +96,6 @@ def test_no_stray_temp_files_left_behind(tmp_path: Path) -> None:
 
 class TestFileLock:
     def test_concurrent_add_approval_never_loses_a_write(self, tmp_path: Path) -> None:
-        """Two threads racing add_approval for different resources must both
-        land — the scenario the lock exists to prevent (a lost read-modify-
-        write) would silently drop one of the two."""
         path = tmp_path / "approvals.json"
         errors: list[BaseException] = []
 
@@ -132,9 +122,6 @@ class TestFileLock:
         assert {r.resource for r in records} == {f"/x/{n}" for n in range(8)}
 
     def test_stale_lock_is_reclaimed_not_waited_out(self, tmp_path: Path) -> None:
-        """A lock file older than the staleness threshold is from a crashed
-        holder (real holds are a few ms), not a live one — it must be
-        reclaimed rather than blocking the timeout out."""
         path = tmp_path / "approvals.json"
         lock_path = approvals_module._lock_path(path)  # noqa: SLF001
         lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -150,9 +137,6 @@ class TestFileLock:
         assert load_approvals(path)[0].resource == "/x"
 
     def test_lock_file_removed_when_holder_raises(self, tmp_path: Path) -> None:
-        """A failure inside the critical section must not leave the lock held
-        forever — the next caller would otherwise wait out the full timeout
-        and then wrongly treat a fresh lock as stale."""
         path = tmp_path / "approvals.json"
         with pytest.raises(RuntimeError), approvals_module._file_lock(path):  # noqa: SLF001
             raise RuntimeError("boom")
@@ -175,7 +159,6 @@ class TestToPermissionRules:
         tool, pattern, effect = triples[0]
         assert tool == "computer_open"
         assert effect == "allow"
-        # The escaped pattern must match the literal string, not any other file.
         import fnmatch
 
         assert fnmatch.fnmatchcase("/Users/x/Screen Shot [1].png", pattern)

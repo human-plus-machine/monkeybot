@@ -1,5 +1,3 @@
-"""Tests for chat CLI HTTP and stream error handling."""
-
 from __future__ import annotations
 
 import argparse
@@ -151,7 +149,6 @@ def test_chat_session_stream_failure_exits_turn(capsys: pytest.CaptureFixture[st
 
     assert code == 1
     err = capsys.readouterr().err
-    # Fatal after reconnect gives up; message may be the last stream error or exhaustion text.
     assert "Event stream" in err or "reconnect" in err.lower() or "Stream failed" in err
 
 

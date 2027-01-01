@@ -1,5 +1,3 @@
-"""ScriptedVerifier returns a queued verdict and records the evidence it saw."""
-
 from __future__ import annotations
 
 import pytest

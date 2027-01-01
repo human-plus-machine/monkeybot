@@ -1,5 +1,3 @@
-"""Plugin behavior from section 5.9.6. Inner pytest runs are subprocesses."""
-
 from __future__ import annotations
 
 import json

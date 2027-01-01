@@ -1,5 +1,3 @@
-"""Tests for config hot-reload (turn lock, admin API, GatewayRuntime.apply)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -482,7 +480,6 @@ async def test_env_patch_computer_tools_allowlist(
             json={"env": {"MONKEYBOT_TRANSCRIPT_ENABLED": "true"}},
         )
     assert r.status_code == 200
-    # YAML-only: reload must not advertise or apply the retired env pin.
     assert os.environ.get("MONKEYBOT_TRANSCRIPT_ENABLED") is None
 
 
@@ -599,7 +596,6 @@ async def test_admin_token_required_when_set(
 async def test_admin_token_does_not_bypass_loopback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A valid bearer token must not exempt a remote client from loopback-only."""
     monkeypatch.setenv("MONKEYBOT_ADMIN_TOKEN", "s3cret")
     _boot_fake(tmp_path, monkeypatch, "model:\n  provider: fake\n")
     app = create_app()
@@ -620,7 +616,6 @@ async def test_admin_token_does_not_bypass_loopback(
 async def test_failed_reload_rolls_back_staged_env_patch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A patch applied before a failed apply must not outlive the failed reload."""
     monkeypatch.delenv("MONKEYBOT_COMPUTER_TOOLS", raising=False)
     yaml_path = _boot_fake(
         tmp_path,
@@ -646,7 +641,6 @@ async def test_failed_reload_rolls_back_staged_env_patch(
         )
     assert exc_info.value.status_code == 400
     assert "Duplicate subagent" in exc_info.value.message
-    # The staged patch must not survive a reload that never committed.
     assert os.environ.get("MONKEYBOT_COMPUTER_TOOLS") is None
     assert get_config_store().current().revision == 1
     assert get_config_store().current().env_values.get("MONKEYBOT_COMPUTER_TOOLS") != "true"
@@ -694,7 +688,6 @@ async def test_first_load_stale_model_provider_returns_400(
 async def test_missing_allowlist_reload_rejects_when_policy_was_active(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Deleting an active allowlist on reload must not fall open to allow-all."""
     allow = tmp_path / "monkeybot_config" / "command_allowlist.yaml"
     _write_allowlist(allow)
     yaml_path = _boot_fake(tmp_path, monkeypatch, "model:\n  provider: fake\n")
@@ -719,7 +712,6 @@ async def test_missing_allowlist_reload_rejects_when_policy_was_active(
 def test_missing_allowlist_at_fresh_startup_allows_all(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A missing allowlist at first boot (no prior policy) still falls open."""
     _boot_fake(tmp_path, monkeypatch, "model:\n  provider: fake\n")
     runtime = GatewayRuntime()
     runtime.build_inspectors(AgentLayout.from_environment(), get_config_store().current())
@@ -1001,7 +993,6 @@ async def test_mcp_reload_times_out_while_turn_in_flight(
 def test_malformed_allowlist_at_fresh_startup_raises(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A broken allowlist is not 'missing' — boot must not silently fall open to allow-all."""
     allow = tmp_path / "monkeybot_config" / "command_allowlist.yaml"
     allow.parent.mkdir(parents=True, exist_ok=True)
     allow.write_text("not: [valid: yaml", encoding="utf-8")

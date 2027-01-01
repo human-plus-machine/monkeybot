@@ -1,5 +1,3 @@
-"""Allow-all tool inspector shared by loop tests."""
-
 from __future__ import annotations
 
 from monkeybot.core.tools.inspector import Decision

@@ -1,5 +1,3 @@
-"""Unit tests for Phase 3 observation diet: diff, viewport default, get_text."""
-
 from __future__ import annotations
 
 import json

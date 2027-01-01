@@ -1,5 +1,3 @@
-"""SQLite and filesystem persistence for conversations and runs."""
-
 from monkeybot.core.persistence.backends import (
     HistoryStore,
     RunStore,

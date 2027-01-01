@@ -1,14 +1,5 @@
-"""Decide whether a provider failure means the request was too large.
-
-Only a rejection is evidence. The harness's own token estimate is not.
-A rate limit never matches, even when its text mentions tokens.
-"""
-
 from __future__ import annotations
 
-# Substrings, compared in lower case. Each one is a phrase a provider uses
-# when it refuses a request for size. A 400, a 413, or an error with no status
-# matches only when its text contains one of these.
 OVERFLOW_MESSAGE_PATTERNS: tuple[str, ...] = (
     "maximum context length",
     "context length exceeded",
@@ -26,7 +17,6 @@ _RATE_LIMIT_STATUS = 429
 
 
 def is_context_overflow(exc: BaseException) -> bool:
-    """True when ``exc`` or an exception it wraps is a size rejection."""
     return any(_is_overflow(item) for item in _related(exc))
 
 
@@ -93,7 +83,6 @@ def _text(exc: BaseException) -> str:
 
 
 def _related(exc: BaseException) -> tuple[BaseException, ...]:
-    """``exc`` and the exceptions it wraps, outermost first."""
     seen: set[int] = set()
     ordered: list[BaseException] = []
     stack = [exc]

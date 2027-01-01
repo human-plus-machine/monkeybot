@@ -1,5 +1,3 @@
-"""Browser OAuth token storage and the sign-in callback. No live authorization server."""
-
 from __future__ import annotations
 
 import json

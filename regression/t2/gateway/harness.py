@@ -1,9 +1,3 @@
-"""Shared in-process gateway helpers for the P2-04 cases.
-
-The YAML driver posts one ``/reply`` per message. These helpers drive the
-other routes and read SSE frames as they arrive.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +18,6 @@ _FRAME_TIMEOUT_S = 20.0
 
 
 def payload(frame: SseFrame) -> dict[str, Any]:
-    """JSON body of one SSE frame, plus its id when the gateway sent one."""
     if frame.data is None:
         comment = frame.comment or ""
         kind = "ping" if comment.startswith("ping") else "comment"
@@ -48,8 +41,6 @@ def error_code(response: httpx.Response) -> str:
 
 
 class FrameReader:
-    """Pull parsed SSE frames from one live ``GET /events`` body."""
-
     def __init__(self, stream: AsyncIterator[bytes]) -> None:
         self._chunks = stream.__aiter__()
         self._parser = SseParser()
@@ -66,7 +57,6 @@ class FrameReader:
         kind: str | tuple[str, ...],
         timeout: float = _FRAME_TIMEOUT_S,
     ) -> list[dict[str, Any]]:
-        """Read until a frame of ``kind`` arrives, including that frame."""
         wanted = (kind,) if isinstance(kind, str) else kind
         seen: list[dict[str, Any]] = []
         loop = asyncio.get_running_loop()
@@ -83,7 +73,6 @@ class FrameReader:
                 return seen
 
     async def collect(self, seconds: float) -> list[dict[str, Any]]:
-        """Read whatever arrives before ``seconds`` elapse."""
         seen: list[dict[str, Any]] = []
         loop = asyncio.get_running_loop()
         deadline = loop.time() + seconds
@@ -105,7 +94,6 @@ async def listening(
     *,
     last_event_id: str | None = None,
 ) -> AsyncIterator[FrameReader]:
-    """Open ``GET /events`` and close it when the caller finishes."""
     stream, reader = await open_reader(gateway, session_id, last_event_id=last_event_id)
     try:
         yield reader
@@ -114,7 +102,6 @@ async def listening(
 
 
 def data_ids(frames: list[dict[str, Any]]) -> list[str]:
-    """SSE ids of data frames, in arrival order."""
     found: list[str] = []
     for frame in frames:
         raw = frame.get("id")
@@ -172,7 +159,6 @@ async def reply_and_finish(
     request_id: str,
     reader: FrameReader,
 ) -> list[dict[str, Any]]:
-    """Post one reply on an already-open stream and read through TurnComplete."""
     await reader.until("ActiveRequests")
     response = await gateway.post_reply(session_id, request_id, message)
     if response.status_code != 200:
@@ -183,7 +169,6 @@ async def reply_and_finish(
 
 
 def remote_client(gateway: GatewaySession, host: str) -> httpx.AsyncClient:
-    """JSON client whose ASGI peer address is ``host`` (admin loopback checks)."""
     return httpx.AsyncClient(
         transport=httpx.ASGITransport(app=gateway.app, client=(host, 9)),
         base_url="http://gateway.test",

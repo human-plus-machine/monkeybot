@@ -1,5 +1,3 @@
-"""Tests for :mod:`monkeybot.core.bootstrap`."""
-
 from __future__ import annotations
 
 import asyncio
@@ -138,13 +136,6 @@ async def test_create_harness_deps_open_mcp_true_empty_mcp_servers(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_create_harness_deps_threads_agent_scope_to_storage_backend() -> None:
-    """Regression for PR #179 review: Pattern B/C embedders (e.g. multiple
-    tenants in one Lambda handler sharing a db_url) must be able to isolate
-    conversation history the same way the gateway does, by passing
-    agent_scope through to create_storage_backend — otherwise every embedded
-    agent shares one unscoped namespace and can read/resume each other's
-    threads.
-    """
     with patch(
         "monkeybot.core.bootstrap.create_storage_backend",
         wraps=create_storage_backend,
@@ -165,12 +156,6 @@ async def test_create_harness_deps_threads_agent_scope_to_storage_backend() -> N
 async def test_create_harness_deps_defaults_agent_scope_from_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression for PR #179 review: isolation must not be opt-in-only —
-    when agent_scope isn't passed explicitly, create_harness_deps() should
-    pick up the same MONKEYBOT_AGENT_ID env var the gateway/subagent workers
-    already use (AgentLayout.export_environment), so an embedder that already
-    sets it for that reason gets isolation here for free.
-    """
     monkeypatch.setenv("MONKEYBOT_AGENT_ID", "env-agent-id")
     with patch(
         "monkeybot.core.bootstrap.create_storage_backend",
@@ -190,9 +175,6 @@ async def test_create_harness_deps_defaults_agent_scope_from_env(
 async def test_create_harness_deps_explicit_empty_agent_scope_overrides_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Passing agent_scope='' explicitly is a deliberate opt-out and must win
-    over MONKEYBOT_AGENT_ID, not be treated as "unset."
-    """
     monkeypatch.setenv("MONKEYBOT_AGENT_ID", "env-agent-id")
     with patch(
         "monkeybot.core.bootstrap.create_storage_backend",
@@ -278,12 +260,6 @@ def _cmdline(pid: int) -> str:
 async def test_cancelled_harness_startup_reaps_background_mcp(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cancelling setup after autoConnect starts must not leave the stdio child up.
-
-    Boot returns before those connects finish, then warms the provider. A cancel
-    in that window never hands back ``HarnessDeps``, so setup itself has to
-    disconnect.
-    """
     script = tmp_path / "slow_mcp.py"
     script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
     cfg = tmp_path / "mcp.json"
@@ -331,7 +307,6 @@ async def test_cancelled_harness_startup_reaps_background_mcp(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-        # stdio gives the child 2s to exit after stdin closes, then signals it.
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if all(pid not in _child_pids(os.getpid()) for pid in spawned):
@@ -458,7 +433,6 @@ async def test_run_pattern_bc_turn_raises_on_error_event(tmp_path: Path) -> None
 async def test_run_pattern_bc_turn_default_run_command_allowlist(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Bootstrap must not pass an empty allowlist (issue #7)."""
     monkeypatch.delenv("COMMAND_ALLOWLIST_CONFIG", raising=False)
     (tmp_path / "skills").mkdir()
     agent = tmp_path / "AGENT.md"
@@ -494,8 +468,6 @@ async def test_run_pattern_bc_turn_default_run_command_allowlist(
 
     assert len(captured) == 1
     executor = captured[0]
-    # No memory URI was configured, so the memory capability is withheld while
-    # the rest of the default allowlist stays intact.
     assert deps.memory is None
     assert tuple(executor._run_cmd_allowed_commands) == tuple(
         cmd for cmd in ALLOWED_COMMANDS if cmd != "mempalace"

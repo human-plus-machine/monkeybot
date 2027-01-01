@@ -1,5 +1,3 @@
-"""A text answer cut off at the output limit is continued, then marked if it still ends there."""
-
 from __future__ import annotations
 
 from typing import Any

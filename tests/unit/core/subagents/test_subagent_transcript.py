@@ -1,5 +1,3 @@
-"""Child transcripts land under the parent session when capture is on."""
-
 from __future__ import annotations
 
 import json

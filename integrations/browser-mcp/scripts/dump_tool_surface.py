@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Dump the public MCP tool schema (names, docs, params) as JSON.
-
-Used as a byte-stable gate so refactors cannot change the model-visible
-surface. Write tests/fixtures/tool_surface.json with:
-
-    uv run python scripts/dump_tool_surface.py > tests/fixtures/tool_surface.json
-"""
 
 from __future__ import annotations
 

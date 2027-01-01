@@ -1,5 +1,3 @@
-"""Tests for CommandTierInspector and run_command policy YAML."""
-
 import json
 from importlib import resources
 from pathlib import Path
@@ -34,7 +32,6 @@ def _minimal_ctx() -> TurnContext:
 
 
 def _write_policy(tmp_path: Path) -> Path:
-    """Copy packaged policy into tmp_path for isolated inspector construction."""
     content = (
         resources.files("monkeybot_cli.scaffold_defaults") / "command_allowlist.yaml"
     ).read_text(encoding="utf-8")
@@ -100,8 +97,6 @@ async def test_inspector_restricted_curl_denied(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_inspector_unknown_command_asks_with_grant_key(tmp_path: Path) -> None:
-    """A binary outside every allowlist now asks (with a grant_key) instead of
-    silently falling through to a later hard rejection at the executor."""
     p = _write_policy(tmp_path)
     inspector = CommandTierInspector(p)
     call = InspectorToolCall("1", "run_command", {"command": "touch a"})
@@ -113,8 +108,6 @@ async def test_inspector_unknown_command_asks_with_grant_key(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_inspector_unknown_command_allowed_once_turn_grant(tmp_path: Path) -> None:
-    """A binary already granted this turn (an earlier "Allow once"/"Always
-    allow" click) is allowed without asking again."""
     p = _write_policy(tmp_path)
     inspector = CommandTierInspector(p)
     call = InspectorToolCall("1", "run_command", {"command": "touch a"})
@@ -126,7 +119,6 @@ async def test_inspector_unknown_command_allowed_once_turn_grant(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_inspector_unknown_command_allowed_via_durable_grant(tmp_path: Path) -> None:
-    """A binary durably granted via ``grants.json`` is allowed without asking."""
     p = _write_policy(tmp_path)
     grants_path = tmp_path / "grants.json"
     from monkeybot.core.tools.grant_store import add_command_grant
@@ -149,7 +141,6 @@ async def test_inspector_argv_used_for_deny_check(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_inspector_argv_json_string_coerced_for_deny_check(tmp_path: Path) -> None:
-    """Stringified argv (LLM quirk) still reaches deny-pattern checks."""
     p = _write_policy(tmp_path)
     inspector = CommandTierInspector(p)
     call = InspectorToolCall(
@@ -357,9 +348,6 @@ async def test_inspector_allows_benign_shell_c(tmp_path: Path, args: dict[str, o
     assert d.kind == "allow"
 
 
-# --- Findings 1-3: commands hidden inside bash -c ---------------------------------
-
-
 def _shell_c_inspector(tmp_path: Path) -> CommandTierInspector:
     path = tmp_path / "anchored.yaml"
     path.write_text(
@@ -378,13 +366,10 @@ def _shell_c_inspector(tmp_path: Path) -> CommandTierInspector:
 @pytest.mark.parametrize(
     "argv",
     [
-        # 1: empty quoted token treated as an operator
         ["bash", "-c", 'rm "" -rf build'],
-        # 2: option values and wrapper commands
         ["bash", "-o", "pipefail", "-c", "rm -rf build"],
         ["env", "bash", "-c", "rm -rf build"],
         ["timeout", "5", "bash", "-c", "rm -rf build"],
-        # 3: keywords, grouping, command substitution
         ["bash", "-c", "if true; then rm -rf build; fi"],
         ["bash", "-c", "{ rm -rf build; }"],
         ["bash", "-c", "echo `rm -rf build`"],

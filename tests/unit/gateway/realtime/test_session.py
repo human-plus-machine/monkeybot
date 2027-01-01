@@ -1,5 +1,3 @@
-"""Tests for the realtime session state machine."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -20,8 +18,6 @@ from monkeybot.gateway.realtime.session import (
 
 
 class _FakeRealtimeSession(RealtimeSession):
-    """Minimal protocol implementation for state tests."""
-
     def __init__(self) -> None:
         self._fmt = AudioFormat(
             encoding="pcm_s16le", sample_rate_hz=24000, channels=1, frame_ms=200
@@ -86,13 +82,11 @@ def test_valid_state_transitions() -> None:
 
 def test_invalid_transition_raises() -> None:
     state = _state()
-    # interrupted is not reachable directly from listening.
     with pytest.raises(SessionStateError, match="Invalid realtime transition"):
         state.transition("interrupted")
 
 
 def test_listening_to_tool_running_allowed() -> None:
-    """Tool-only turns (no audio/text) may go listening -> tool_running."""
     state = _state()
     state.transition("tool_running")
     assert state.state == "tool_running"
@@ -102,7 +96,6 @@ def test_tool_running_cannot_be_interrupted() -> None:
     state = _state()
     state.transition("thinking")
     state.transition("tool_running")
-    # User barge-in is ignored once a tool is running (constraint 4).
     state.handle_user_interrupt()
     assert state.state == "tool_running"
 
@@ -160,9 +153,8 @@ def test_enqueue_idle_delivery() -> None:
 
 
 def test_final_transcript_updates_buffer_after_audio_end() -> None:
-    """Gemini final transcripts arrive after PTT audio_stream_end."""
     state = _state()
-    chunk = b"\x00" * 9600  # 200ms of 24kHz mono s16le
+    chunk = b"\x00" * 9600
     state.buffer.add_user_audio(chunk, fmt=state.realtime_session.input_format)
     state.buffer.mark_user_turn_boundary()
     assert state.buffer.current_user_text() == ""
@@ -172,11 +164,6 @@ def test_final_transcript_updates_buffer_after_audio_end() -> None:
 
 
 def test_typed_text_finalizes_user_turn_for_idle_and_history() -> None:
-    """ClientTextFrame must finalize the user turn (Gemini has no user boundary).
-
-    Leaving in_user_turn true blocks is_idle() / idle delivery flush and causes
-    the same typed text to be committed again at later assistant/tool boundaries.
-    """
     from monkeybot.core.llm.realtime_provider import (
         RealtimeTextDelta,
         RealtimeToolCall,
@@ -186,14 +173,12 @@ def test_typed_text_finalizes_user_turn_for_idle_and_history() -> None:
     state = _state()
     state.enqueue_idle_delivery("queued hook context")
 
-    # Mirror routes._handle_client_frames ClientTextFrame handling.
     state.buffer.add_user_text("read README")
     state.buffer.mark_user_turn_boundary()
     assert not state.buffer.in_user_turn
     assert state.is_idle()
     assert state.idle_delivery_queue.qsize() == 1
 
-    # Tool-call boundary then prose continuation (typed tool → follow-up path).
     state.apply_provider_event(
         RealtimeToolCall(call_id="c1", name="read_file", args={"path": "README"})
     )

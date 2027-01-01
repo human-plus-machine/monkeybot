@@ -1,5 +1,3 @@
-"""Tests for the immutable RuntimeConfig snapshot and ConfigStore (hot-reload Step 1)."""
-
 from __future__ import annotations
 
 import os
@@ -99,7 +97,6 @@ def test_pinned_env_beats_yaml_on_build_and_reload(
     assert reloaded.revision == first_revision + 1
     assert reloaded.model.name == "yaml-after-reload"
     assert reloaded.gateway.port == "2222"
-    # YAML-only model keys are not copied to process env; PORT pin is not rewritten.
     assert os.environ.get("MODEL_NAME") == "from-env"
     assert os.environ.get("PORT") == "2222"
 
@@ -401,8 +398,6 @@ def test_subagent_settings_included_in_snapshot_and_diff(
     assert pinned.subagent_settings.timeout_sec == 30.0
     assert pinned.subagent_settings.max_turns == 5
     assert pinned.subagent_settings.vertex_google_search is True
-    # A turn holding the pinned snapshot keeps its subagent settings even
-    # after the file changes and the store reloads to a new revision.
     assert get_subagent_settings(config=pinned).max_turns == 5
 
     yaml_path.write_text(
@@ -592,7 +587,6 @@ def test_retired_coding_enabled_warns_and_is_ignored(
     )
     apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
     assert "coding.enabled is retired" in caplog.text
-    # The retired flag must not turn the rest of the section off.
     assert get_config_store().current().coding.verification_gate.enabled is True
 
 
@@ -713,7 +707,6 @@ def test_legacy_subagents_list_does_not_abort_apply(
 def test_duplicate_subagent_names_abort_snapshot_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Duplicate persona names must fail closed — not last-write-wins."""
     monkeypatch.chdir(tmp_path)
     yaml_path = _write_yaml(
         tmp_path,
@@ -1054,7 +1047,6 @@ def test_wsp_defaults_and_included_in_snapshot_and_diff(
 def test_invalid_wsp_section_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str
 ) -> None:
-    """A typo must not silently turn a safety control off: load fails, reload keeps the old."""
     from monkeybot.core.config.settings import get_wsp_config
 
     monkeypatch.chdir(tmp_path)

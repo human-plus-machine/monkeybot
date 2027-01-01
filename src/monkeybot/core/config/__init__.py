@@ -1,5 +1,3 @@
-"""Configuration utilities for the monkeybot harness."""
-
 from __future__ import annotations
 
 from monkeybot.core.config.realtime_config import (

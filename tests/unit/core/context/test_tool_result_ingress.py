@@ -1,5 +1,3 @@
-"""Tests for tool result ingress sanitization and caps."""
-
 from __future__ import annotations
 
 import json
@@ -52,7 +50,6 @@ def test_sanitize_keeps_short_plain_text_in_json_data_field() -> None:
 
 
 def test_sanitize_keeps_unified_diff_in_json_data_field() -> None:
-    """Bitbucket DC MCP returns diffs in ``data``; size must not omit plain text."""
     diff = (
         "diff --git a/src/foo.py b/src/foo.py\n"
         "--- a/src/foo.py\n"
@@ -66,7 +63,6 @@ def test_sanitize_keeps_unified_diff_in_json_data_field() -> None:
         "+def unused():\n"
         "+    pass\n"
     )
-    # Stretch past the blob-field size threshold while staying text-like.
     while len(diff) < 800:
         diff += "+    # more context line with /path/and+++markers\n"
     assert len(diff) > 512
@@ -76,7 +72,6 @@ def test_sanitize_keeps_unified_diff_in_json_data_field() -> None:
 
 
 def test_normalize_mcp_keeps_real_pr_diff_in_data_field() -> None:
-    """Real PR unified diff through MCP text-block normalize must not redact ``data``."""
     from pathlib import Path
 
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "bitbucket_dc_style_pr.diff"
@@ -84,7 +79,6 @@ def test_normalize_mcp_keeps_real_pr_diff_in_data_field() -> None:
     assert len(diff) > 512
     assert "diff --git" in diff and "+++" in diff
 
-    # Bitbucket DC MCP shape: JSON text content with the diff under ``data``.
     payload = json.dumps({"success": True, "data": diff}, ensure_ascii=False)
     result = SimpleNamespace(content=[SimpleNamespace(type="text", text=payload)])
     out = _normalize_call_tool_result(result)
@@ -96,7 +90,6 @@ def test_normalize_mcp_keeps_real_pr_diff_in_data_field() -> None:
 
 
 def test_sanitize_keeps_long_non_blob_text_fields() -> None:
-    """browser_get_elements ``tree`` must survive sanitize; spill/cap handle size."""
     tree = "\n".join(f"[{i}]<button>Item {i}</button>" for i in range(200))
     assert len(tree) > 512
     payload = {
@@ -129,7 +122,6 @@ def test_sanitize_redacts_long_bare_base64_run() -> None:
 
 
 def test_sanitize_redacts_long_alphanumeric_base64_run() -> None:
-    """Unpadded alphanumeric-only base64 must still redact (no +/ or = required)."""
     alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
     blob = (alphabet * 20)[:1200]
     out = sanitize_tool_result_text(blob)

@@ -1,5 +1,3 @@
-"""Process-level bootstrap before the FastAPI app is constructed."""
-
 from __future__ import annotations
 
 import hashlib
@@ -12,17 +10,14 @@ from monkeybot.core.logging_utils import kv
 from monkeybot.core.tools.sandbox_executor import SandboxConfig
 
 logger = logging.getLogger(__name__)
-# Process-local: each gateway worker emits one startup layout event.
 _startup_layout_logged = False
 
 
 def ensure_gateway_runtime_env() -> AgentLayout:
-    """Initialize the canonical agent-root layout before gateway imports use env."""
     return bootstrap_agent_layout()
 
 
 def _storage_kind(uri: str) -> str:
-    """Return a redacted storage backend label (scheme and optional host only)."""
     if "://" not in uri:
         return "unknown"
     scheme, remainder = uri.split("://", 1)
@@ -43,7 +38,6 @@ def _browser_mode(mcp_config_path: Path) -> str:
 
 
 def log_gateway_startup(layout: AgentLayout, *, force: bool = False) -> None:
-    """Emit one redacted layout event after the gateway logger is configured."""
     global _startup_layout_logged
     if _startup_layout_logged and not force:
         return

@@ -1,5 +1,3 @@
-"""Gateway adapters for the scheduled-loop engine."""
-
 from __future__ import annotations
 
 import logging
@@ -16,8 +14,6 @@ logger = logging.getLogger(__name__)
 
 
 class StorageSessionBusyChecker:
-    """Check session busy state via durable storage (multi-replica safe)."""
-
     def __init__(self, turn_locks: SessionTurnLockStore) -> None:
         self._turn_locks = turn_locks
 
@@ -30,8 +26,6 @@ class StorageSessionBusyChecker:
 
 
 class GatewaySessionBusyChecker:
-    """Legacy in-process checker; prefer :class:`StorageSessionBusyChecker`."""
-
     def __init__(self, registry: SessionRegistry) -> None:
         self._registry = registry
 
@@ -60,8 +54,6 @@ class GatewaySessionEnsurer:
 
 
 class GatewayTickInvoker:
-    """Invoke ``LoopPort.start_turn`` and surface turn-level outcomes."""
-
     def __init__(
         self,
         loop_port: LoopPort,

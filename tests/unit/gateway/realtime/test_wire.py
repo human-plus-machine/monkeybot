@@ -1,5 +1,3 @@
-"""Tests for the realtime WebSocket frame protocol."""
-
 from __future__ import annotations
 
 import json
@@ -59,7 +57,6 @@ def test_parse_close_frame() -> None:
 
 
 def test_parse_binary_raises() -> None:
-    """Binary frames are audio chunks and must be handled by the caller, not parsed."""
     with pytest.raises(ProtocolError, match="Binary frames"):
         parse_client_frame(b"\x00\x01\x02")
 
@@ -270,5 +267,4 @@ def test_tool_result_user_transcript_usage_hitl_roundtrip() -> None:
 
 def test_audio_duration_sec() -> None:
     fmt = AudioFormat(encoding="pcm_s16le", sample_rate_hz=24000, channels=1, frame_ms=200)
-    # 24000 samples/sec * 2 bytes = 48000 bytes/sec; 4800 bytes => 0.1s
     assert audio_duration_sec(b"\x00" * 4800, fmt) == pytest.approx(0.1)

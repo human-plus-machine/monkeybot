@@ -1,18 +1,4 @@
 # ruff: noqa: INP001 — example deployable class, not a package
-"""Vertex AI Agent Engine (Pattern C) — class with ``query`` for Reasoning Engine deployment.
-
-When you package this class for Agent Engine, Vertex calls ``query`` on each user request.
-Keyword arguments are forwarded from the platform (typical keys: ``message``, ``prompt``,
-``session_id``).
-
-Environment: same as ``examples/lambda/handler.py``.
-
-``hook_manager=None``: see ``examples/lambda/handler.py`` module docstring.
-
-``query`` is synchronous because many Reasoning Engine templates expect a blocking entry; it
-uses ``asyncio.run`` internally. If your deployment supports async handlers, you can replace
-this with a native ``async def query``.
-"""
 
 from __future__ import annotations
 
@@ -27,8 +13,6 @@ from monkeybot.core.workspace_layout import resolve_agent_workspace_root
 
 
 class MonkeybotReasoningEngine:
-    """Minimal Agent Engine adapter — copy into your deployment package."""
-
     def __init__(self) -> None:
         self._deps: HarnessDeps | None = None
 
@@ -74,5 +58,4 @@ class MonkeybotReasoningEngine:
         return {"ok": True, "session_id": session_id, "text": text}
 
     def query(self, **kwargs: Any) -> dict[str, Any]:
-        """Vertex Reasoning Engine entry — keyword args come from ``engine.query(...)``."""
         return asyncio.run(self._run_turn_async(**kwargs))

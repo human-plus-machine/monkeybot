@@ -1,5 +1,3 @@
-"""Resolve monkeybot.yaml for CLI commands."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,18 +11,12 @@ from monkeybot.core.layout import resolve_agent_root as _resolve_agent_root
 
 
 def resolve_agent_root(*, cwd: Path | None = None, config_path: Path | None = None) -> Path:
-    """Return the agent project root (directory containing monkeybot_config/ or .env)."""
     if cwd is not None:
         return cwd.expanduser().resolve()
     return _resolve_agent_root(config_path=config_path)
 
 
 def load_agent_dotenv(*, cwd: Path | None = None, config_path: Path | None = None) -> Path | None:
-    """Load ``.env`` from the agent root (``--cwd`` or parent of ``monkeybot_config``).
-
-    ``uv run`` sets the process cwd to the CLI package, so bare ``load_dotenv()`` misses
-    agent secrets. Existing environment variables are not overridden.
-    """
     root = resolve_agent_root(cwd=cwd, config_path=config_path)
     env_file = root / ".env"
     if env_file.is_file():
@@ -34,7 +26,6 @@ def load_agent_dotenv(*, cwd: Path | None = None, config_path: Path | None = Non
 
 
 def resolve_config(explicit: str | None, *, cwd: Path | None = None) -> Path | None:
-    """Resolve config path from --config flag or defaults."""
     if explicit:
         p = Path(explicit).expanduser()
         return p.resolve() if p.is_file() else None

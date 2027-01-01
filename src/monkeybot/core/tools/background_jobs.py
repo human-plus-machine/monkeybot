@@ -1,10 +1,3 @@
-"""In-process background command jobs shared by the terminal and sandbox executors.
-
-A job is a command that returns a handle immediately. Output is appended to a
-log file; tool results carry only a tail plus a byte cursor into that file.
-The registry caps how many jobs one executor may run at once.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -24,8 +17,6 @@ DEFAULT_MAX_JOB_SECONDS = 3300
 DEFAULT_RENEW_INTERVAL_SECONDS = 300
 DEFAULT_AWAIT_WAIT_SECONDS = 300
 DEFAULT_AWAIT_MAX_WAIT_SECONDS = 600
-# One await_command result never carries more than this many log bytes; the
-# model pages the rest by passing the returned cursor back in.
 OUTPUT_CHUNK_BYTES = 16 * 1024
 
 
@@ -37,16 +28,12 @@ class JobStatus(StrEnum):
 
 
 class JobNotFoundError(KeyError):
-    """No background job is registered under this id."""
-
     def __init__(self, job_id: str) -> None:
         self.job_id = job_id
         super().__init__(job_id)
 
 
 class JobCapExceededError(RuntimeError):
-    """The executor is already at its concurrent background-job cap."""
-
     def __init__(self, max_jobs: int) -> None:
         self.max_jobs = max_jobs
         super().__init__(
@@ -57,8 +44,6 @@ class JobCapExceededError(RuntimeError):
 
 @dataclass
 class BackgroundJob:
-    """One detached command owned by a single executor."""
-
     job_id: str
     command: str
     log_path: Path
@@ -73,8 +58,6 @@ class BackgroundJob:
 
 
 class JobRegistry:
-    """Per-executor job table. Not safe to share across executors."""
-
     def __init__(self, *, max_jobs: int) -> None:
         self.max_jobs = max(1, max_jobs)
         self._jobs: dict[str, BackgroundJob] = {}
@@ -106,12 +89,6 @@ def new_job_id() -> str:
 
 
 def clamp_job_timeout(requested: int, *, ceiling: int) -> tuple[int, bool]:
-    """Return ``(effective_timeout, hit_ceiling)``.
-
-    ``hit_ceiling`` is true when the caller's timeout is at or above the
-    configured job ceiling, so a kill at that limit is the platform max
-    rather than the caller's own shorter deadline.
-    """
     ceiling = max(1, ceiling)
     requested = max(1, requested)
     if requested >= ceiling:
@@ -147,13 +124,6 @@ def read_log_from(
     max_bytes: int = OUTPUT_CHUNK_BYTES,
     final: bool = False,
 ) -> tuple[str, int]:
-    """Return ``(new_text, new_cursor)`` for up to ``max_bytes`` after ``cursor``.
-
-    Reads only the requested window, so large logs are never loaded whole.
-    The returned cursor stops before a trailing partial UTF-8 sequence so the
-    next read decodes it intact; ``final`` (the writer is done) decodes it as
-    ``\ufffd`` instead, but only once the window reaches end of file.
-    """
     cursor = max(0, cursor)
     try:
         handle = path.open("rb")
@@ -185,7 +155,6 @@ def allocate_background_job(
     hit_ceiling: bool,
     log_dir: Path | None,
 ) -> BackgroundJob:
-    """Register a new running job with its log file path. Raises when at the cap."""
     job_id = new_job_id()
     directory = log_dir if log_dir is not None else Path(tempfile.mkdtemp(prefix="monkeybot-job-"))
     job = BackgroundJob(
@@ -210,7 +179,6 @@ def format_running_jobs(jobs: Sequence[Any]) -> str:
 
 
 def jobs_still_running_note(jobs: Sequence[Any]) -> str:
-    """Harness note injected when the model tries to finish with jobs running."""
     count = len(jobs)
     noun = "job" if count == 1 else "jobs"
     return (
@@ -222,7 +190,6 @@ def jobs_still_running_note(jobs: Sequence[Any]) -> str:
 
 
 def jobs_check_failed_error() -> str:
-    """Turn-end error when the harness cannot tell whether jobs are still running."""
     return "Could not check background jobs. Ending the turn kills any that are still running."
 
 
@@ -248,11 +215,6 @@ async def poll_background_job(
     wait_seconds: float,
     cursor: int,
 ) -> dict[str, Any]:
-    """Block until ``job_id`` leaves ``running`` or ``wait_seconds`` elapses.
-
-    Uses ``wait_until_settled`` when the executor has one (local subprocesses)
-    and otherwise polls ``get_status`` every two seconds (remote sandboxes).
-    """
     loop = asyncio.get_running_loop()
     deadline = loop.time() + max(0.0, wait_seconds)
     while True:

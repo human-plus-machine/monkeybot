@@ -1,5 +1,3 @@
-"""Tests for attachment freeze after turn completion."""
-
 from __future__ import annotations
 
 import pytest

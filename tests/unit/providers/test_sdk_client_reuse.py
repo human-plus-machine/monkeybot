@@ -1,5 +1,3 @@
-"""One SDK HTTP client per endpoint, with the model and affinity header per request."""
-
 from __future__ import annotations
 
 import asyncio
@@ -263,12 +261,6 @@ class _LocalOkHandler(BaseHTTPRequestHandler):
 
 
 def test_cached_client_is_not_reused_after_its_event_loop_closes() -> None:
-    """A client bound to a finished ``asyncio.run`` must not be handed out again.
-
-    google-genai uses ``aiohttp.ClientSession`` for async calls when aiohttp is
-    installed. Reusing that session after ``asyncio.run`` has closed the loop
-    raises ``RuntimeError('Event loop is closed')`` (aiohttp 3.14.1).
-    """
     server = HTTPServer(("127.0.0.1", 0), _LocalOkHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -305,12 +297,6 @@ def test_cached_client_is_not_reused_after_its_event_loop_closes() -> None:
 
 
 def test_clear_sdk_clients_closes_openai_and_genai_clients() -> None:
-    """``clear_sdk_clients`` must close cached HTTP pools.
-
-    OpenAI and Anthropic expose ``async def close`` (``AsyncAPIClient.close``
-    awaits the httpx client's ``aclose``). google-genai's async pool is
-    ``Client.aclose``; its sync ``Client.close`` does not close that pool.
-    """
 
     class _OpenAIShape:
         def __init__(self) -> None:
@@ -419,12 +405,6 @@ def _install_genai(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_openai_and_claude_cache_keys_follow_sdk_endpoint_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The OpenAI and Anthropic SDKs read these at construction time.
-
-    Confirmed in the installed SDKs: ``OPENAI_BASE_URL``, ``OPENAI_ORG_ID``,
-    and ``OPENAI_PROJECT_ID`` (openai/_client.py) and ``ANTHROPIC_BASE_URL``
-    plus ``ANTHROPIC_AUTH_TOKEN`` (anthropic/_client.py).
-    """
     seen = _install_openai(monkeypatch)
     monkeypatch.delenv("OPENAI_ORG_ID", raising=False)
     monkeypatch.delenv("OPENAI_PROJECT_ID", raising=False)
@@ -469,10 +449,6 @@ async def test_openai_and_claude_cache_keys_follow_sdk_endpoint_env(
     async for _event in claude.stream([Message.text("user", "hi")], [], model="claude-sonnet-4-5"):
         pass
     assert len(constructed) == 3
-
-
-# Review follow-up on PR 300. Error text is CPython's own: ``asyncio`` raises
-# ``RuntimeError('Event loop is closed')`` from ``BaseEventLoop._check_closed``.
 
 
 def _cached_slot_count() -> int:
@@ -524,7 +500,6 @@ async def test_rotated_credentials_do_not_grow_the_cache(
 
 @pytest.mark.asyncio
 async def test_a_limit_of_one_still_evicts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``mine[-0:]`` is the whole list, so a limit of 1 must not use that slice."""
     monkeypatch.setattr(_sdk_client, "_MAX_CLIENTS_PER_KEY", 1)
     for n in range(3):
         cached_sdk_client(("limit-one",), object, fingerprint=(f"key-{n}",))
@@ -536,8 +511,6 @@ async def test_a_limit_of_one_still_evicts(monkeypatch: pytest.MonkeyPatch) -> N
 async def test_bedrock_client_follows_the_bearer_token_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``AsyncAnthropicBedrock`` reads ``AWS_BEARER_TOKEN_BEDROCK`` and
-    ``ANTHROPIC_BEDROCK_BASE_URL`` in its constructor (anthropic 0.102.0)."""
     from monkeybot.providers.bedrock import BedrockProvider
 
     constructed: list[object] = []
@@ -559,7 +532,6 @@ async def test_bedrock_client_follows_the_bearer_token_env(
 
 @pytest.mark.asyncio
 async def test_sync_callers_get_an_uncached_client() -> None:
-    """A client built with no running loop is not handed to later ``asyncio.run`` calls."""
 
     def build() -> object:
         return cached_sdk_client(("sync-built",), object)
@@ -575,8 +547,6 @@ async def test_sync_callers_get_an_uncached_client() -> None:
 async def test_openai_compat_client_follows_openai_org_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``AsyncOpenAI(base_url=..., api_key=...)`` still reads ``OPENAI_ORG_ID`` and
-    ``OPENAI_PROJECT_ID`` (openai 2.36.0)."""
     seen = _install_openai(monkeypatch)
     monkeypatch.delenv("OPENAI_ORG_ID", raising=False)
     await _drain_compat("compat-key")
@@ -587,7 +557,6 @@ async def test_openai_compat_client_follows_openai_org_env(
 
 
 def test_building_a_client_does_not_block_other_threads() -> None:
-    """A slow constructor (``google.auth.default`` on GCE) must not hold the cache lock."""
     started = threading.Event()
     release = threading.Event()
     other_done = threading.Event()
@@ -611,7 +580,6 @@ def test_building_a_client_does_not_block_other_threads() -> None:
             )
         )
         threads[1].start()
-        # Well under the slow constructor's 30s, well over a loaded CI thread start.
         assert other_done.wait(10), "fast lookup waited on the slow constructor"
     finally:
         release.set()
@@ -642,8 +610,6 @@ async def test_clear_sdk_clients_refuses_to_orphan_clients_on_a_running_loop() -
 async def test_any_sdk_env_var_change_rebuilds_the_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both SDKs read ``*_CUSTOM_HEADERS`` in their constructors (openai 2.36.0,
-    anthropic 0.102.0); no call site listed it."""
     seen = _install_openai(monkeypatch)
     monkeypatch.delenv("OPENAI_CUSTOM_HEADERS", raising=False)
     provider = OpenAIProvider()
@@ -662,9 +628,6 @@ async def test_any_sdk_env_var_change_rebuilds_the_client(
     async for _event in claude.stream([Message.text("user", "hi")], [], model="claude-sonnet-4-5"):
         pass
     assert len(constructed) == 2
-
-
-# Re-review follow-up on PR 300.
 
 
 def _install_counting_genai(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -687,8 +650,6 @@ def _install_counting_genai(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, A
 async def test_gemini_clients_follow_the_env_google_genai_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """google-genai 1.75.0 reads ``GOOGLE_GENAI_USE_VERTEXAI`` and
-    ``GOOGLE_CLOUD_PROJECT`` / ``GOOGLE_CLOUD_LOCATION`` in ``Client.__init__``."""
     constructed = _install_counting_genai(monkeypatch)
     monkeypatch.delenv("GOOGLE_GENAI_USE_VERTEXAI", raising=False)
     monkeypatch.setenv("VERTEX_AI_PROJECT_ID", "proj")
@@ -710,7 +671,6 @@ async def test_gemini_clients_follow_the_env_google_genai_reads(
 async def test_two_keys_on_one_endpoint_keep_their_own_clients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After a GEMINI_API_KEY rotation, sessions built before it still hold the old key."""
     constructed = _install_counting_genai(monkeypatch)
     old = GeminiProvider(api_key="studio-key-old")
     new = GeminiProvider(api_key="studio-key-new")
@@ -725,7 +685,6 @@ async def test_two_keys_on_one_endpoint_keep_their_own_clients(
 async def test_vertex_claude_client_follows_its_base_url_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``AsyncAnthropicVertex`` reads ``ANTHROPIC_VERTEX_BASE_URL`` (anthropic 0.102.0)."""
     from monkeybot.providers.vertex_claude import VertexClaudeProvider
 
     constructed: list[dict[str, Any]] = []
@@ -748,7 +707,6 @@ async def test_vertex_claude_client_follows_its_base_url_env(
 async def test_bedrock_client_follows_its_base_url_env(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``AsyncAnthropicBedrock`` reads ``ANTHROPIC_BEDROCK_BASE_URL`` (anthropic 0.102.0)."""
     from monkeybot.providers.bedrock import BedrockProvider
 
     monkeypatch.setattr("anthropic.AsyncAnthropicBedrock", lambda **_kwargs: object())

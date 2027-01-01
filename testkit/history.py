@@ -1,5 +1,3 @@
-"""In-memory history doubles shared by loop tests."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import Message
@@ -33,11 +31,6 @@ class FakeHistory:
 
 
 class HookFakeHistory:
-    """``test_loop_hooks`` copy. Ignores ``limit`` and does not record resets.
-
-    Not merged with ``FakeHistory`` (D7): ``load(..., limit=n)`` still returns every row.
-    """
-
     def __init__(self) -> None:
         self.rows: list[Message] = []
 

@@ -1,5 +1,3 @@
-"""Tests for Story 5 pending UI response POST endpoints and bus wait helpers."""
-
 from __future__ import annotations
 
 import asyncio
@@ -234,7 +232,6 @@ async def test_cancel_post_sets_turn_cancel_event_before_abandoning(
     client: AsyncClient,
     registry: SessionRegistry,
 ) -> None:
-    """POST /cancel must set the bound Event in the same sync block as future cancel."""
     cr = await client.post("/sessions", json={})
     sid = cr.json()["session_id"]
     bus = registry.get(sid)

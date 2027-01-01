@@ -1,5 +1,3 @@
-"""Resolve attachmentRef blocks to Image/File/Text for provider calls."""
-
 from __future__ import annotations
 
 import base64
@@ -35,18 +33,14 @@ _PreviewBucket = OrderedDict[_PreviewKey, tuple[bytes, str]]
 _preview_cache: weakref.WeakKeyDictionary[object, _PreviewBucket] = weakref.WeakKeyDictionary()
 _preview_cache_lock = threading.Lock()
 
-# One request resolves the same attachment on every convert. The key is the
-# attachment, the mime the ref declared, and the preview caps in force.
 MediaMemoKey = tuple[str, str, int, int]
 MediaMemo = dict[MediaMemoKey, Image | File | Text]
 
 
-class AttachmentResolveError(MonkeybotError):
-    """Failed to load attachment bytes for provider resolution."""
+class AttachmentResolveError(MonkeybotError): ...
 
 
 def _preview_bucket(store: AttachmentStore, *, create: bool) -> _PreviewBucket | None:
-    """Bucket for *store*, or None for stores that cannot be weak-referenced or hashed."""
     try:
         bucket = _preview_cache.get(store)
         if bucket is None and create:
@@ -111,7 +105,6 @@ def _cached_preview(
     if found is not None:
         return found
 
-    # Encoding stays outside the lock.
     value = make_provider_preview(
         raw,
         mime,
@@ -167,8 +160,6 @@ def _ref_to_media(
         if cached_block is not None:
             return cached_block
 
-    # A preview cached for this attachment is the bytes the provider will see.
-    # Reading the original first would repeat the disk read on every convert.
     if hinted in IMAGE_MIME_TYPES:
         preview = _lookup_preview(store, session_id, ref.attachment_id, hinted)
         if preview is not None:

@@ -1,9 +1,3 @@
-"""Shared tool-arg hints and collapsed titles for CLI display and chat-history wire.
-
-Keeps the CLI and ``messages_to_wire`` on one hint/title implementation so
-titles like ``Shell  ls`` do not drift between surfaces.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -31,7 +25,6 @@ def truncate_subagent_hint(text: str) -> str:
 
 
 def tool_hint(args: dict[str, object]) -> str:
-    """Summary of tool args for status lines and wire titles."""
     try:
         argv = coerce_run_command_argv(args.get("argv"))
     except ValueError as e:
@@ -83,7 +76,6 @@ def task_hint(args: dict[str, object]) -> str:
 
 
 def resolve_tool_hint(tool: str, label: str, args: dict[str, object]) -> str:
-    """Shared hint used by collapsed titles and plain-path display."""
     if tool == "task":
         hint = task_hint(args)
         if not hint and label.strip() and label.strip() != tool:
@@ -96,7 +88,6 @@ def resolve_tool_hint(tool: str, label: str, args: dict[str, object]) -> str:
 
 
 def tool_collapsed_title(tool: str, label: str, args: dict[str, object]) -> str:
-    """Short Cursor/Claude-style title: ``Shell  git status``."""
     hint = resolve_tool_hint(tool, label, args)
     if tool == "task":
         base = task_subagent_label(args)
@@ -109,7 +100,6 @@ def tool_collapsed_title(tool: str, label: str, args: dict[str, object]) -> str:
 
 
 def truncate_detail(text: str, max_chars: int = DETAIL_MAX) -> str:
-    """Cap long tool args/results for chat-history wire and expand bodies."""
     if len(text) <= max_chars:
         return text
     return text[:max_chars] + "…"
@@ -118,7 +108,6 @@ def truncate_detail(text: str, max_chars: int = DETAIL_MAX) -> str:
 def truncate_wire_args(
     args: dict[str, object], *, max_chars: int = DETAIL_MAX
 ) -> dict[str, object]:
-    """Return a shallow copy with oversize string values truncated."""
     out: dict[str, object] = {}
     for key, val in args.items():
         if isinstance(val, str) and len(val) > max_chars:

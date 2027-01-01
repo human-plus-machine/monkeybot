@@ -1,5 +1,3 @@
-"""Amazon S3 :class:`WorkspaceStorage` (``boto3``)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +11,6 @@ _log = logging.getLogger(__name__)
 
 
 class S3WorkspaceStorage:
-    """Object-prefix layout: ``s3://bucket/{prefix}/{path}``."""
-
     def __init__(self, bucket: str, prefix: str = "") -> None:
         import boto3
 

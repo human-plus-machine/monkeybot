@@ -1,5 +1,3 @@
-"""Site playbook list/read/write/run."""
-
 from __future__ import annotations
 
 import logging

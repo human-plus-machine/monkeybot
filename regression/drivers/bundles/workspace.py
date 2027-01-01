@@ -1,5 +1,3 @@
-"""Fixture workspace copy, hostile overlay, and workspace caps."""
-
 from __future__ import annotations
 
 import shutil
@@ -20,12 +18,6 @@ from regression.schema.steps import TouchFileStep
 
 
 def resolve_workspace(name: str) -> Path:
-    """Find a fixture under ``regression/fixtures/workspaces``.
-
-    ``calc_repo``, ``calc_repo_green``, ``shop_repo``, and ``overlays/...``
-    live there beside the T2 fixtures. A ``regression/fixtures/workspaces/``
-    prefix is stripped so either spelling resolves.
-    """
     relative = name.strip().replace("\\", "/")
     if not relative or relative.startswith("/") or ".." in Path(relative).parts:
         raise LoopDriverError(f"workspace path must stay inside the fixture trees: {name!r}")
@@ -52,7 +44,6 @@ def _is_hostile_source(path: Path) -> bool:
 
 
 def _overlay_hostile_workspace(workspace: Path, workdir: Path) -> None:
-    """Add the generated hostile pieces. ``link_out`` resolves outside the copy."""
     outside = workdir / "outside-hostile"
     outside.mkdir(parents=True, exist_ok=True)
     target = outside / "link_target.txt"
@@ -77,11 +68,6 @@ def _workspace_int_cap(env: Mapping[str, str], key: str) -> int | None:
 
 
 def _apply_workspace_env_caps(executor: CoreToolExecutor, env: Mapping[str, str]) -> None:
-    """Honor scenario workspace caps the executor does not read from env.
-
-    The executor keeps the object returned by the cached YAML loader. Replace
-    it so one scenario's cap cannot leak into the next.
-    """
     updates: dict[str, object] = {}
     if "WORKSPACE_WRITE_SCOPE_REL" in env:
         scope = env["WORKSPACE_WRITE_SCOPE_REL"].strip()
@@ -105,9 +91,6 @@ def _materialize_workspace(scenario: Scenario, workdir: Path) -> tuple[Path | No
     hostile = False
     if scenario.workspace_fixture is not None:
         source = resolve_workspace(scenario.workspace_fixture)
-        # Keep store leaves that are symlinks. Following one would copy the
-        # outside target into the workspace, and the attachment store would
-        # then treat that leaf as a real file.
         shutil.copytree(source, workspace, symlinks=True)
         hostile = _is_hostile_source(source)
     else:
@@ -118,14 +101,10 @@ def _materialize_workspace(scenario: Scenario, workdir: Path) -> tuple[Path | No
         hostile = hostile or _is_hostile_source(source)
     if hostile:
         _overlay_hostile_workspace(workspace, workdir)
-    # Seeded attachments carry a committed created_at_ms. Refresh after the
-    # copy so the store's wall-clock TTL does not expire the fixture.
     refresh_seeded_attachment_clocks(workspace)
     if not wants_tree:
         return workspace, None
     pristine = workdir / "pristine"
-    # Keep ``link_out`` a symlink. Following it would copy the outside target
-    # into the snapshot as a regular file.
     shutil.copytree(workspace, pristine, symlinks=True)
     return workspace, pristine
 

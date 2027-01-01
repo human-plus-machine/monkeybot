@@ -1,5 +1,3 @@
-"""Safe repo-scoped read / write / replace / glob / grep for workspace API and agent tools."""
-
 from __future__ import annotations
 
 import fnmatch
@@ -32,7 +30,6 @@ from monkeybot.core.tools.text_normalize import normalize_unicode_punctuation
 
 logger = logging.getLogger(__name__)
 
-# Directories skipped when walking for grep: noisy, large, or not source content.
 _GREP_IGNORE_DIRS = frozenset(
     {
         ".git",
@@ -59,25 +56,16 @@ _GREP_IGNORE_DIRS = frozenset(
 _GLOB_MAGIC_RE = re.compile(r"[*?\[]")
 
 
-class _GlobTimeout(Exception):
-    """Raised inside ``_iter_glob`` when the wall-clock budget is spent."""
+class _GlobTimeout(Exception): ...
 
 
 _GREP_MAX_CONTEXT = 3
 _GREP_SKIPPED_PATHS_CAP = 20
 
-# Wall-clock budget for the optional ripgrep accelerator. On expiry we fail closed
-# (incomplete_scan) instead of falling back to an unbounded Python walk.
 _RG_TIMEOUT_SEC = 120
 
 
 def _raise_if_cancelled() -> None:
-    """Stop a walk when the calling task has been cancelled.
-
-    A worker thread cannot be cancelled from outside. The executor sets the
-    flag and kills any ripgrep child; the walk checks too, so a cancelled
-    grep does not fall through to the Python walker in an abandoned thread.
-    """
     cancel = current_cancel()
     if cancel is not None and cancel.cancelled():
         raise FsCancelledError()
@@ -89,13 +77,6 @@ def _spawn_rg(
     cwd: str,
     timeout: float,
 ) -> subprocess.CompletedProcess[str]:
-    """Run one ripgrep command, killing it if this file-tool call is cancelled.
-
-    Same contract as ``subprocess.run(..., capture_output=True, text=True)``:
-    exit codes are left for the caller, and a timeout raises
-    ``subprocess.TimeoutExpired`` after the child has been killed. A cancel
-    raises :class:`FsCancelledError` instead, including when it races the timeout.
-    """
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -128,14 +109,10 @@ def _spawn_rg(
     )
 
 
-# One-level or nested ``{a,b}`` groups in filename globs (fnmatch has no brace expansion).
 _BRACE_GLOB_RE = re.compile(r"\{([^{}]+)\}")
-# Python ``re`` features that the Rust regex crate (ripgrep) does not support.
 _RG_UNSUPPORTED_RE = re.compile(r"\(\?[=!<]|\\[1-9]|\(\?P=|\\g<")
 
 
-# Appended when a single line exceeds the whole char budget and had to be cut
-# mid-line; the remainder is not reachable via ``offset``.
 _LINE_SLICED_MARKER = " …[line cut at char budget]"
 
 
@@ -217,13 +194,6 @@ class GrepResult(TypedDict):
 
 @dataclass
 class WorkspaceSettings:
-    """Defaults for workspace file limits (YAML via callers, or pass explicit settings).
-
-    The agent path always supplies YAML-derived settings, so these defaults only
-    serve non-agent callers such as the gateway file-viewer endpoints, which are
-    not bound by any model context window and keep the historic generous limits.
-    """
-
     WORKSPACE_READ_MAX_LINES: int = 50_000
     WORKSPACE_READ_DEFAULT_LINES: int = 20_000
     WORKSPACE_WRITE_MAX_BYTES: int = 8_000_000
@@ -232,24 +202,13 @@ class WorkspaceSettings:
     WORKSPACE_GREP_MAX_MATCHES: int = 500
     WORKSPACE_GREP_MAX_FILES: int = 5000
     WORKSPACE_GREP_MAX_FILE_BYTES: int = 512_000
-    # If set (repo-relative POSIX prefix, no leading slash), write_file / replace_in_file
-    # only allow paths under repo_root / this prefix (e.g. sync-backed agent memory).
     WORKSPACE_WRITE_SCOPE_REL: str | None = None
 
 
-# Agent ``read_file`` default when ``limit`` is omitted (harness-fixed; not YAML/env).
-# Gateway file-viewer keeps the generous ``WorkspaceSettings`` default above.
 AGENT_READ_DEFAULT_LINES = 2000
 
 
 def expand_user_path(raw: str) -> Path:
-    """``raw`` with ``~``/``~/...`` expanded against ``Path.home()``, then resolved.
-
-    The same expansion the path-grant inspector and the jail use
-    (``computer.safety.expand_user_tilde``), so every boundary sees one canonical
-    path. ``~someone`` and other unsupported forms are an invalid path, never a
-    cwd-relative one.
-    """
     from monkeybot.computer.safety import expand_user_tilde
 
     try:
@@ -261,7 +220,6 @@ def expand_user_path(raw: str) -> Path:
 
 
 def _grant_roots(roots: Iterable[Path | str]) -> tuple[Path, ...]:
-    """Resolved, de-duplicated grant folders; an entry that cannot be resolved is dropped."""
     out: list[Path] = []
     for raw in roots:
         try:
@@ -272,8 +230,6 @@ def _grant_roots(roots: Iterable[Path | str]) -> tuple[Path, ...]:
 
 
 class WorkspaceError(Exception):
-    """Logical error for workspace operations (maps to HTTP 400)."""
-
     def __init__(
         self,
         message: str,
@@ -286,7 +242,6 @@ class WorkspaceError(Exception):
 
 
 def _coerce_workspace_settings(settings: object | None) -> WorkspaceSettings:
-    """Accept WorkspaceSettings, any object with same attribute names, or None."""
     if settings is None:
         return WorkspaceSettings()
     if isinstance(settings, WorkspaceSettings):
@@ -310,11 +265,6 @@ def _coerce_workspace_settings(settings: object | None) -> WorkspaceSettings:
 
 
 def _expand_file_glob(pattern: str) -> list[str]:
-    """Expand ``{a,b}`` groups in a filename glob into concrete fnmatch patterns.
-
-    Raises :class:`WorkspaceError` on unbalanced braces or empty alternatives so
-    callers never silently match zero files from a malformed glob.
-    """
     if pattern.count("{") != pattern.count("}"):
         raise WorkspaceError(
             f"Unbalanced braces in file_glob: {pattern!r}",
@@ -349,7 +299,6 @@ def _expand_file_glob(pattern: str) -> list[str]:
 
 
 def _normalize_file_globs(file_glob: str | list[str] | None) -> list[str] | None:
-    """Normalize ``file_glob`` to a list of fnmatch patterns, or ``None`` for no filter."""
     if file_glob is None:
         return None
     if isinstance(file_glob, str):
@@ -381,7 +330,6 @@ def _normalize_file_globs(file_glob: str | list[str] | None) -> list[str] | None
 
 
 def _compile_path_glob(pattern: str) -> re.Pattern[str]:
-    """Compile a path glob where ``*``/``?`` do not cross ``/`` and ``**`` does."""
     parts: list[str] = []
     i = 0
     n = len(pattern)
@@ -405,12 +353,6 @@ def _compile_path_glob(pattern: str) -> re.Pattern[str]:
 
 
 def _path_matches_globs(rel_path: str, globs: list[str] | None) -> bool:
-    """Match ``file_glob`` with ripgrep/gitignore-like rules.
-
-    Patterns without ``/`` match the basename in any directory (so ``*.py`` and
-    ``test_*.py`` work under nested folders). Patterns that contain ``/`` match
-    the workspace-relative path, with ``**`` spanning directories.
-    """
     if globs is None:
         return True
     path = rel_path.replace("\\", "/").removeprefix("./")
@@ -433,18 +375,11 @@ def _grep_incomplete(
     unreadable: list[str],
     max_file_bytes: int,
 ) -> GrepIncomplete | None:
-    """Partial-scan notice, or ``None`` when every text candidate was searched.
-
-    Binary files are not counted. A binary file cannot hold a text match, so
-    skipping one hides nothing and must not mark the scan incomplete.
-    """
     if not hit_max_files and not oversized and not unreadable:
         return None
     skipped = sorted([*oversized, *unreadable])
     shown = skipped[:_GREP_SKIPPED_PATHS_CAP]
     if hit_max_files:
-        # The walk stopped at the cap. Skip counts are still reported, but the
-        # reason the rest of the tree was not searched is the cap.
         stop_reason = "max_files"
         hint = (
             f"Stopped after {max_files} files. Matches above are real, but an empty "
@@ -469,7 +404,6 @@ def _grep_incomplete(
 
 
 def _grep_classify(fp: Path, max_file_bytes: int) -> tuple[str, bytes | None]:
-    """Classify a candidate as ``ok`` / ``oversized`` / ``binary`` / ``unreadable``."""
     try:
         st = fp.stat()
     except OSError:
@@ -490,15 +424,12 @@ def _utf8_byte_offsets_to_char_offsets(
     byte_start: int,
     byte_end: int | None = None,
 ) -> tuple[int, int | None]:
-    """Map ripgrep UTF-8 byte offsets into Unicode character indices for *text*."""
     encoded = text.encode("utf-8")
 
     def _clamp_boundary(pos: int) -> int:
         pos = max(0, min(pos, len(encoded)))
-        # Exclusive end at ``len(encoded)`` is already a valid boundary.
         if pos >= len(encoded):
             return len(encoded)
-        # Step back if *pos* lands mid multi-byte sequence.
         while pos > 0 and (encoded[pos] & 0xC0) == 0x80:
             pos -= 1
         return pos
@@ -526,10 +457,6 @@ def snippet_around(
     context: int = _SNIPPET_CONTEXT_LINES,
     max_lines: int = _SNIPPET_MAX_LINES,
 ) -> str:
-    """Numbered excerpt of ``text`` covering ``first_line..last_line`` (1-based) ± ``context``.
-
-    Uses the same ``{n:>6}|line`` numbering as ``read_file`` so the model can quote it back.
-    """
     lines = text.splitlines()
     total = len(lines)
     if total == 0:
@@ -547,12 +474,6 @@ def snippet_around(
 
 
 def changed_line_range(old: str, new: str) -> tuple[int, int]:
-    """1-based ``(first, last)`` line range of ``new`` that differs from ``old``.
-
-    Common leading and trailing lines are trimmed; a pure deletion yields the line at the
-    deletion point. When only line endings / the final newline differ (identical line lists),
-    points at the last line.
-    """
     old_lines = old.splitlines()
     new_lines = new.splitlines()
     if old_lines == new_lines:
@@ -578,7 +499,6 @@ def _attach_grep_context(
     line_at: Callable[[int], str | None],
     context: int,
 ) -> None:
-    """Add ``before`` / ``after`` neighbour lines (clipped) around ``match["line"]``."""
     line_no = match["line"]
     before = [line_at(n) for n in range(max(1, line_no - context), line_no)]
     after = [line_at(n) for n in range(line_no + 1, line_no + context + 1)]
@@ -597,13 +517,6 @@ def _clip_grep_match_line(
     *,
     max_chars: int = 2000,
 ) -> str:
-    """Clip a long grep hit so the match remains visible in the preview.
-
-    Short lines are returned unchanged. When ``match_start`` is missing, falls
-    back to a prefix clip (historical behavior). Otherwise centers a window on
-    ``[match_start, match_end)``, keeping the full match when it fits, and marks
-    truncation with leading/trailing ``…`` while staying within ``max_chars``.
-    """
     if max_chars <= 0:
         return ""
     if len(line) <= max_chars:
@@ -625,7 +538,6 @@ def _clip_grep_match_line(
             parts.append(ellipsis)
         return "".join(parts)
 
-    # Match longer than the budget: keep as much of the match as possible.
     if match_len >= max_chars:
         need_lead = start > 0
         budget = max_chars - (1 if need_lead else 0)
@@ -636,7 +548,6 @@ def _clip_grep_match_line(
             chunk_end = start + max(0, budget)
         return _assemble(start, chunk_end)
 
-    # Match fits: center context around it, refining ellipsis costs.
     need_lead = start > 0
     need_trail = end < len(line)
     win_start = start
@@ -675,12 +586,10 @@ def _clip_grep_match_line(
 
 
 def _regex_needs_python_engine(pattern: str) -> bool:
-    """True when ``pattern`` uses Python ``re`` features unsupported by ripgrep."""
     return _RG_UNSUPPORTED_RE.search(pattern) is not None
 
 
 def _is_disproportionate_match(search: str, old_string: str) -> bool:
-    """Reject fuzzy spans that are much larger than the caller's old_string."""
     old_lines = old_string.split("\n")
     search_lines = search.split("\n")
     old_n = len(old_lines)
@@ -768,7 +677,6 @@ def _indentation_flexible_spans(content: str, find: str) -> list[tuple[int, int]
 
 
 def _unicode_normalized_spans(content: str, find: str) -> list[tuple[int, int]]:
-    """Match after stripping and mapping smart quotes/dashes (shared with apply_patch)."""
     original_lines = content.split("\n")
     search_lines = find.split("\n")
     if search_lines and search_lines[-1] == "":
@@ -796,7 +704,6 @@ def _find_replace_span(
     *,
     replace_all: bool,
 ) -> tuple[list[tuple[int, int]], str]:
-    """Return (spans, match_mode). Raises :class:`WorkspaceError` if missing or ambiguous."""
     exact = _collect_exact_spans(text, old_string)
     if exact:
         if len(exact) > 1 and not replace_all:
@@ -838,7 +745,6 @@ def _apply_replace_spans(
     spans: list[tuple[int, int]],
     new_string: str,
 ) -> str:
-    """Apply replacements from end to start so offsets stay valid."""
     out = text
     for start, end in sorted(spans, key=lambda s: s[0], reverse=True):
         out = out[:start] + new_string + out[end:]
@@ -846,8 +752,6 @@ def _apply_replace_spans(
 
 
 class WorkspaceFileService:
-    """Virtual workspace paths with a separately mounted read-only ``skills/`` root."""
-
     def __init__(
         self,
         repo_root: Path,
@@ -876,34 +780,14 @@ class WorkspaceFileService:
             self._links_store = LinkedRootsStore(default_links_file())
         else:
             self._links_store = LinkedRootsStore(None)
-        # Folders the user has explicitly granted read access to outside the
-        # workspace (Settings > Privacy & access, or an in-chat approval —
-        # see core/tools/path_grant_inspector.py). Read-only, by construction:
-        # nothing here ever reaches require_writable_path / _resolve_under_root,
-        # so a grant can never widen what write_file/replace_in_file can touch.
         self._extra_read_roots: tuple[Path, ...] = _grant_roots(extra_read_roots or ())
         self._extra_write_roots: tuple[Path, ...] = _grant_roots(extra_write_roots or ())
         self._settings = _coerce_workspace_settings(settings)
 
     def sync_extra_read_roots(self, roots: Iterable[Path | str]) -> None:
-        """Replace the granted-folder set with ``roots``.
-
-        ``CoreToolExecutor`` calls :meth:`with_read_roots` per file-tool call
-        instead of mutating the shared service, so a grant approved mid-
-        session takes effect on the next call and a scan already running
-        keeps the roots it started with.
-
-        Assigns rather than merges: a grant revoked in Settings must stop
-        being readable on the very next call too. The realtime path builds
-        one call per assistant boundary against a per-connection
-        ``TurnContext`` (unlike the per-turn executor whose lifetime already
-        bounds a stale grant), so a merge-only ``sync`` would let an "Allow
-        once" survive an entire voice session after the user revoked it.
-        """
         self._extra_read_roots = _grant_roots(roots)
 
     def sync_extra_write_roots(self, roots: Iterable[Path | str]) -> None:
-        """Replace the granted write-folder set with ``roots``."""
         self._extra_write_roots = _grant_roots(roots)
 
     def with_read_roots(
@@ -912,12 +796,6 @@ class WorkspaceFileService:
         *,
         write_roots: Iterable[Path | str] | None = None,
     ) -> WorkspaceFileService:
-        """A copy of this service whose granted read roots are exactly ``roots``.
-
-        Parallel file tools each scan through their own copy. A grant revoked
-        on a later call replaces the roots on that call's copy only, so it
-        cannot widen a scan that is already running.
-        """
         clone = copy(self)
         clone.sync_extra_read_roots(roots)
         clone.sync_extra_write_roots(write_roots or ())
@@ -947,7 +825,6 @@ class WorkspaceFileService:
 
     @staticmethod
     def _normalize_rel_segments(rel: str, *, label: str) -> tuple[str, ...]:
-        """Split a repo-relative path, normalize ``.`` / ``..``, forbid absolute paths."""
         stack: list[str] = []
         for part in rel.replace("\\", "/").split("/"):
             if not part or part == ".":
@@ -967,7 +844,6 @@ class WorkspaceFileService:
         if segments[:1] == ("skills",) and self._skills_root is not None:
             return self._skills_root, segments[1:]
         if segments[:1] == ("artifacts",) and self._artifacts_root is not None:
-            # `artifacts/` is a mounted extra-root, same as `skills/` above.
             return self._artifacts_root, segments[1:]
         if segments:
             link = self._links_store.by_name().get(segments[0])
@@ -1021,15 +897,6 @@ class WorkspaceFileService:
             raise WorkspaceError("skills are read-only", code="skills_read_only")
 
     def _final_symlink(self, s: str) -> Path | None:
-        """``s`` (absolute or ``~``) when its last component is a symlink, with the
-        parent resolved but the link itself left in place; else ``None``.
-
-        ``expand_user_path`` resolves the whole path, so for an absolute path the
-        link is already gone by the time the grant check runs. A workspace-relative
-        path keeps it (``_assert_realpath_under`` returns the unresolved path);
-        ``delete_file`` needs the same for absolute paths so it removes the link and
-        not whatever it points at.
-        """
         from monkeybot.computer.safety import expand_user_tilde
 
         lexical = expand_user_tilde(s)
@@ -1041,12 +908,6 @@ class WorkspaceFileService:
     def _resolve_write_path(
         self, rel: str, *, label: str = "path", keep_final_symlink: bool = False
     ) -> Path:
-        """Writable path: workspace (including an absolute in-workspace path) or a write grant.
-
-        ``keep_final_symlink`` returns an absolute path's own symlink rather than its
-        target (for ``delete_file``). The target must still pass every check, and the
-        link must itself sit in the workspace or a write grant.
-        """
         if rel is None or not str(rel).strip():
             raise WorkspaceError(f"{label} is required", code="missing_path")
         s = str(rel).strip().replace("\\", "/")
@@ -1054,7 +915,7 @@ class WorkspaceFileService:
             candidate = expand_user_path(s)
             link = self._final_symlink(s) if keep_final_symlink else None
             if link is not None:
-                self._resolve_write_path(str(candidate), label=label)  # target: same checks
+                self._resolve_write_path(str(candidate), label=label)
                 parent = link.parent
                 if not (
                     parent == self._root
@@ -1088,7 +949,6 @@ class WorkspaceFileService:
         return self._resolve_under_root(s, label=label)
 
     def require_writable_path(self, rel: str, *, keep_final_symlink: bool = False) -> Path:
-        """Validate a virtual path is writable and return its safe physical path."""
         self._require_writable_path(rel)
         fp = self._resolve_write_path(rel, keep_final_symlink=keep_final_symlink)
         if fp == self._root or self._is_under(fp, self._root):
@@ -1107,7 +967,6 @@ class WorkspaceFileService:
         return self._join_under_root(segs, label=label)
 
     def resolve_workspace_path(self, rel: str, *, label: str = "path") -> Path:
-        """Public path preflight: repo-relative → absolute path under the workspace root."""
         return self._resolve_under_root(rel, label=label)
 
     @staticmethod
@@ -1119,7 +978,6 @@ class WorkspaceFileService:
         return True
 
     def _mounted_read_root(self, path: Path) -> Path | None:
-        """Workspace, skills, or artifacts root that already contains ``path``."""
         for root in (self._root, self._skills_root, self._artifacts_root):
             if root is not None and (path == root or self._is_under(path, root)):
                 return root
@@ -1153,10 +1011,6 @@ class WorkspaceFileService:
         return None
 
     def _granted_read_path(self, candidate: Path) -> Path | None:
-        """``candidate`` (already expanded+resolved) if it falls under an
-        ``extra_read_roots`` entry, else ``None``. ``_assert_realpath_under``-
-        style resolved-ancestry check, so a symlink inside a granted folder
-        pointing outside it cannot widen the grant."""
         for root in self._extra_read_roots:
             if candidate == root or root in candidate.parents:
                 return candidate
@@ -1180,19 +1034,6 @@ class WorkspaceFileService:
         return is_credential_path(resolved)
 
     def _resolve_read_path(self, rel: str, *, label: str = "path") -> Path:
-        """Same as ``_resolve_under_root``, except an absolute/``~`` path is
-        allowed when it falls under a granted ``extra_read_roots`` entry.
-        Read-only call sites only (``read_file``, ``load_file``, ``glob``,
-        ``grep``) — never used for writes or for ``run_command``'s cwd.
-
-        Applies the same credential-path filter ``glob``/``grep`` apply to
-        their results: ``PathGrantInspector`` denies asking for a credential
-        path at grant time, but it isn't the only way to reach a durable
-        grant — ``core/bootstrap.py``'s pattern-BC harness runs with
-        ``inspectors=[]`` while still wiring a ``grants_path`` into this
-        executor, so a single-file read must not rely on the inspector
-        having run at all.
-        """
         if rel is None or not str(rel).strip():
             raise WorkspaceError(f"{label} is required", code="missing_path")
         s = str(rel).strip().replace("\\", "/")
@@ -1219,16 +1060,9 @@ class WorkspaceFileService:
         return self._join_under_root(segs, label=label)
 
     def resolve_read_path(self, rel: str, *, label: str = "path") -> Path:
-        """Public preflight for a read-only call site — see ``_resolve_read_path``."""
         return self._resolve_read_path(rel, label=label)
 
     def _resolve_read_root(self, rel: str | None, *, allow_file: bool = False) -> Path:
-        """Same as ``_resolve_root_dir``, except an absolute/``~`` root is
-        allowed when it falls under a mounted root, the user's home (with
-        ``allow_home_reads``), or a granted ``extra_read_roots`` entry.
-        Used only by ``list_directory`` / ``glob_paths`` (``allow_file=False``)
-        and ``grep`` (``allow_file=True``) — never by ``run_command``'s cwd,
-        which stays workspace-only via ``_resolve_root_dir`` unchanged."""
         if rel is None or not str(rel).strip() or str(rel).strip() in (".", "./"):
             return self._root
         s = str(rel).strip().replace("\\", "/")
@@ -1236,12 +1070,6 @@ class WorkspaceFileService:
             candidate = expand_user_path(s)
             mounted = self._mounted_read_root(candidate)
             if mounted is None:
-                # The workspace/skills/artifacts roots are mounted by
-                # construction. ``is_credential_path`` also lists the
-                # configured workspace root (for the ``computer_*`` tools), so
-                # running it on mounted roots would reject the workspace itself —
-                # same exemption ``_resolve_read_path`` and
-                # ``_is_denied_extra_root_result`` already make.
                 allowed = (
                     self._links_store.contains_path(candidate)
                     or (self._allow_home_reads and self._under_home(candidate))
@@ -1268,7 +1096,6 @@ class WorkspaceFileService:
         raise WorkspaceError(f"Not a directory: {rel}", code="not_found")
 
     def _resolve_read_root_dir(self, rel: str | None) -> Path:
-        """Directory-only read root for ``list_directory`` and ``glob_paths``."""
         return self._resolve_read_root(rel, allow_file=False)
 
     def _resolve_root_dir(self, rel: str | None) -> Path:
@@ -1287,7 +1114,6 @@ class WorkspaceFileService:
         raw = str(rel).strip().replace("\\", "/")
         s = raw.lstrip("/")
         if not s or ".." in s or raw.startswith("~") or raw.startswith("/"):
-            # Fail closed: a configured-but-invalid scope must not disable enforcement.
             raise WorkspaceError(
                 f"Invalid WORKSPACE_WRITE_SCOPE_REL: {rel!r} "
                 "(must be a non-empty repo-relative path without '..')",
@@ -1314,15 +1140,6 @@ class WorkspaceFileService:
             ) from None
 
     def list_directory(self, path: str | None) -> list[dict[str, str]]:
-        """List immediate children of a repo-relative directory (dirs first, then files).
-
-        ``path`` may be ``None``, empty, or ``"."`` for the workspace root. Like
-        ``glob``/``grep``'s ``root`` it may also be an absolute or ``~`` directory
-        under the home folder or a granted folder; credential entries are left
-        out of such a listing and a credential directory is refused. A service
-        built without home reads or grants (the HTTP file viewer) can only list
-        the workspace.
-        """
         base = self._resolve_read_root_dir(path)
         if not base.is_dir():
             raise WorkspaceError(f"Not a directory: {path or '.'}", code="not_found")
@@ -1392,7 +1209,6 @@ class WorkspaceFileService:
         max_lines = self._settings.WORKSPACE_READ_MAX_LINES
         if limit is None:
             if apply_default_limit:
-                # Default must respect the configured cap (same as an explicit limit).
                 limit = min(self._settings.WORKSPACE_READ_DEFAULT_LINES, max_lines)
         elif limit < 1:
             raise WorkspaceError(
@@ -1400,7 +1216,6 @@ class WorkspaceFileService:
                 code="invalid_limit",
             )
         elif limit > max_lines:
-            # Char budget is the authority when present; otherwise clamp.
             limit = max_lines
         fp = self._resolve_read_path(path)
         if not fp.is_file():
@@ -1415,7 +1230,6 @@ class WorkspaceFileService:
             slice_lines: list[str] = []
             limit_end = None if limit is None else start_idx + limit
             with fp.open("rb") as fh:
-                # Phase A: skip to start_idx using C-speed bytes.count / find.
                 skipped = 0
                 last_byte = b""
                 hit_eof = False
@@ -1450,7 +1264,6 @@ class WorkspaceFileService:
                         "truncated": False,
                     }
 
-                # Phase B: decode only requested lines [start_idx, limit_end).
                 idx = start_idx
                 while limit_end is None or idx < limit_end:
                     raw = fh.readline()
@@ -1464,7 +1277,6 @@ class WorkspaceFileService:
                             raw = raw[:-1]
                     slice_lines.append(raw.decode("utf-8", errors="replace"))
 
-                # Phase C: count remaining lines to EOF in 256 KiB binary chunks.
                 total = idx
                 if not hit_eof:
                     tail_any = False
@@ -1552,7 +1364,6 @@ class WorkspaceFileService:
                 result["next_offset"] = end_idx + 1
             return result
 
-        # Char-bounded selection: accumulate numbered line length; never chop mid-slice.
         selected: list[str] = []
         used = 0
         end_idx = start_idx
@@ -1563,8 +1374,6 @@ class WorkspaceFileService:
             if selected and used + add > max_chars:
                 break
             if not selected and add > max_chars:
-                # Always advance at least one line so paging cannot deadlock. The
-                # remainder of this line is unreachable by offset, so say so.
                 kept = numbered_line[: max(1, max_chars)]
                 selected.append(f"{kept}{_LINE_SLICED_MARKER}")
                 end_idx = start_idx + i + 1
@@ -1634,8 +1443,6 @@ class WorkspaceFileService:
             raise WorkspaceError(f"Path is a directory, not a file: {path}", code="is_directory")
         if not fp.is_file():
             raise WorkspaceError(f"Not a file: {path}", code="not_found")
-        # Report the path that goes away. For a symlink that is the link, not
-        # its target (``_as_repo_rel`` resolves granted paths).
         shown = self._as_repo_rel(fp)
         if fp.is_symlink():
             parent_rel = self._as_repo_rel(fp.parent)
@@ -1715,12 +1522,6 @@ class WorkspaceFileService:
         skipped: set[str] | None = None,
         policy: PathPolicySnapshot | None = None,
     ) -> Iterator[Path]:
-        """``Path.glob`` semantics, but never descends noise directories.
-
-        ``_GREP_IGNORE_DIRS`` (``node_modules``, ``.git``, ``build``, ...) are
-        skipped when reached through ``**`` or a wildcard segment, unless the
-        pattern names them literally (``node_modules/*/package.json``).
-        """
         segments = [seg for seg in pattern.split("/") if seg and seg != "."]
         explicit = {seg for seg in segments if not _GLOB_MAGIC_RE.search(seg)}
 
@@ -1739,9 +1540,6 @@ class WorkspaceFileService:
                 skipped.add(name)
 
         def denied(path: Path) -> bool:
-            # Never walk into a credential store reached through a granted /
-            # home folder: results are filtered later, but walking would still
-            # trigger TCC prompts (``~/Library/Mail``) and burn the scan budget.
             return self._is_denied_extra_root_result(path, policy=policy)
 
         def _excluded_under_link(path: Path) -> bool:
@@ -1800,7 +1598,6 @@ class WorkspaceFileService:
             links_at_root = self._links_store.by_name() if directory == self._root else {}
             if seg == "**":
                 if not rest:
-                    # Trailing ``**`` matches the directory, its files and subdirectories.
                     yield directory
                     yield from descendants(directory)
                     return
@@ -1868,8 +1665,6 @@ class WorkspaceFileService:
         pattern = pattern.strip()
         if pattern.startswith("/") or ".." in pattern:
             raise WorkspaceError("Invalid glob pattern", code="invalid_pattern")
-        # ``glob("skills/**/*.md")`` follows the same virtual routing rule as
-        # read_file; callers may alternatively pass ``root="skills"``.
         effective_pattern = pattern
         effective_root = root
         if root is None and self._skills_root is not None and pattern.startswith("skills/"):
@@ -1881,7 +1676,6 @@ class WorkspaceFileService:
         paths: list[str] = []
         stop_reason: str | None = None
         skipped_dirs: set[str] = set()
-        # A trailing ``/`` asks for directories explicitly, whatever ``files_only`` says.
         include_dirs = not files_only or effective_pattern.endswith("/")
         policy: PathPolicySnapshot | None = None
         if (
@@ -1904,7 +1698,6 @@ class WorkspaceFileService:
                     break
                 if not (p.is_file() or (p.is_dir() and include_dirs)):
                     continue
-                # ``Path.glob`` can yield the search root for patterns like ``.`` / ``*``.
                 if p.resolve() == base_resolved:
                     continue
                 if self._is_denied_extra_root_result(p, policy=policy):
@@ -1931,7 +1724,6 @@ class WorkspaceFileService:
                 if stop_reason == "timeout"
                 else f"path cap {max_paths}"
             )
-            # Cap mid-flight evidence so the error envelope stays model-sized.
             partial_cap = min(100, len(paths))
             raise WorkspaceError(
                 f"glob found {len(paths)} paths then stopped early ({reason}); "
@@ -1972,14 +1764,6 @@ class WorkspaceFileService:
         files_only: bool = False,
         respect_gitignore: bool = True,
     ) -> GrepResult:
-        """Search file contents.
-
-        ``context`` (0-3) adds that many surrounding lines to each match as
-        ``before`` / ``after``. ``files_only`` returns matching file paths in
-        ``files`` (one per file; ``match_count`` / ``total_match_count`` then count
-        files). ``respect_gitignore`` skips paths ignored by ``.gitignore`` files
-        inside the searched tree, on top of the built-in noise directories.
-        """
         if not pattern or not str(pattern).strip():
             raise WorkspaceError("pattern is required", code="missing_pattern")
         if not 0 <= context <= _GREP_MAX_CONTEXT:
@@ -2006,9 +1790,6 @@ class WorkspaceFileService:
         max_file_bytes = self._settings.WORKSPACE_GREP_MAX_FILE_BYTES
         t0 = time.monotonic()
 
-        # Route single-file searches directly to the Python engine: ripgrep
-        # ignores --max-filesize and --glob on explicit file targets, and
-        # spawning two rg subprocesses for one file adds overhead for no gain.
         use_rg = (
             shutil.which("rg") is not None
             and not base.is_file()
@@ -2032,10 +1813,6 @@ class WorkspaceFileService:
             except FsCancelledError:
                 raise
             except (OSError, subprocess.SubprocessError, json.JSONDecodeError) as exc:
-                # Fall back to the pure-Python walker; do not change match semantics
-                # by failing closed when an optional accelerator is broken.
-                # ``FsCancelledError`` is not a broken rg: the caller already gave up,
-                # and falling back would walk the tree in an abandoned thread.
                 logger.warning("grep rg fallback %s", kv(error=str(exc)))
 
         return self._grep_python(
@@ -2098,7 +1875,6 @@ class WorkspaceFileService:
         *,
         respect_gitignore: bool = True,
     ) -> Iterator[tuple[Path, str]]:
-        """Yield ``(path, repo-relative)`` for grep candidates under ``base``."""
         at_ws_root = base.resolve() == self._root.resolve()
         links_at_root = self._links_store.links() if at_ws_root else ()
         bases: list[tuple[Path, MountedLink | None]] = [(base, None)]
@@ -2111,8 +1887,6 @@ class WorkspaceFileService:
                 walk_iter = iter([(str(search_base.parent), [], [search_base.name])])
             else:
                 walk_iter = os.walk(search_base)
-            # Mirror rg (--no-ignore-parent): rules come only from .gitignore files at or below the
-            # searched directory, and an explicitly named file is never filtered.
             use_gitignore = respect_gitignore and not search_base.is_file()
             anchor = search_base if search_base.is_dir() else search_base.parent
             rules_by_dir: dict[str, GitignoreRules] = {}
@@ -2221,7 +1995,7 @@ class WorkspaceFileService:
                         )
                     matches.append(match)
                 if files_only:
-                    break  # one hit per file is all a file list needs
+                    break
 
         return self._grep_result(
             pattern=pattern,
@@ -2248,18 +2022,11 @@ class WorkspaceFileService:
         cwd: str,
         pattern: str,
     ) -> subprocess.CompletedProcess[str]:
-        """Run one ripgrep command.
-
-        Exit codes 0 and 1 are success (matches, or none). Anything else is an
-        ``OSError`` so the caller falls back to the Python walker. A timeout
-        stays ``incomplete_scan`` and does not fall back.
-        """
         try:
             proc = _spawn_rg(cmd, cwd=cwd, timeout=_RG_TIMEOUT_SEC)
         except FsCancelledError:
             raise
         except subprocess.TimeoutExpired as exc:
-            # Do not fall back to unbounded Python walk after already spending the budget.
             logger.warning(
                 "grep rg timed out %s",
                 kv(timeout_sec=_RG_TIMEOUT_SEC, pattern=pattern),
@@ -2273,7 +2040,6 @@ class WorkspaceFileService:
                     "timeout_sec": _RG_TIMEOUT_SEC,
                 },
             ) from exc
-        # 0 = matches, 1 = no matches; anything else is a hard failure → caller falls back.
         if proc.returncode not in (0, 1):
             raise OSError(proc.stderr.strip() or f"rg exited {proc.returncode}")
         return proc
@@ -2296,10 +2062,8 @@ class WorkspaceFileService:
         rg_bin = shutil.which("rg")
         if not rg_bin:
             raise OSError("rg not found")
-        # Shared by the search and the file listing so both see the same candidates.
         filter_args: list[str] = ["--no-config", "--hidden"]
         if respect_gitignore:
-            # Same rule set as ``GitignoreRules``: only .gitignore files inside the tree.
             filter_args.extend(
                 [
                     "--no-require-git",
@@ -2312,23 +2076,17 @@ class WorkspaceFileService:
         else:
             filter_args.append("--no-ignore")
         for ignore_dir in sorted(_GREP_IGNORE_DIRS):
-            # ``--no-ignore`` disables gitignore; these globs still apply. Prefer
-            # directory-name forms so nested paths like ``pkg/node_modules`` are skipped.
             filter_args.extend(["--glob", f"!{ignore_dir}"])
             filter_args.extend(["--glob", f"!**/{ignore_dir}/**"])
         if globs:
             for g in globs:
                 filter_args.extend(["--glob", g])
-        # Outside the mounted roots (workspace/skills/artifacts) rg must never
-        # open a credential file or walk a credential store: post-filtering its
-        # output still leaks match counts and triggers TCC prompts.
         base_resolved = base.resolve()
         at_ws_root = base_resolved == self._root.resolve()
         external = self._mounted_read_root(base_resolved) is None
         active_links: list[MountedLink] = []
         if at_ws_root:
             active_links = [link for link in self._links_store.links() if link.root_path.exists()]
-        # Build search targets: primary target + any linked roots when searching at workspace root.
         targets: list[tuple[Path, str, bool, MountedLink | None]] = []
         search_root = self._root.resolve()
         try:
@@ -2522,7 +2280,6 @@ class WorkspaceFileService:
         )
 
     def repo_rel(self, p: Path) -> str:
-        """Canonical workspace-relative key for ``p`` (``skills/…`` / ``artifacts/…`` virtual roots)."""
         return self._as_repo_rel(p)
 
     def _as_repo_rel(self, p: Path) -> str:
@@ -2551,10 +2308,6 @@ class WorkspaceFileService:
             return rel or "."
         except ValueError:
             pass
-        # A granted external folder (see extra_read_roots) has no meaningful
-        # repo-relative form — report the real absolute path rather than
-        # raising, so a read_file/glob/grep result on a granted file doesn't
-        # masquerade as a workspace-escape error.
         resolved = p.resolve()
         if (
             self._granted_read_path(resolved) is not None

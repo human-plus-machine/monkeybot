@@ -1,5 +1,3 @@
-"""File tools must not stall the event loop, and a cancel must stop the scan."""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,7 +46,6 @@ def _patch_cgroup(
     v1_quota: str | None = None,
     v1_period: str | None = None,
 ) -> None:
-    """Point cgroup reads at ``tmp_path`` and pin the affinity count."""
     monkeypatch.setattr(fs_worker, "_affinity_cpus", lambda: affinity)
     v2_path = tmp_path / "cpu.max"
     if v2 is None:
@@ -73,7 +70,6 @@ def _patch_cgroup(
 async def test_grep_does_not_stall_the_event_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A 0.5 s grep must leave the loop free to tick every 10 ms."""
     in_grep = threading.Event()
 
     def slow_grep(self: WorkspaceFileService, pattern: str, **_kwargs: object) -> dict[str, object]:
@@ -116,7 +112,6 @@ async def test_grep_does_not_stall_the_event_loop(
 
 
 async def test_parallel_reads_overlap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Four reads issued together must all enter worker threads concurrently."""
     barrier = threading.Barrier(4, timeout=5.0)
 
     def slow_read(self: WorkspaceFileService, path: str, **_kwargs: object) -> dict[str, object]:
@@ -148,7 +143,6 @@ async def test_parallel_reads_overlap(tmp_path: Path, monkeypatch: pytest.Monkey
 async def test_cancel_kills_rg_and_does_not_fall_back(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cancelling a grep kills the ripgrep child and does not start the Python walk."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     (workspace / "a.txt").write_text("needle\n", encoding="utf-8")
@@ -215,7 +209,6 @@ async def test_cancel_kills_rg_and_does_not_fall_back(
 
 
 def test_cancelled_python_grep_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Python walker checks the cancel flag, so it does not keep scanning."""
     monkeypatch.setattr("monkeybot.core.tools.workspace_service.shutil.which", lambda _name: None)
     (tmp_path / "a.txt").write_text("needle\n", encoding="utf-8")
     cancel = FsCancel()
@@ -231,7 +224,6 @@ def test_cancelled_python_grep_stops(tmp_path: Path, monkeypatch: pytest.MonkeyP
 async def test_in_flight_grep_keeps_grant_after_revoke(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A scan keeps the roots it started with after a later call clears the shared service."""
     monkeypatch.setattr("monkeybot.core.tools.workspace_service.shutil.which", lambda _name: None)
     workspace = tmp_path / "workspace"
     workspace.mkdir()

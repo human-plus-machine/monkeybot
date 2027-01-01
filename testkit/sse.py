@@ -1,10 +1,3 @@
-"""Streaming SSE reader.
-
-``httpx.ASGITransport`` joins the body and returns only after ``more_body`` is
-false. ``GET /events`` never ends, so a gateway client has to read frames as
-the ASGI app sends them and stop on a predicate.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +11,6 @@ _PREDICATE = Callable[["SseFrame"], bool]
 
 
 class SseStreamError(RuntimeError):
-    """The ASGI app answered the stream with a non-200 status."""
-
     def __init__(self, status: int, body: str = "") -> None:
         self.status = status
         self.body = body
@@ -31,8 +22,6 @@ class SseStreamError(RuntimeError):
 
 @dataclass(frozen=True)
 class SseFrame:
-    """One SSE event, split into the fields the gateway writes."""
-
     id: str | None = None
     data: str | None = None
     comment: str | None = None
@@ -46,7 +35,6 @@ def _field_value(raw: str) -> str:
 
 
 def _take_line(buf: str) -> tuple[str, str] | None:
-    """Split one SSE line. A trailing ``\\r`` waits, in case ``\\n`` follows."""
     for index, char in enumerate(buf):
         if char == "\n":
             line = buf[:index]
@@ -62,8 +50,6 @@ def _take_line(buf: str) -> tuple[str, str] | None:
 
 
 class SseParser:
-    """Incremental parser. ``feed`` returns every frame the chunk completed."""
-
     def __init__(self) -> None:
         self._decoder = codecs.getincrementaldecoder("utf-8")()
         self._buf = ""
@@ -77,7 +63,6 @@ class SseParser:
         return self._consume(self._decoder.decode(chunk))
 
     def finish(self) -> list[SseFrame]:
-        """Flush a trailing event when the stream closes without a blank line."""
         frames = self._consume(self._decoder.decode(b"", final=True))
         if self._buf:
             self._apply(self._buf)
@@ -141,7 +126,6 @@ class SseParser:
 
 
 async def iter_sse_frames(chunks: AsyncIterator[bytes]) -> AsyncIterator[SseFrame]:
-    """Yield frames as ``chunks`` arrive. The iterator may stay open."""
     parser = SseParser()
     async for chunk in chunks:
         for frame in parser.feed(chunk):
@@ -154,12 +138,6 @@ async def read_sse_until(
     chunks: AsyncIterator[bytes],
     predicate: _PREDICATE,
 ) -> list[SseFrame]:
-    """Read frames until ``predicate`` matches one, including that frame.
-
-    Returns the frames seen so far when the stream ends first. Does not read
-    another chunk after the match, so a response that is still sending can be
-    closed by the caller.
-    """
     frames: list[SseFrame] = []
     parser = SseParser()
     async for chunk in chunks:
@@ -172,12 +150,6 @@ async def read_sse_until(
 
 
 class StreamingAsgiResponse:
-    """ASGI HTTP response that yields body chunks as ``send`` is called.
-
-    The app task runs beside the reader. Closing the response cancels that
-    task, which is how a client disconnects from ``GET /events``.
-    """
-
     def __init__(
         self,
         app: _ASGIApp,

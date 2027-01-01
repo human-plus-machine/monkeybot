@@ -1,5 +1,3 @@
-"""The tool list stays put across idle turns, and changes when history is rewritten."""
-
 from __future__ import annotations
 
 import json
@@ -75,8 +73,6 @@ def _ctx(visibility: MCPSessionVisibility, *, window: int) -> TurnContext:
 
 
 class _SummaryAwareProvider(ToolsRecordingProvider):
-    """Answers a compaction summary without consuming the chat script."""
-
     async def stream(
         self, messages, tools, *, model, thinking_budget=None, vertex_google_search=False
     ):  # type: ignore[no-untyped-def]

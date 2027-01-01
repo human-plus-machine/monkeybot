@@ -261,7 +261,6 @@ def test_messages_to_wire_image_without_path_uses_attachment_layout() -> None:
 
 
 def test_messages_to_wire_recovers_image_from_freeze_stub_and_path() -> None:
-    """After freeze, Image blocks become text stubs — still emit role=image via path."""
     from monkeybot.core.attachments.text import render_tool_media_freeze_text
 
     path = "./generated-media/images/car.png"
@@ -304,7 +303,6 @@ def test_messages_to_wire_recovers_image_from_freeze_stub_and_path() -> None:
 
 
 def test_messages_to_wire_no_image_row_for_non_image_tool_with_png_path_arg() -> None:
-    """write_file with a .png path arg must not fabricate a role=image row."""
     wire = messages_to_wire(
         [
             Message(
@@ -333,7 +331,6 @@ def test_messages_to_wire_no_image_row_for_non_image_tool_with_png_path_arg() ->
 
 
 def test_messages_to_wire_no_image_row_for_run_command_with_png_path_arg() -> None:
-    """run_command with a .png path arg must not fabricate a role=image row."""
     wire = messages_to_wire(
         [
             Message(
@@ -392,7 +389,7 @@ def test_messages_to_wire_truncates_large_tool_payloads() -> None:
     )
     row = wire[0]
     assert row["role"] == "tool"
-    assert len(row["args"]["content"]) == 8001  # 8000 + ellipsis
+    assert len(row["args"]["content"]) == 8001
     assert row["args"]["content"].endswith("…")
     assert len(row["result"]) == 8001
     assert row["result"].endswith("…")
@@ -677,5 +674,4 @@ def test_messages_to_wire_mid_turn_compaction_keeps_the_continuation_read_only()
     )
     assert [row["rewritable"] for row in wire] == [False, False, False]
     assert [row["editable"] for row in wire] == [False, False, False]
-    # Rewinding at the summary or the continuation keeps the summary.
     assert [row["rewindable"] for row in wire] == [False, True, True]

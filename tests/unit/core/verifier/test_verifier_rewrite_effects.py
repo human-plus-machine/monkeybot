@@ -1,5 +1,3 @@
-"""Goal ledger and progress tracker carry-over across history rewrites."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -68,7 +66,6 @@ async def store(request: pytest.FixtureRequest) -> AsyncIterator[GoalLedgerStore
 
 
 async def _seeded(store: GoalLedgerStore, *intents: Classification) -> GoalLedger:
-    """A ledger with one HUMAN entry per intent, from rows r1, r2, ... on SRC."""
     ledger = GoalLedger(store, ScriptedClassifier(list(intents)))
     for index in range(len(intents)):
         ledger.admit(
@@ -136,7 +133,6 @@ async def test_existing_goal_ledger_table_gains_source_row_id() -> None:
 @pytest.mark.asyncio
 async def test_copy_branch_keeps_entries_whose_rows_were_compacted_away(store) -> None:
     ledger = await _seeded(store, _goal(Intent.NEW_GOAL), _goal(Intent.REFINEMENT))
-    # Neither r1 nor r2 is on the thread any more; nothing was dropped.
     assert await ledger.copy_branch(SRC, DST, {"summary-tail"}) == 2
     ledger.close()
 

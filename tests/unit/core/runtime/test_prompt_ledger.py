@@ -1,5 +1,3 @@
-"""Prompt-size ledger: estimate from the last provider report, count near a bar."""
-
 from __future__ import annotations
 
 import math
@@ -97,7 +95,6 @@ def test_estimate_outside_its_band_distrusts_the_ledger() -> None:
 
 
 def test_a_small_tokenizer_disagreement_stays_trusted() -> None:
-    """The ratio band of a 30-character edit is a few tokens. Slack covers the rest."""
     ledger = PromptTokenLedger()
     tools = [_tool()]
     base = [_msg("hello")]

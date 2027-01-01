@@ -1,5 +1,3 @@
-"""Read-only page tools: tree, text, JS, extract, page_info."""
-
 from __future__ import annotations
 
 from browser_mcp import dom_indexing

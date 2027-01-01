@@ -1,5 +1,3 @@
-"""§5.2 scenario schema: legal keys per mode, ids, events, and step models."""
-
 from __future__ import annotations
 
 from pathlib import Path

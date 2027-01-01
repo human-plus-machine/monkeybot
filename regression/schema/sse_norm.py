@@ -1,11 +1,3 @@
-"""Normalize a gateway SSE stream before a golden byte compare (§5.5.3).
-
-Durations, trace ids, timestamps, and generated ids become fixed tokens.
-Ping comments are heartbeats and are dropped. The gateway temp root is a
-generated id; token estimates that count that path are set to 0 so the
-golden does not depend on the host temp directory.
-"""
-
 from __future__ import annotations
 
 import contextvars
@@ -36,7 +28,6 @@ _UUID = re.compile(
 
 
 def normalize_sse(text: str) -> str:
-    """Return framed bytes with §5.5.3 tokens substituted. Idempotent."""
     parser = SseParser()
     frames = parser.feed(text.encode("utf-8"))
     frames.extend(parser.finish())

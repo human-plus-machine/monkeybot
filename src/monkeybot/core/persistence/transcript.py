@@ -1,25 +1,3 @@
-"""Session transcript capture for harness debugging (internal use only).
-
-Writes one append-only NDJSON file per session under
-``{workspace_root}/.monkeybot/transcripts/{UTC_compact}_{session_id}/transcript.ndjson``:
-a ``SessionManifest`` (readers take the **last** one), followed by durable
-:class:`~monkeybot.core.runtime.events.AgentEvent` boundaries (OpenCode V2-style),
-plus raw provider request/response records.
-
-Live-only streaming deltas (``AssistantDelta``, ``ToolInputDelta``, …) are
-skipped so the transcript is a replay-grade durable log. Repeated bytes are
-stubbed by reference — tool schemas (``schema_seq``), ``toolResponse`` bodies
-(``result_seq``), replayed provider messages (``content_seq`` / ``text_seq``),
-and drifting system prompts (``base_seq`` + unified ``diff``) — always pointing
-at the record in this file that holds the real bytes.
-
-Not surfaced to the agent or any tool; gated by YAML ``runtime.transcript_enabled``
-(default off; config-file only) and wired from the SSE gateway loop, the realtime
-WebSocket route, and subagent workers (under ``subagents/`` of the parent session).
-Harness guard hits are recorded as ``HarnessIntervention`` and are not published
-on the SSE wire.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -62,14 +40,9 @@ _HASH_TEXT_FIELDS: dict[str, str] = {
     "SystemPromptSnapshot": "text",
     "SystemContextUpdated": "text",
 }
-# Below this, a ``content_seq`` pointer costs more bytes than the message it replaces.
 _MSG_STUB_MIN_CHARS = 200
-# Re-anchor (write full text again) once a diff against the anchor stops paying for itself.
 _DIFF_MAX_RATIO = 0.5
-# One line of context keeps hunks readable while staying applicable against the anchor.
 _DIFF_CONTEXT_LINES = 1
-# Written into every manifest so a reviewing agent can resolve pointers without
-# prior knowledge of this module.
 _STUB_FORMAT: dict[str, str] = {
     "doc": "Repeated bytes are written once and referenced by seq. Look up the cited record.",
     "text_seq": "text is the `text` of that record",
@@ -103,7 +76,6 @@ _MANIFEST_FINGERPRINT_KEYS: tuple[str, ...] = (
 
 
 def now_iso() -> str:
-    """UTC timestamp with millisecond precision, e.g. ``2026-07-16T20:35:48.123Z``."""
     return (
         time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
         + f".{int(time.time() * 1000) % 1000:03d}Z"
@@ -111,7 +83,6 @@ def now_iso() -> str:
 
 
 def _utc_compact_from_iso(started_at: str) -> str:
-    """Derive ``YYYYMMDDTHHMMSSZ`` from an ISO-ish UTC timestamp."""
     bare = started_at.rstrip("Z")
     date_part, _, time_part = bare.partition("T")
     hhmmss = time_part.split(".", 1)[0] if time_part else "000000"
@@ -119,7 +90,6 @@ def _utc_compact_from_iso(started_at: str) -> str:
 
 
 def _find_existing_session_dir(transcripts_root: Path, session_id: str) -> Path | None:
-    """Reuse an existing ``*_{session_id}`` session folder when present."""
     if not transcripts_root.is_dir():
         return None
     safe_id = sanitize_path_component(session_id)
@@ -143,14 +113,12 @@ def _find_existing_session_dir(transcripts_root: Path, session_id: str) -> Path 
 
 
 def subagent_transcript_dir(parent_session_dir: Path, child_thread_id: str) -> Path:
-    """Child transcript directory: ``{parent}/subagents/{sanitized child id}/``."""
     return parent_session_dir / SUBAGENTS_DIRNAME / sanitize_path_component(child_thread_id)
 
 
 def child_transcript_dir(
     workspace_root: Path, parent_session_id: str, child_thread_id: str
 ) -> Path:
-    """Resolve a child transcript dir, reusing the parent's session folder when it exists."""
     parent = resolve_session_artifact_dir(workspace_root, parent_session_id)
     return subagent_transcript_dir(parent, child_thread_id)
 
@@ -161,12 +129,6 @@ def resolve_session_artifact_dir(
     *,
     started_at: str | None = None,
 ) -> Path:
-    """Return the per-session debug artifact directory under ``.monkeybot/transcripts/``.
-
-    Reuses an existing ``*_{session_id}`` folder when present; otherwise returns a new
-    ``{UTC_compact}_{session_id}`` path. The directory is not created here — callers
-    mkdir on first write (transcript NDJSON, ``todos.json``, etc.).
-    """
     safe_id = sanitize_path_component(session_id)
     transcripts_root = workspace_root.resolve() / _TRANSCRIPT_REL_DIR
     existing = _find_existing_session_dir(transcripts_root, session_id)
@@ -189,15 +151,6 @@ def _json_chars(value: Any) -> int:
 
 
 def _text_diff(base: str, text: str) -> list[str] | None:
-    """Unified diff of ``base`` → ``text``, or None when full text is cheaper.
-
-    The ``---``/``+++`` header is dropped: the record already names its base via
-    ``base_seq``.
-
-    Splits on ``\\n`` rather than :meth:`str.splitlines` so reconstruction is
-    exact for any body — ``splitlines`` drops a trailing newline and treats
-    ``\\x0b`` / ``\\u2028`` as breaks that a ``\\n`` join would not restore.
-    """
     hunks = list(
         difflib.unified_diff(
             base.split("\n"),
@@ -206,8 +159,6 @@ def _text_diff(base: str, text: str) -> list[str] | None:
             n=_DIFF_CONTEXT_LINES,
         )
     )
-    # Slice the two file-header lines rather than filtering by prefix: a removed
-    # "--x" or added "++x" body line also starts with "---" / "+++".
     body = hunks[2:]
     if not body:
         return None
@@ -218,8 +169,6 @@ def _text_diff(base: str, text: str) -> list[str] | None:
 
 @dataclasses.dataclass
 class _TextAnchor:
-    """Last full-text record for one hashed-text kind; diffs are relative to it."""
-
     hash: str
     text: str
     seq: int | None
@@ -241,7 +190,6 @@ def runtime_manifest_fields(
     memory_storage_uri: str | None = None,
     mcp_catalog: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Stable config snapshot for ``SessionManifest`` (no allowlist dump)."""
     from monkeybot import __version__ as monkeybot_version
     from monkeybot.computer import should_enable_computer_tools
     from monkeybot.core.config.snapshot import current_env
@@ -277,8 +225,6 @@ def runtime_manifest_fields(
 
 
 class _ScanState:
-    """Replay-grade indexes rebuilt from an existing NDJSON file on resume."""
-
     def __init__(self) -> None:
         self.max_seq = 0
         self.last_manifest: dict[str, Any] | None = None
@@ -290,7 +236,6 @@ class _ScanState:
 
 
 def _index_scanned_messages(state: _ScanState, messages: Any, seq: int) -> None:
-    """Record where each full message body lives so a resume can keep stubbing."""
     if not isinstance(messages, list):
         return
     for index, msg in enumerate(messages):
@@ -375,7 +320,6 @@ def _scan_transcript(path: Path) -> _ScanState:
 
 
 def _debug_fields(event: AgentEvent) -> dict[str, Any]:
-    """Harness-debug fields for NDJSON only — never serialized on the SSE wire."""
     extra: dict[str, Any] = {}
     if isinstance(event, ToolCallStarted):
         if event.inspector_decision:
@@ -395,11 +339,6 @@ def _debug_fields(event: AgentEvent) -> dict[str, Any]:
 
 
 def _lift_context_tail(messages: list[dict[str, object]]) -> tuple[list[dict[str, object]], str]:
-    """Drop a trailing context tail from the last message and return its text.
-
-    The tail is send-time only. Leaving it in the message would make a later
-    call, which rebuilds that message without the tail, disagree with this record.
-    """
     if not messages:
         return messages, ""
     last = messages[-1]
@@ -426,16 +365,6 @@ def _lift_context_tail(messages: list[dict[str, object]]) -> tuple[list[dict[str
 
 
 class TranscriptWriter:
-    """Append-only NDJSON transcript writer for one gateway session.
-
-    One instance per ``session_id``; safe for concurrent turns on the same
-    session via an internal lock. All file I/O runs in ``asyncio.to_thread``.
-
-    ``provider_records`` is True for the SSE text loop (which writes
-    ``ProviderRequest`` / ``ProviderResponse``) and False for realtime, where
-    ``AssistantTextEnded`` is the only durable assistant text.
-    """
-
     def __init__(
         self,
         session_id: str,
@@ -463,8 +392,6 @@ class TranscriptWriter:
         self._last_schema_seq = scanned.last_schema_seq
         self._result_seq_by_call_id = dict(scanned.result_seq_by_call_id)
         self._anchor_by_kind = dict(scanned.anchor_by_kind)
-        # Newest full-text (anchor) record per kind. Diff / changed:false stubs
-        # have no `text` field, so text_seq must never point at them.
         self._last_text_by_kind: dict[str, tuple[str, int]] = {
             kind: (anchor.text, anchor.seq)
             for kind, anchor in scanned.anchor_by_kind.items()
@@ -481,11 +408,6 @@ class TranscriptWriter:
         return self._session_dir
 
     async def ensure_manifest(self, **manifest_fields: Any) -> None:
-        """Write or refresh the session manifest (idempotent when fingerprint matches).
-
-        A reused session dir appends a new ``SessionManifest`` with ``resumed: true``
-        when the config fingerprint differs. Readers take the last manifest.
-        """
         record = {
             "type": "SessionManifest",
             "session_id": self._session_id,
@@ -508,10 +430,6 @@ class TranscriptWriter:
                 self._last_manifest = record
 
     async def drain(self) -> None:
-        """Wait until any in-flight append holds the lock (then release).
-
-        Used by session removal so a late write cannot race teardown.
-        """
         async with self._lock:
             return
 
@@ -535,7 +453,6 @@ class TranscriptWriter:
         return True
 
     def _stub_blocks(self, msg: dict[str, object], text_refs: dict[str, int]) -> dict[str, object]:
-        """Point tool-result and injected-context blocks at the records holding them."""
         content = msg.get("content")
         if not isinstance(content, list):
             return msg
@@ -564,8 +481,6 @@ class TranscriptWriter:
                 )
                 changed = True
                 continue
-            # The system prompt and each mid-epoch context update are injected into
-            # the next message verbatim, so they land in the file twice otherwise.
             text = block.get("text") if kind == "text" else None
             seq = text_refs.get(text) if isinstance(text, str) else None
             if seq is None or not isinstance(text, str) or len(text) < _MSG_STUB_MIN_CHARS:
@@ -578,13 +493,6 @@ class TranscriptWriter:
     def _stub_messages(
         self, messages: list[dict[str, object]]
     ) -> tuple[list[dict[str, object]], dict[str, int]]:
-        """Replace already-captured message bodies with pointers into this file.
-
-        Every new user turn replays the whole history at ``message_offset`` 0, so
-        without this the system prompt and every prior turn are re-embedded each
-        time. Returns the stubbed messages plus the content hashes this record
-        will own, which the caller registers once the real ``seq`` is known.
-        """
         out: list[dict[str, object]] = []
         owned: dict[str, int] = {}
         text_refs = dict(self._last_text_by_kind.values())
@@ -595,7 +503,6 @@ class TranscriptWriter:
                 out.append({"role": role, "text_seq": text_refs[content], "chars": len(content)})
                 continue
             chars = _json_chars(content)
-            # Small bodies stay inline, but their blocks still get stubbed below.
             if content is not None and chars >= _MSG_STUB_MIN_CHARS:
                 digest = _json_hash(content)
                 ref = self._msg_ref_by_hash.get(digest)
@@ -630,17 +537,6 @@ class TranscriptWriter:
         return tools, digest, seq
 
     def _enrich_hashed_text(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        """Collapse a repeated or drifting text body against its anchor.
-
-        Returns the payload and whether it carries full text (making it the new
-        anchor). ``changed`` and ``base_seq`` are relative to the anchor — the
-        most recent record of this kind that holds the whole body — so diffs
-        never chain: a reader applies one ``diff`` to one ``base_seq``.
-
-        The system prompt embeds per-turn volatile blocks (conversation recall,
-        the restated current request), so a whole-body hash misses on every turn
-        and plain hash dedup never fires. Diffing is what actually pays here.
-        """
         rtype = str(payload.get("type") or "")
         field = _HASH_TEXT_FIELDS.get(rtype)
         if not field:
@@ -677,7 +573,6 @@ class TranscriptWriter:
             return seq
 
     async def write_user_message(self, *, request_id: str, content: str) -> None:
-        """Append the incoming user turn (not an ``AgentEvent``; harness-internal)."""
         await self._append_line(
             {"ts": now_iso(), "type": "UserMessage", "request_id": request_id, "content": content}
         )
@@ -690,7 +585,6 @@ class TranscriptWriter:
         return isinstance(event, ThinkingBlockComplete) and not event.signature
 
     async def write_event(self, event: AgentEvent) -> None:
-        """Append one harness ``AgentEvent`` (durable + transcript-extra kinds)."""
         if self._skip_hollow(event):
             return
         extra = event.kind in _TRANSCRIPT_EXTRA_KINDS
@@ -729,9 +623,6 @@ class TranscriptWriter:
         tools_dirty_reason: str | None = None,
         exchange_id: str | None = None,
     ) -> None:
-        # A tail folded into the last message would be replayed as if later
-        # calls still sent it. Lift it onto this record; point at the first
-        # record that already holds the same text.
         messages, lifted = _lift_context_tail(messages)
         tail = context_tail.strip() or lifted
         stubbed, owned = self._stub_messages(messages)
@@ -780,7 +671,6 @@ class TranscriptWriter:
             self._last_text_by_kind["context_tail"] = (tail, seq)
 
     def _known_text_seq(self, text: str) -> int | None:
-        """Seq of a record that already stored this exact text, if any."""
         for known, seq in self._last_text_by_kind.values():
             if known == text:
                 return seq
@@ -809,8 +699,6 @@ class TranscriptWriter:
             "tool_requests": tool_requests,
             "usage": usage,
         }
-        # A tool step legitimately has no prose; only a reply with neither text nor
-        # tool calls is the pathology worth flagging.
         if not (text or "").strip() and not tool_requests:
             record["assistant_text_empty"] = True
         if exchange_id:
@@ -832,7 +720,6 @@ async def start_child_transcript(
     parent_run_id: str,
     memory_on: bool | None = None,
 ) -> TranscriptWriter:
-    """Open a subagent transcript under the parent session and write its manifest."""
     session_dir = child_transcript_dir(workspace_root, parent_session_id, child_thread_id)
     writer = TranscriptWriter(
         child_thread_id,

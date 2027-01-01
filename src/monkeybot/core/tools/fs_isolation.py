@@ -1,45 +1,3 @@
-"""OS-level filesystem isolation for child processes.
-
-Argument inspection cannot keep a secret from a shell or an interpreter. Once
-``bash`` or ``python`` is running it can build any path at runtime — from a
-variable, from stdin, from a glob — so no amount of argv parsing can decide
-what a child is allowed to read. When the agent must not see a directory
-(memory is disabled, but ``bash`` remains a legitimate tool), the directory is
-removed from the child's *view of the filesystem* instead.
-
-Mechanisms, in order of preference:
-
-``namespace``
-    Linux unprivileged user + mount namespace. An empty read-only tmpfs is
-    mounted over each hidden directory, so the child sees an empty directory
-    no matter how it spells the path. Mounts are made private first, so the
-    host namespace is unaffected.
-
-``sandbox-exec``
-    macOS seatbelt profile denying every file operation on the hidden
-    subpaths.
-
-When neither is available the caller is told so and must decide; this module
-never silently pretends a path is hidden.
-
-``jailed_argv`` builds the same two mechanisms into a *deny-by-default*
-profile instead: read is allowed everywhere except a set of ``deny`` roots
-(the user's home directory, primarily), read+write is granted on top for a
-small set of ``read_write`` roots (the workspace, artifacts, memory palace,
-OS temp dirs), and read-only for ``read_only`` roots (skills, the interpreter
-prefix, granted folders, ``bin`` directories already on ``PATH``, and an
-installed on-device Whisper model directory) even
-when those happen to sit inside a denied root — which is the common case
-for a desktop app whose workspace and bundled
-Python both live under the user's home directory. Validated empirically
-against real `python3`, `git`, `uv`, and `bash` invocations under
-`sandbox-exec` on macOS; the Linux mount-namespace path follows the same
-allow-on-top-of-deny structure but has not been exercised on a real Linux
-host as part of this change — see the fail-closed contract on
-``jail_available`` below, which means a bug here degrades to "run_command
-refuses to run" rather than a silent bypass.
-"""
-
 from __future__ import annotations
 
 import functools
@@ -55,16 +13,11 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# The bootstrap exits with this code when it cannot establish isolation, so a
-# child never runs with a hidden path still visible.
 ISOLATION_FAILURE_EXIT_CODE = 126
 ISOLATION_ERROR_PREFIX = "monkeybot-isolation:"
 
 _PROBE_TIMEOUT_SEC = 15.0
 
-# Runs as its own single-threaded process: unshare(CLONE_NEWUSER) is rejected
-# for multi-threaded callers, which rules out doing this in the gateway via a
-# subprocess preexec_fn.
 _LINUX_BOOTSTRAP = r"""
 import ctypes, json, os, sys
 
@@ -144,11 +97,6 @@ except OSError as exc:
 
 @dataclass(frozen=True)
 class IsolationSupport:
-    """Which isolation mechanism this host can actually use.
-
-    ``detail`` explains the outcome and is safe to log or surface in an error.
-    """
-
     mechanism: str
     detail: str
 
@@ -161,12 +109,6 @@ _SEATBELT_PATH_METACHARS = frozenset('"()\\')
 
 
 def _seatbelt_subpath(path: str) -> str:
-    """Quote a path for a seatbelt ``(subpath "...")`` form.
-
-    Reject profile metacharacters rather than inventing an escape dialect:
-    a crafted ``MEMPALACE_PALACE_PATH`` must not close the deny early and
-    re-open ``(allow ...)``. Rejection is fail-closed (caller refuses exec).
-    """
     if _SEATBELT_PATH_METACHARS.intersection(path):
         raise ValueError(
             "hidden path contains seatbelt metacharacters and cannot be isolated: " + repr(path)
@@ -182,8 +124,6 @@ def _sandbox_exec_profile(hidden: Sequence[str]) -> str:
 
 
 def _namespace_argv(executable: str, args: Sequence[str], hidden: Sequence[str]) -> list[str]:
-    # -S/-E keep the bootstrap's own startup minimal; it needs only the stdlib
-    # and must not be reconfigured by the environment it is sandboxing.
     return [
         sys.executable,
         "-S",
@@ -201,7 +141,6 @@ def _sandbox_exec_argv(executable: str, args: Sequence[str], hidden: Sequence[st
 
 
 def _probe(mechanism: str) -> bool:
-    """Verify a mechanism really hides a directory before we rely on it."""
     with tempfile.TemporaryDirectory(prefix="monkeybot-isolation-probe-") as tmp:
         secret_dir = Path(tmp) / "secret"
         secret_dir.mkdir()
@@ -247,11 +186,6 @@ _cached_support: IsolationSupport | None = None
 
 
 def isolation_support() -> IsolationSupport:
-    """Detect (once per process) how this host can hide directories.
-
-    Probing runs a real child process, so callers in async code should offload
-    the first call to a thread.
-    """
     global _cached_support
     if _cached_support is None:
         _cached_support = _detect_support()
@@ -264,7 +198,6 @@ def isolation_support() -> IsolationSupport:
 
 
 def reset_isolation_support_cache() -> None:
-    """Forget the probe result (tests that simulate other hosts)."""
     global _cached_support
     _cached_support = None
 
@@ -276,13 +209,6 @@ def isolated_argv(
     *,
     support: IsolationSupport,
 ) -> tuple[str, list[str]]:
-    """Rewrite an argv so the child cannot see ``hidden_paths``.
-
-    Hidden paths are resolved so macOS seatbelt subpaths match the real
-    location (``/var/folders`` → ``/private/var/folders``). Missing paths are
-    still passed through: the child must not be able to observe the directory
-    even if it is created between planning and exec.
-    """
     if not support.available:
         raise ValueError(f"isolation is unavailable: {support.detail}")
     hidden = [str(Path(path).expanduser().resolve()) for path in hidden_paths]
@@ -296,21 +222,12 @@ def isolated_argv(
 
 
 def isolation_failed(exit_code: int, stderr: str) -> bool:
-    """Whether a finished child aborted because isolation could not be set up."""
     return exit_code == ISOLATION_FAILURE_EXIT_CODE and ISOLATION_ERROR_PREFIX in stderr
 
 
 def memory_hidden_paths(workspace_root: Path) -> tuple[Path, ...]:
-    """Directories that must be invisible to children when memory is disabled.
-
-    Covers the agent's own palace, any palace pointed at by the environment,
-    and the shared MemPalace home that holds identity and config.
-    """
     resolved_workspace = workspace_root.expanduser().resolve()
     agent_palace = (workspace_root / ".." / "memory").expanduser().resolve()
-    # Standard agent layout: <agent>/workspace with palace at <agent>/memory. Mac
-    # workspace overrides remap onto .../workspaces/<id>/memory, so ../memory
-    # collapses back to the workspace itself and must not be treated as a palace.
     candidates: list[Path] = []
     if agent_palace != resolved_workspace:
         candidates.append(agent_palace)
@@ -320,7 +237,6 @@ def memory_hidden_paths(workspace_root: Path) -> tuple[Path, ...]:
         logger.debug("no home directory to hide; skipping the shared MemPalace home")
     for key in ("MEMPALACE_PALACE_PATH", "MEMORY_PATH", "MEMORY_STORAGE_URI"):
         raw = os.environ.get(key, "").strip()
-        # Remote palaces (gcs://, s3://) have no local directory to hide.
         if not raw or ("://" in raw and not raw.startswith("local://")):
             continue
         candidates.append(Path(raw.removeprefix("local://")).expanduser())
@@ -332,25 +248,12 @@ def memory_hidden_paths(workspace_root: Path) -> tuple[Path, ...]:
     return tuple(resolved)
 
 
-# Single-file, low-sensitivity exceptions to a `deny` root, needed because
-# common tools read them unconditionally during startup — empirically found
-# by running `git --version`/`git status`/`git commit` under a deny-$HOME
-# seatbelt profile: git reads its own global identity/preferences before
-# doing anything else, and fails hard (not gracefully) if that read is
-# denied rather than simply absent. Deliberately narrow: only per-user
-# *preferences* (name, email, aliases, ignore patterns), never credential
-# material — `.git-credentials`, SSH keys, and `gh`'s `hosts.yml` stay
-# denied, matching the credential-path philosophy already established in
-# `computer/safety.py`'s denylist.
 _HOME_DOTFILE_READ_EXCEPTIONS: tuple[str, ...] = (
     ".gitconfig",
     ".config/git/config",
     ".config/git/ignore",
 )
 
-# Always-needed device nodes: stdio redirection, /dev/null discards,
-# randomness for anything that seeds a PRNG (uv, git object hashing tools,
-# TLS). None of these leak filesystem contents.
 _JAIL_DEVICE_NODES: tuple[str, ...] = (
     "/dev/null",
     "/dev/zero",
@@ -366,61 +269,6 @@ _JAIL_DEVICE_NODES: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class JailRoots:
-    """Deny-by-default filesystem policy for one command.
-
-    ``deny`` roots (typically just the user's home directory) are unreadable
-    and unwritable by default. Everywhere outside every ``deny`` root stays
-    readable (the host's normal files aren't secret) but is never writable
-    unless explicitly granted — the write restriction is unconditional, not
-    scoped to ``deny``, so a command cannot write into arbitrary host
-    locations it happens to have OS permission for.
-
-    Two different kinds of grant sit on top of ``deny``, and they resolve a
-    nested conflict oppositely on purpose:
-
-    ``read_write`` / ``read_only``
-        Specific, deliberate roots — the workspace, artifacts, the memory
-        palace, skills, the interpreter's own install prefix, a folder the
-        user explicitly granted. These *always* win over ``deny``, including
-        when nested inside it — the normal case for a desktop app whose
-        workspace and bundled Python both live under the user's home
-        directory, or a folder grant, which by definition lives inside home.
-
-    ``shared_write``
-        Broad, generic infrastructure roots — OS temp directories — that
-        many toolchains stage into but that nobody deliberately chose. These
-        respect ``deny``: a memory palace explicitly relocated under
-        ``/tmp`` (a real, supported deployment shape — see
-        ``memory_hidden_paths``) must stay hidden even though ``/tmp``
-        itself is writable. Putting temp dirs in ``read_write`` instead
-        would silently reopen exactly that case.
-
-    ``always_deny``
-        Roots that must stay hidden no matter what — including nested
-        inside ``read_write``/``read_only``/``shared_write``. This is the
-        opposite precedence from plain ``deny``, which ``read_write``/
-        ``read_only`` are deliberately allowed to override (a workspace
-        living under the denied home directory is the common case). Used
-        for the memory-off hide list (``TerminalExecutor._hidden_paths``):
-        a memory palace can be configured to live *inside* the workspace
-        (``MEMORY_PATH``/``MEMORY_STORAGE_URI`` pointing there), and folding
-        it into ``deny`` would let the workspace's own ``read_write`` grant
-        re-expose it.
-
-    ``credential_scopes``
-        User-granted external folders (a subset of ``read_write``/``read_only``).
-        Inside them, *credential-shaped names* — ``.env*``, ``*.pem``, ``*.key``,
-        ``id_rsa*``, ``credentials.json``, nested ``.ssh``/``.aws``/... — stay
-        hidden even though the folder itself is granted, matching what the file
-        tools already refuse (``computer/safety.py::is_credential_path``). The
-        workspace is deliberately not a scope: its own ``.env`` is the agent's.
-        Enforced by the Seatbelt profile only; the Linux namespace jail cannot
-        hide a *name pattern* without walking the grant at bootstrap, so there
-        ``TerminalExecutor._validate_paths`` and ``PathGrantInspector`` are the
-        only layers (documented parity gap — a shell that builds the filename
-        at runtime can still read it).
-    """
-
     read_write: tuple[Path, ...] = ()
     read_only: tuple[Path, ...] = ()
     shared_write: tuple[Path, ...] = ()
@@ -461,16 +309,6 @@ def readable_bin_dirs_under_deny(
     *,
     path_env: str | None = None,
 ) -> tuple[Path, ...]:
-    """PATH ``bin`` directories that sit strictly inside a denied root.
-
-    Onefile bootloaders exec, then ``open()`` their own file to read the
-    embedded archive. ``process-exec`` is allowed, but file-read under the
-    denied home directory is not, so that open fails ("Could not load
-    PyInstaller's embedded PKG archive") unless the binary's directory is an
-    explicit read-only root. Only directories whose final component is
-    ``bin`` qualify, and a PATH entry of the deny root itself is ignored so
-    ``$HOME`` on PATH cannot reopen the whole tree.
-    """
     if path_env is None:
         path_env = os.environ.get("PATH", "")
     deny_roots = _resolved_deny_roots(deny)
@@ -522,15 +360,6 @@ def local_whisper_model_dirs(
     env: Mapping[str, str] | None = None,
     deny: Sequence[Path] = (),
 ) -> tuple[Path, ...]:
-    """Directories holding an installed on-device Whisper ggml model.
-
-    ``run_command`` denies file-read under the home directory, and
-    ``whisper-cli`` has to open the weights. Only the model file's parent
-    is granted, and only when a ``ggml-*.bin`` weights file is actually
-    there — an uninstalled model adds nothing. A directory that is, or
-    contains, a ``deny`` root is never granted, so ``WHISPER_MODEL=~/ggml-x.bin``
-    cannot reopen the whole home directory.
-    """
     values = os.environ if env is None else env
     deny_roots = _resolved_deny_roots(deny)
     found: list[Path] = []
@@ -583,13 +412,6 @@ def local_whisper_model_dirs(
 
 
 def chroma_onnx_model_dirs(*, home: Path | None = None) -> tuple[Path, ...]:
-    """Chroma's installed MiniLM ONNX model directory, for ``mempalace search``.
-
-    Chroma always loads ``all-MiniLM-L6-v2`` from ``~/.cache/chroma/onnx_models``
-    with no override, so a jailed search cannot embed its query unless that
-    directory is readable. Only granted when the model file is installed; a
-    missing model would need a download the jail cannot write anyway.
-    """
     if home is None:
         try:
             home = Path.home()
@@ -611,12 +433,6 @@ def chroma_onnx_model_dirs(*, home: Path | None = None) -> tuple[Path, ...]:
 
 
 def _sb_regex_literal(text: str) -> str:
-    """``text`` as a case-insensitive, backslash-free Seatbelt regex fragment.
-
-    Special characters become one-character classes (``[.]``) and letters
-    become ``[aA]`` pairs — APFS is case-insensitive by default, so ``.ENV``
-    must be caught as well as ``.env``.
-    """
     out: list[str] = []
     for ch in text:
         if ch.isalpha():
@@ -641,10 +457,8 @@ def _sb_fnmatch_regex(pattern: str) -> str:
 
 
 def _seatbelt_credential_name_rules(scopes: Sequence[str]) -> list[str]:
-    """``(deny ...)`` rules hiding credential-shaped names under each granted scope."""
     if not scopes:
         return []
-    # Deferred: `monkeybot.computer` imports back into `core.tools` at package init.
     from monkeybot.computer.safety import credential_name_rules
 
     basenames, filename_patterns = credential_name_rules()
@@ -672,14 +486,7 @@ def _seatbelt_jail_profile(roots: JailRoots) -> str:
         "(allow process-fork)",
         "(allow process-exec)",
         "(allow signal (target self))",
-        # Playwright kills the browser's whole process group, renderer and
-        # GPU grandchildren included. `same-sandbox` reaches every jailed
-        # descendant and nothing outside the jail (pid 1 stays denied).
         "(allow signal (target same-sandbox))",
-        # Headless Chromium SIGSEGVs under deny-default without Mach bootstrap
-        # and RootDomainUserClient. Chrome 145 also allocates the WebGL
-        # backbuffer as an IOSurface; without that user client the context
-        # comes back as WEBGL=none.
         '(allow iokit-open (iokit-user-client-class "RootDomainUserClient"))',
         '(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient"))',
         '(allow mach-register (global-name-regex #"^org\\.chromium\\."))',
@@ -687,12 +494,7 @@ def _seatbelt_jail_profile(roots: JailRoots) -> str:
         "(allow sysctl-read)",
         "(allow file-read-metadata)",
         "(allow ipc-posix-shm)",
-        # PyInstaller onefile bootloaders (bundled yt-dlp) call semctl while
-        # unpacking. process-exec alone is not enough; without this the
-        # binary dies with "Failed to initialize sync semaphore".
         "(allow ipc-sysv-sem)",
-        # joblib / numpy probe a named posix semaphore at import and otherwise
-        # fall back to serial mode with EPERM.
         "(allow ipc-posix-sem)",
     ]
     if deny:
@@ -712,16 +514,11 @@ def _seatbelt_jail_profile(roots: JailRoots) -> str:
 
     lines.append("(allow network*)")
 
-    # Explicit, deliberate roots always win over `deny`, including nested
-    # inside it (see JailRoots docstring).
     for p in read_write:
         lines.append(f'(allow file-read* file-write* (subpath "{_seatbelt_subpath(p)}"))')
     for p in read_only:
         lines.append(f'(allow file-read* (subpath "{_seatbelt_subpath(p)}"))')
 
-    # Generic infrastructure roots respect `deny` — a memory palace
-    # deliberately relocated under /tmp must stay hidden even though /tmp
-    # itself is writable (see JailRoots docstring).
     for p in shared_write:
         subpath = _seatbelt_subpath(p)
         if deny:
@@ -731,9 +528,6 @@ def _seatbelt_jail_profile(roots: JailRoots) -> str:
         else:
             lines.append(f'(allow file-read* file-write* (subpath "{subpath}"))')
 
-    # Emitted last so seatbelt's last-match-wins semantics make these win
-    # over every allow above, including `read_write`/`read_only` nested
-    # inside one of these roots (see JailRoots docstring's `always_deny`).
     for p in always_deny:
         subpath = _seatbelt_subpath(p)
         lines.append(f'(deny file-read* file-write* (subpath "{subpath}"))')
@@ -746,25 +540,6 @@ def _sandbox_exec_jail_argv(executable: str, args: Sequence[str], roots: JailRoo
     return ["sandbox-exec", "-p", _seatbelt_jail_profile(roots), executable, *args]
 
 
-# Same single-threaded-bootstrap constraint as `_LINUX_BOOTSTRAP` (unshare
-# rejects multi-threaded callers). Structure, in order:
-#   1. unshare + uid/gid map + detach mount propagation — identical to the
-#      hide-only bootstrap.
-#   2. Bind-mount "/" onto itself, then remount that bind read-only,
-#      recursively. A plain mount cannot have its flags changed to read-only
-#      directly; making it a bind mount of itself first is the standard
-#      (bubblewrap-style) two-step this requires.
-#   3. Mount an empty read-only tmpfs over each `deny` root (same primitive
-#      as the hide-only bootstrap).
-#   4. Bind-mount each `read_write` root onto itself (a fresh bind mount is
-#      read-write regardless of the read-only tree it sits inside or the
-#      tmpfs it may be nested under), and each `read_only` root onto itself
-#      then remounted read-only (bind-mounting with MS_RDONLY set on the
-#      initial call is ignored by the kernel; it needs the same two-step).
-# Unvalidated on a real Linux host as part of this change (see module
-# docstring) — every mount() call is checked and calls `_fail()` (exit 126,
-# the isolation-failure marker) on error, so a bug here means "refuses to
-# run", never a silent bypass.
 _LINUX_JAIL_BOOTSTRAP = r"""
 import ctypes, json, os, sys
 
@@ -926,8 +701,6 @@ def _namespace_jail_argv(executable: str, args: Sequence[str], roots: JailRoots)
     ]
 
 
-# (env var, cache subdir, whether the tool writes there). Playwright only
-# reads its browsers; everything else is a cache the tool fills itself.
 _TOOLCHAIN_CACHE_DIRS: tuple[tuple[str, str, bool], ...] = (
     ("XDG_CACHE_HOME", "xdg", True),
     ("UV_CACHE_DIR", "uv", True),
@@ -940,25 +713,10 @@ _TOOLCHAIN_CACHE_DIRS: tuple[tuple[str, str, bool], ...] = (
 
 
 def toolchain_cache_directory(workspace: Path) -> Path:
-    """One writable cache root for toolchains the home-directory deny would block.
-
-    Always inside the workspace, which is already a read-write root. It is
-    deliberately not shared across agents: the cache holds executables (uv
-    Pythons, uv tool bins, the Playwright browser) that later commands run,
-    so a shared writable copy would let one agent plant code in another's jail.
-    """
     return (Path(workspace) / ".monkeybot" / "tool-cache").resolve()
 
 
 def _jail_allows(value: str, roots: JailRoots, *, write: bool) -> bool:
-    """True when a host-configured cache path stays usable inside ``roots``.
-
-    Mirrors the jail: ``always_deny`` wins; ``read_write`` grants beat
-    ``deny``; ``shared_write`` is writable only outside ``deny``; reads
-    outside ``deny`` are open. Relative values (Playwright's ``0`` sentinel,
-    a cwd-relative dir) are not aimed at the denied home, so they are left
-    alone.
-    """
     raw = Path(value).expanduser()
     if not raw.is_absolute():
         return True
@@ -982,7 +740,6 @@ def _jail_allows(value: str, roots: JailRoots, *, write: bool) -> bool:
 
 @functools.cache
 def _created_cache_dirs(root: Path) -> frozenset[str]:
-    """Create the cache subdirs once per process; names that failed are left out."""
     created: set[str] = set()
     for key, name, _ in _TOOLCHAIN_CACHE_DIRS:
         path = root / name
@@ -1001,16 +758,6 @@ def toolchain_cache_env(
     *,
     environ: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
-    """Point uv, Playwright, matplotlib, and XDG caches at :func:`toolchain_cache_directory`.
-
-    A host value the jail can still use (writable for caches, readable for
-    ``PLAYWRIGHT_BROWSERS_PATH``) is kept; only unset values, or ones the jail
-    would block, are redirected. A directory that cannot be created is
-    skipped and the host value left in place rather than failing the
-    command. When ``UV_TOOL_BIN_DIR`` is redirected it is appended to
-    ``environ``'s ``PATH`` so installed tools resolve without shadowing
-    anything already on it.
-    """
     if environ is None:
         environ = os.environ
     root = toolchain_cache_directory(workspace)
@@ -1037,13 +784,6 @@ def jailed_argv(
     *,
     support: IsolationSupport,
 ) -> tuple[str, list[str]]:
-    """Rewrite an argv to run under a deny-by-default filesystem jail.
-
-    Raises ``ValueError`` when ``support`` is unavailable or any root
-    contains seatbelt metacharacters — callers should treat that the same as
-    a failed isolation attempt (see each caller's own fail-open/fail-closed
-    policy; this function itself has no opinion on that).
-    """
     if not support.available:
         raise ValueError(f"isolation is unavailable: {support.detail}")
     if roots.is_empty():

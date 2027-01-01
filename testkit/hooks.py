@@ -1,5 +1,3 @@
-"""Hook payload builder and recording hook shared by hook tests."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -25,13 +23,10 @@ def _payload(event: HookEvent = HookEvent.PRE_TURN, **kw: Any) -> HookPayload:
 
 
 def payload(event: HookEvent = HookEvent.PRE_TURN, **kw: Any) -> HookPayload:
-    """Build a hook payload. ``_payload`` is the same builder."""
     return _payload(event, **kw)
 
 
 class RecordingHook:
-    """Append each fired event. Register on one sequence or every lifecycle point."""
-
     def __init__(self) -> None:
         self.events: list[HookEvent] = []
 

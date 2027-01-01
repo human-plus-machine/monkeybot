@@ -1,10 +1,3 @@
-"""Stdio MCP server for T2-WEB-05. Exposes ``browser_stop`` and nothing else.
-
-Writes ``MB_BROWSER_STOP_MARKER`` only when that path is absolute and its
-parent directory already exists. The loop driver expands ``{workspace}`` into
-the MCP env overlay before this process starts.
-"""
-
 from __future__ import annotations
 
 import os

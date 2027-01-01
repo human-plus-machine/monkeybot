@@ -1,9 +1,3 @@
-"""Storage parity across sqlite, Postgres, and Firestore (T1-STORE-01 … 16).
-
-Sqlite always runs. Postgres and Firestore skip unless
-``MONKEYBOT_TEST_POSTGRES_URL`` / ``FIRESTORE_EMULATOR_HOST`` are set.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -87,7 +81,6 @@ def _outbox(
 
 
 async def _clear_stored_row_id(backend: Any, thread_id: str, row_id: str) -> None:
-    """Blank one stored row id so ``load`` reports ``legacy:<key>``."""
     conn = getattr(backend, "_conn", None)
     if conn is not None:
         await conn.execute(
@@ -607,7 +600,6 @@ async def test_request_history_snapshot_matches_load(open_backend: Any) -> None:
 
 
 async def _history_meta(backend: Any, thread_id: str) -> list[dict[str, Any]]:
-    """``created_at``, ``turn_id``, and ``message_id`` in load order."""
     scope = backend._agent_scope
     conn = getattr(backend, "_conn", None)
     if conn is not None:
@@ -672,7 +664,6 @@ async def _stamp_history(
     thread_id: str,
     specs: list[tuple[int, str, str]],
 ) -> None:
-    """Set ``created_at``, ``turn_id``, and ``message_id`` on the thread's rows, in order."""
     scope = backend._agent_scope
     conn = getattr(backend, "_conn", None)
     if conn is not None:

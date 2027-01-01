@@ -1,5 +1,3 @@
-"""monkeybot refresh — additive update of packaged YAML defaults on an existing agent."""
-
 from __future__ import annotations
 
 import argparse

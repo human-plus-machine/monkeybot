@@ -1,5 +1,3 @@
-"""Native /goal lifecycle over scheduled-loop persistence."""
-
 from __future__ import annotations
 
 import json
@@ -26,20 +24,16 @@ _WAKE_TEXT_MAX = 2000
 logger = logging.getLogger(__name__)
 
 
-class GoalConflictError(ValueError):
-    """Session already has a different open goal."""
+class GoalConflictError(ValueError): ...
 
 
-class GoalNotFoundError(ValueError):
-    """No matching goal for this session or id."""
+class GoalNotFoundError(ValueError): ...
 
 
-class GoalPausedError(ValueError):
-    """A wake arrived for a goal the user or the budget paused."""
+class GoalPausedError(ValueError): ...
 
 
-class GoalClosedError(ValueError):
-    """A wake arrived for a goal that is already completed or failed."""
+class GoalClosedError(ValueError): ...
 
 
 def _completion_evidence(raw: str | None) -> object:
@@ -78,8 +72,6 @@ def goal_to_json(row: ScheduledLoopRow) -> dict[str, object]:
 
 
 class DurableGoalService:
-    """One open goal per origin session. Scheduler ticks are an implementation detail."""
-
     def __init__(self, store: ScheduledLoopStore, *, goals: GoalsConfig | None = None) -> None:
         self._store = store
         self._goals = goals or GoalsConfig()
@@ -120,9 +112,6 @@ class DurableGoalService:
         try:
             row = await self._store.create(spec)
         except OpenGoalExistsError:
-            # SQL backends enforce the invariant with a partial unique index;
-            # Firestore serializes creation through a per-session lock document.
-            # Re-read after a losing race to preserve idempotent create semantics.
             raced = await self.open_for_session(session_id)
             if raced is None:
                 raise
@@ -318,11 +307,6 @@ class DurableGoalService:
         stop_reason: str | None,
         next_tick_at_ms: int | None = None,
     ) -> ScheduledLoopRow:
-        """Await a store transition and mirror it onto ``row``.
-
-        Mirroring avoids a second read; ``next_tick_at_ms=None`` keeps the
-        stored schedule. Every transition releases any tick claim.
-        """
         if not await mutation:
             raise GoalNotFoundError(row.loop_id)
         return replace(

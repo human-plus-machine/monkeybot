@@ -1,5 +1,3 @@
-"""Smoke tests for the realtime app factory."""
-
 from __future__ import annotations
 
 from monkeybot.gateway.realtime.app import create_realtime_app
@@ -22,7 +20,6 @@ def test_create_realtime_app_exposes_sse_routes() -> None:
 
 
 def test_create_realtime_app_exposes_chat_history_routes() -> None:
-    """The combined gateway used by the Mac app must support chat deletion."""
     app = create_realtime_app()
     methods: set[str] = set()
     for route in app.routes:
@@ -38,7 +35,6 @@ def test_create_realtime_app_uses_combined_lifespan() -> None:
 
 
 def test_create_realtime_app_wires_gateway_loop_port() -> None:
-    """Chat /reply must use GatewayLoopPort, not the no-op default loop."""
     app = create_realtime_app()
     assert isinstance(app.state.loop, GatewayLoopPort)
     assert app.state.loop._serving_app() is app

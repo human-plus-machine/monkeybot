@@ -1,5 +1,3 @@
-"""Tests for the ! local-shell helpers."""
-
 from __future__ import annotations
 
 import os
@@ -41,7 +39,7 @@ def test_kill_process_tree_swallows_permission_error(monkeypatch) -> None:
 
     monkeypatch.setattr(process_tree.os, "killpg", _boom_killpg)
     monkeypatch.setattr(process_tree.os, "kill", _boom_kill)
-    process_tree.kill_process_tree(4321)  # must not raise
+    process_tree.kill_process_tree(4321)
 
 
 def test_run_local_shell_timeout(tmp_path: Path) -> None:
@@ -65,13 +63,6 @@ def test_run_local_shell_caps_unbounded_output(tmp_path: Path) -> None:
 
 
 def test_run_local_shell_timeout_kills_grandchildren(tmp_path: Path) -> None:
-    """A timed-out command must not leave children it spawned still running.
-
-    Regression test: plain `subprocess.run(..., timeout=...)` only kills the
-    shell itself, so a backgrounded grandchild (e.g. `sleep 300 &`) survives
-    past the reported timeout. run_local_shell must kill the whole process
-    group instead.
-    """
     pid_file = tmp_path / "child.pid"
     child_script = (
         f"import pathlib, os, time; "
@@ -92,8 +83,6 @@ def test_run_local_shell_timeout_kills_grandchildren(tmp_path: Path) -> None:
             time.sleep(0.05)
     assert child_pid is not None, "grandchild never started"
 
-    # Give the kill signal a moment to land, then confirm the grandchild
-    # didn't survive the shell's death.
     deadline = time.monotonic() + 2.0
     alive = True
     while time.monotonic() < deadline:
@@ -126,11 +115,6 @@ def test_kill_process_tree_uses_killpg_on_posix(monkeypatch) -> None:
 
 
 def test_kill_process_tree_uses_taskkill_on_windows(monkeypatch) -> None:
-    """Regression test for the AttributeError os.killpg raised on Windows.
-
-    os.killpg doesn't exist on Windows, so the POSIX-only kill path would
-    crash a timed-out `!` command instead of finishing the tool block there.
-    """
     monkeypatch.setattr(process_tree, "IS_WINDOWS", True)
     calls: list[list[str]] = []
     monkeypatch.setattr(

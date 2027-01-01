@@ -1,5 +1,3 @@
-"""Remote background jobs on the session table: wake, kill, loss, timeout."""
-
 from __future__ import annotations
 
 import asyncio

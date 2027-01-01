@@ -1,5 +1,3 @@
-"""Optional LLM providers (lazy-imported on access and inside ``stream()``)."""
-
 from __future__ import annotations
 
 import importlib

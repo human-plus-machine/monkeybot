@@ -1,5 +1,3 @@
-"""Vertex Claude uses the same Anthropic message builder as direct Claude."""
-
 from __future__ import annotations
 
 from monkeybot.providers._utils import build_anthropic_messages

@@ -1,5 +1,3 @@
-"""Normalize and validate POST /reply bodies into user ContentBlock lists."""
-
 from __future__ import annotations
 
 from monkeybot.core.attachments.config import max_attachments_per_reply
@@ -14,8 +12,6 @@ from monkeybot.core.types.content_blocks import (
 
 
 class ReplyBodyError(ValueError):
-    """Validation failure for reply body normalization."""
-
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code

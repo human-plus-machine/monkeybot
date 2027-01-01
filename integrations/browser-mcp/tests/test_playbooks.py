@@ -1,5 +1,3 @@
-"""Tests for playbook path confinement and host slug normalization."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -11,7 +9,6 @@ from browser_mcp import playbooks
 
 @pytest.fixture(autouse=True)
 def _isolated_playbooks_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Each test uses a fresh temp playbooks root."""
     root = tmp_path / "playbooks"
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("BROWSER_MCP_PLAYBOOKS_DIR", str(root))
@@ -51,7 +48,6 @@ def test_host_slug_rejects_traversal_and_invalid_hosts(host_or_url: str) -> None
 
 
 def test_host_slug_ignores_url_path_segments(_isolated_playbooks_dir: Path) -> None:
-    """Path segments after the host must not influence the on-disk filename."""
     assert playbooks.host_slug("evil/../../../secret") == "evil"
     assert playbooks.playbook_path("evil/../../../secret") == _isolated_playbooks_dir / "evil.md"
 

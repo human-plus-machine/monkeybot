@@ -1,5 +1,3 @@
-"""Tests for observability lifecycle."""
-
 from __future__ import annotations
 
 import importlib
@@ -77,7 +75,6 @@ def test_init_observability_otlp_failure_does_not_raise(
 
 
 def _otlp_batch_size(monkeypatch: pytest.MonkeyPatch) -> object:
-    """Build the OTLP processor with ``BatchSpanProcessor`` stubbed; return its batch size arg."""
     import opentelemetry.sdk.trace.export as export_mod
 
     from monkeybot.observability import _create_span_processor
@@ -153,7 +150,6 @@ def test_get_tracer_returns_noop_when_disabled(reset_observability_state: None) 
 def test_import_runtime_loop_with_observability_disabled(
     monkeypatch: pytest.MonkeyPatch, reset_observability_state: None
 ) -> None:
-    """Loop module must import when OTel is not initialized (lazy observability imports)."""
     monkeypatch.setenv("MONKEYBOT_OTEL_ENABLED", "false")
     import monkeybot.core.runtime.loop as loop_mod
 
@@ -200,5 +196,4 @@ def test_init_observability_rejects_unknown_exporter(
 @pytest.mark.skip(
     reason="Dev dependency group always installs opentelemetry; use optional-extra CI job to enforce"
 )
-def test_import_loop_without_observability_extra() -> None:
-    """Placeholder for subprocess import without opentelemetry installed (spec AC-008)."""
+def test_import_loop_without_observability_extra() -> None: ...

@@ -1,5 +1,3 @@
-"""Session-owned OpenSandbox container: one create, idle reap, attach, timings."""
-
 from __future__ import annotations
 
 import asyncio

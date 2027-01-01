@@ -1,5 +1,3 @@
-"""Test doubles for :class:`~monkeybot.core.llm.realtime_provider.RealtimeSession`."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -13,8 +11,6 @@ from monkeybot.core.llm.realtime_provider import (
 
 
 class ScriptedRealtimeSession:
-    """Deterministic in-memory realtime session for unit tests."""
-
     def __init__(
         self,
         events: list[RealtimeEvent],
@@ -104,8 +100,6 @@ class ScriptedRealtimeSession:
 
 
 class ScriptedRealtimeProvider:
-    """Deterministic factory for :class:`ScriptedRealtimeSession`."""
-
     def __init__(
         self,
         *,

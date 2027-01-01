@@ -1,5 +1,3 @@
-"""Subprocess worker for the ``task`` tool: stdin :class:`SubagentEnvelope` JSON, stdout NDJSON events."""
-
 from __future__ import annotations
 
 import asyncio
@@ -80,11 +78,6 @@ def _attached_sandbox_session(
     skills: Path,
     artifacts: Path | None,
 ) -> Any | None:
-    """A client for the parent's container. Closing it does not kill the container.
-
-    No id means the worker keeps the private container ``CoreToolExecutor``
-    builds for itself. The OpenSandbox SDK can reconnect by id (``Sandbox.connect``).
-    """
     if not envelope.sandbox_id:
         return None
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
@@ -103,7 +96,6 @@ def _attached_sandbox_session(
 
 
 def _subagent_memory_uri(envelope: SubagentEnvelope) -> str:
-    """Envelope URI is authoritative; empty means no memory (ignore ambient env)."""
     return envelope.memory_storage_uri.strip()
 
 
@@ -185,7 +177,6 @@ async def _open_child_transcript(
     provider_name: str,
     memory_on: bool,
 ) -> TranscriptWriter | None:
-    """Write a child transcript when capture is on and the parent session is known."""
     parent_session_id = (envelope.parent_session_id or "").strip()
     if not parent_session_id or not transcript_enabled_from_config(config_path):
         return None
@@ -252,12 +243,6 @@ async def _stream_run_loop_events(
 
 
 def _event_for_ndjson_pipe(evt: AgentEvent) -> AgentEvent:
-    """Shrink live-only payloads before writing to the parent NDJSON pipe.
-
-    ``SystemPromptSnapshot.text`` includes the full MemPalace wake-up block.
-    Emitting that verbatim used to blow asyncio's 64 KiB
-    ``readline`` limit on the parent. Parent drain ignores the snapshot anyway.
-    """
     if isinstance(evt, SystemPromptSnapshot):
         return SystemPromptSnapshot(
             request_id=evt.request_id,
@@ -386,8 +371,6 @@ async def _async_main() -> None:
         except OSError as exc:
             logger.info("MCP config skipped (%s): %s", mcp_config, exc)
 
-        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
-        # First, so a call it denies never asks the user to approve its binary.
         inspectors: list[ToolInspector] = [PythonScreenInspector()]
         run_allow_cmds: list[str] | None = None
         run_allow_paths: list[str] | None = None
@@ -415,18 +398,10 @@ async def _async_main() -> None:
             current_env("PERMISSION_CONFIG", "monkeybot_config/permissions.yaml"),
             agent_root,
         )
-        # Subagents have no interactive session to prompt: reuse the parent's
-        # ruleset, but resolve "ask" to deny instead of a confirm that can
-        # never be answered.
         perm_insp = try_load_permission_inspector(perm_path, allow_ask=False)
         if perm_insp is not None:
             inspectors.append(perm_insp)
 
-        # Same no-interactive-session rule as above: an ungranted absolute
-        # path still hard-denies (confirm with no bus -> deny), but a folder
-        # already durably granted (Settings, or an earlier "Always allow" in
-        # the parent's chat) works transparently here too — that decision
-        # never needs to ask.
         from monkeybot.core.tools.sandbox_executor import SandboxConfig
 
         inspectors.append(
@@ -440,9 +415,6 @@ async def _async_main() -> None:
         )
 
         provider = _resolve_provider()
-        # Prefer parent-allocated id so SSE progress and the child transcript share one key.
-        # Otherwise namespace spill dirs under the parent chat session so session-end
-        # cleanup can remove ``.monkeybot/spill/subagent:{session_id}:*``.
         if envelope.child_thread_id:
             thread_id = envelope.child_thread_id
         else:
@@ -452,7 +424,6 @@ async def _async_main() -> None:
 
         cfg = get_config_store().current_or_none()
         window_tokens = context_window_tokens(cfg)
-        # A subagent starts with a fresh ledger: it has read nothing the parent read.
         read_ledger = FileReadLedger()
 
         extra_tools: list[Any] = []
@@ -545,8 +516,6 @@ async def _async_main() -> None:
         _clear_span_exporter_buffer()
         init_observability()
         try:
-            # Subagents read palace wake-up via MemorySubsystem but do not
-            # register ingest hooks or start a writer — parent owns automatic capture.
             async with span_subagent(
                 thread_id=thread_id,
                 request_id=request_id,

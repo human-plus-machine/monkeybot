@@ -1,5 +1,3 @@
-"""Screenshot capture."""
-
 from __future__ import annotations
 
 from browser_mcp import screenshots

@@ -1,5 +1,3 @@
-"""Tests for :mod:`monkeybot.core.hooks`."""
-
 from __future__ import annotations
 
 import asyncio

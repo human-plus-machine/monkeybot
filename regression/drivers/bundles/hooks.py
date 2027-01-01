@@ -1,5 +1,3 @@
-"""Verification gate, evidence guard, secret scanner, and memory index lines."""
-
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
@@ -23,15 +21,12 @@ def _index_hook(lines: list[str]) -> object:
 
 
 def register_memory_index(manager: HookManager, ctx: RunCtx) -> None:
-    """PRE_TURN index lines. Registered before the memory hooks, ahead of git."""
     index = list(ctx.scenario.memory.index) if ctx.scenario.memory is not None else []
     if index:
         manager.register(HookEvent.PRE_TURN, _index_hook(index))
 
 
 class _ScenarioSecretScanner:
-    """Scenario scanner. ``raise`` mode throws; ``scan_and_redact`` withholds."""
-
     def __init__(self, *, raise_scan: bool) -> None:
         self._raise_scan = raise_scan
 
@@ -44,7 +39,6 @@ class _ScenarioSecretScanner:
 
 
 def _take_secret_scanner_mode(env: dict[str, str], hook_names: Sequence[str]) -> str | None:
-    """Pop the scenario scanner mode. ``None`` means the real scanner stays."""
     raw = env.pop(_SECRET_SCANNER_ENV, None)
     if "secret_scanner" not in hook_names:
         if raw is not None:
@@ -62,7 +56,6 @@ def _take_secret_scanner_mode(env: dict[str, str], hook_names: Sequence[str]) ->
 
 @contextmanager
 def _installed_secret_scanner(mode: str | None) -> Iterator[None]:
-    """Patch both ``get_scanner`` bindings for the run, then restore them."""
     if mode is None:
         yield
         return

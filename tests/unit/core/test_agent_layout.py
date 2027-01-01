@@ -1,5 +1,3 @@
-"""Contract tests for canonical agent-root path resolution."""
-
 from __future__ import annotations
 
 import os
@@ -76,18 +74,12 @@ def test_bootstrap_layout_is_identical_from_every_launch_cwd(
         assert layout.agent_root == agent.resolve()
         assert layout.workspace_root == (agent / "workspace").resolve()
         assert layout.skills_path == (agent / "skills").resolve()
-        # artifacts_path is opt-in only (ARTIFACTS_PATH) — no auto-derived
-        # default, unlike skills_path. See test_workspace_root_override_beats_yaml
-        # for the ARTIFACTS_PATH-set case.
         assert layout.artifacts_path is None
         assert layout.db_url == f"sqlite:///{(agent / 'data' / 'monkeybot.db').resolve()}"
         assert layout.memory_storage_uri == f"local://{(agent / 'memory').resolve()}"
         assert os.environ["MODEL_NAME"] == "from-root-dotenv"
         assert os.environ["MONKEYBOT_WORKSPACE_ROOT"] == str((agent / "workspace").resolve())
 
-        # Every launch surface must agree with the canonical layout after the
-        # same bootstrap, regardless of whether it started at root, a nested
-        # workspace path, or an unrelated launcher cwd with MONKEYBOT_CONFIG.
         from monkeybot_cli.config_resolve import resolve_agent_root as cli_agent_root
 
         from monkeybot.core.subagents import subagent_worker
@@ -107,11 +99,6 @@ def test_bootstrap_layout_is_identical_from_every_launch_cwd(
 def test_agent_id_defaults_to_agent_root_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """With no explicit identity set, agent_id falls back to the resolved
-    agent root path (PR #179 review: this default strands history if the
-    agent is later moved — paths.agent_id/MONKEYBOT_AGENT_ID is the escape
-    hatch, covered by test_agent_id_env_override_wins below).
-    """
     agent = tmp_path / "agent"
     _write_agent(agent)
     before = dict(os.environ)
@@ -128,9 +115,6 @@ def test_agent_id_defaults_to_agent_root_path(
 
 
 def test_agent_id_env_override_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``MONKEYBOT_AGENT_ID`` (or yaml ``paths.agent_id``) gives a durable
-    identity that survives moving the agent root or mounting it elsewhere.
-    """
     agent = tmp_path / "agent"
     _write_agent(agent)
     before = dict(os.environ)
@@ -141,7 +125,6 @@ def test_agent_id_env_override_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         monkeypatch.setenv("MONKEYBOT_AGENT_ID", "stable-agent-id")
         layout = bootstrap_agent_layout()
         assert layout.agent_id == "stable-agent-id"
-        # Propagated to child processes (subagent workers), same as DB_URL etc.
         assert os.environ["MONKEYBOT_AGENT_ID"] == "stable-agent-id"
     finally:
         os.environ.clear()
@@ -152,7 +135,6 @@ def test_agent_id_env_override_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def test_yaml_workspace_root_wins_over_process_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``paths.workspace_root`` in monkeybot.yaml beats MONKEYBOT_WORKSPACE_ROOT."""
     agent = tmp_path / "agent"
     _write_agent(agent)
     custom = tmp_path / "mounted-workspace"
@@ -174,7 +156,6 @@ def test_yaml_workspace_root_wins_over_process_env(
 def test_yaml_workspace_root_wins_over_legacy_workspace_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``paths.workspace_root`` in monkeybot.yaml beats legacy WORKSPACE_ROOT."""
     agent = tmp_path / "agent"
     _write_agent(agent)
     custom = tmp_path / "legacy-mounted-workspace"
@@ -199,7 +180,6 @@ def test_yaml_workspace_root_wins_over_legacy_workspace_root(
 def test_workspace_root_override_beats_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Absolute ``MONKEYBOT_WORKSPACE_ROOT_OVERRIDE`` remaps the agent workspace."""
     agent = tmp_path / "agent"
     _write_agent(agent)
     custom = tmp_path / "workspace-memory"
@@ -216,8 +196,6 @@ def test_workspace_root_override_beats_yaml(
 
         assert layout.workspace_root == custom.resolve()
         assert os.environ["MONKEYBOT_WORKSPACE_ROOT"] == str(custom.resolve())
-        # artifacts_path is opt-in only — a workspace override alone grants no
-        # extra writable root.
         assert layout.artifacts_path is None
     finally:
         os.environ.clear()
@@ -228,12 +206,6 @@ def test_workspace_root_override_beats_yaml(
 def test_artifacts_path_is_opt_in_via_env_and_follows_workspace_override(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ARTIFACTS_PATH must be set explicitly by the caller (e.g. the Mac app) —
-    it's a writable extra root, so there's no safe default to derive. The
-    caller is expected to compute it relative to the *actual* workspace root
-    it's overriding to (a sibling of the workspace-memory dir), not agent_root;
-    this test only confirms monkeybot honors whatever absolute path is given.
-    """
     agent = tmp_path / "agent"
     _write_agent(agent)
     custom_workspace = tmp_path / "workspace-memory"

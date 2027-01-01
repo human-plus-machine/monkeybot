@@ -1,9 +1,3 @@
-"""Self-checks for the live runner's failure-ledger records and the T4-GW-01 invariant.
-
-The gateway is a mocked transport and the model is never called. The run JSON the invariant
-is checked against is regression/selftest/recorded/t4_run_smoke_sample.json.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -138,8 +132,6 @@ def test_the_runner_counts_a_duplicate_turn_complete() -> None:
 
 
 class _Chunks(httpx.AsyncByteStream):
-    """A body delivered in separate chunks, like a live SSE stream."""
-
     def __init__(self, parts: list[bytes]) -> None:
         self._parts = parts
 

@@ -1,18 +1,3 @@
-"""Tests for HookManager integration in :mod:`monkeybot.core.runtime.loop`.
-
-Verifies that:
-
-* Lifecycle hook events fire at the expected points.
-* ``PRE_TURN.inject_text`` lands in the send-time tail for the current turn.
-* ``PRE_TURN.inject_memory_lines`` are added to ``ctx.memory_index``.
-* ``PRE_TOOL.inject_text`` lands in the **next** request's send-time tail (not the tool result).
-* Tool results sent to the provider are unmodified (ground truth).
-* ``TOOL_DEFINITION`` can filter tools before the provider call.
-* ``BEFORE_PROVIDER_REQUEST`` can rewrite provider messages.
-* ``AFTER_PROVIDER_RESPONSE`` fires with assistant text / usage (fire-and-forget).
-* Hooks are optional: omitting ``hook_manager`` leaves loop behavior unchanged.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -46,7 +31,6 @@ from testkit.provider import CapturingProvider
 
 
 def _call_text(messages: list[Message]) -> str:
-    """All text the provider saw on one call, including the send-time tail."""
     return "\n".join(
         block.text for message in messages for block in message.content if isinstance(block, Text)
     )
@@ -54,7 +38,6 @@ def _call_text(messages: list[Message]) -> str:
 
 @pytest.mark.asyncio
 async def test_no_hook_manager_keeps_behavior_unchanged() -> None:
-    """Loop must run end-to-end identically when ``hook_manager`` is omitted."""
     prov = CapturingProvider([[TextDelta(text="ok"), Done()]])
     hist = FakeHistory()
     exe = RecordingExecutor()
@@ -76,8 +59,6 @@ async def test_no_hook_manager_keeps_behavior_unchanged() -> None:
 
 @pytest.mark.asyncio
 async def test_user_message_pre_turn_and_post_turn_all_fire() -> None:
-    """All three fire. USER_MESSAGE + POST_TURN are fire-and-forget so wall-clock
-    order vs. PRE_TURN is not guaranteed; only PRE_TURN is awaited synchronously."""
     mgr = HookManager()
     fired: list[HookEvent] = []
 
@@ -104,7 +85,7 @@ async def test_user_message_pre_turn_and_post_turn_all_fire() -> None:
     ):
         pass
 
-    await asyncio.sleep(0.02)  # let fire-and-forget USER_MESSAGE / POST_TURN drain
+    await asyncio.sleep(0.02)
     assert set(fired) == {
         HookEvent.USER_MESSAGE,
         HookEvent.PRE_TURN,
@@ -114,8 +95,6 @@ async def test_user_message_pre_turn_and_post_turn_all_fire() -> None:
 
 @pytest.mark.asyncio
 async def test_pre_turn_fires_before_provider_stream() -> None:
-    """PRE_TURN must complete before the first provider.stream call so any
-    injection lands in that turn's system prompt."""
     mgr = HookManager()
     pre_turn_seen_n_streams: list[int] = []
     prov = CapturingProvider([[TextDelta(text="ok"), Done()]])
@@ -247,7 +226,6 @@ async def test_pre_tool_fires_before_post_tool_and_carries_args() -> None:
     mgr.register(HookEvent.PRE_TOOL, record)
     mgr.register(HookEvent.POST_TOOL, record)
 
-    # turn 1: provider asks for run_command; turn 2: provider returns final text
     prov = CapturingProvider(
         [
             [
@@ -275,7 +253,6 @@ async def test_pre_tool_fires_before_post_tool_and_carries_args() -> None:
     assert len(pre) == 1 and len(post) == 1
     assert pre[0][1] == "run_command" and pre[0][2] == {"command": "ls"}
     assert post[0][1] == "run_command"
-    # Confirm order PRE_TOOL precedes POST_TOOL
     assert fired.index((HookEvent.PRE_TOOL, "run_command", {"command": "ls"})) < fired.index(
         (HookEvent.POST_TOOL, "run_command", {"command": "ls"})
     )
@@ -283,8 +260,6 @@ async def test_pre_tool_fires_before_post_tool_and_carries_args() -> None:
 
 @pytest.mark.asyncio
 async def test_pre_tool_injection_lands_on_next_request_only() -> None:
-    """PRE_TOOL.inject_text must appear in the NEXT provider call's tail,
-    not in the tool result or the system text, and must clear after one use."""
     mgr = HookManager()
 
     async def inject(p: HookPayload) -> None:
@@ -322,7 +297,6 @@ async def test_pre_tool_injection_lands_on_next_request_only() -> None:
     assert "ABOUT THIS FILE" in _call_text(prov.message_snapshots[1])
     assert "ABOUT THIS FILE" not in prov.system_texts[1]
 
-    # Tool result in history must be the raw executor output, unmodified.
     tool_response = next(
         (b for m in hist.rows for b in m.content if isinstance(b, ToolResponse)),
         None,
@@ -335,7 +309,6 @@ async def test_pre_tool_injection_lands_on_next_request_only() -> None:
 
 @pytest.mark.asyncio
 async def test_pre_tool_extra_clears_after_one_use() -> None:
-    """A PRE_TOOL injection on turn 1 must NOT leak into turn 3, and must not change the system text."""
     mgr = HookManager()
     call_count = {"n": 0}
 
@@ -348,11 +321,8 @@ async def test_pre_tool_extra_clears_after_one_use() -> None:
 
     prov = CapturingProvider(
         [
-            # turn 1: ask for tool
             [ToolCall(call_id="c1", name="run_command", args={"command": "a"}), Done()],
-            # turn 2: tool result returned; ask for ANOTHER tool
             [ToolCall(call_id="c2", name="run_command", args={"command": "b"}), Done()],
-            # turn 3: final text
             [TextDelta(text="done"), Done()],
         ]
     )
@@ -378,11 +348,6 @@ async def test_pre_tool_extra_clears_after_one_use() -> None:
 
 @pytest.mark.asyncio
 async def test_history_refresh_keeps_this_turn_runtime_notes() -> None:
-    """Compaction rebuilds the prompt after the notes were already attached.
-
-    The request-long note and the one-shot note are both for this call, and
-    both survive the rebuild in the tail. Neither is written into the system text.
-    """
     state = _TurnState(
         ctx=_ctx(),
         user_text="hi",
@@ -592,7 +557,6 @@ async def test_identical_tool_definition_list_does_not_set_tools_dirty(tmp_path:
 
 
 def test_tools_dirty_reason_keeps_the_first_cause() -> None:
-    """A hook re-marking MCP-dirtied tools must not relabel the change as its own."""
     from monkeybot.core.runtime.doom_loop import _DoomLoopTracker
     from monkeybot.core.runtime.tool_dispatch import ToolBatchState
     from monkeybot.core.runtime.turn_loop import _mark_tools_dirty, _TurnState
@@ -623,12 +587,7 @@ def test_tools_dirty_reason_keeps_the_first_cause() -> None:
     assert state.tools_dirty_reason == "hook", "an unattributed change still records a cause"
 
 
-# --- Credential broker phase 5.3: outbound scan wired into the turn loop ---
-
-
 class _MarkerScanner:
-    """Reports a hit for any text containing MARKER, mirroring SecretScanner's shape."""
-
     MARKER = "the-secret-value"
 
     def scan(self, texts: list[str]) -> list[object]:
@@ -641,13 +600,9 @@ class _MarkerScanner:
 async def test_credential_egress_blocked_redacts_before_next_provider_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A secret in turn 1's assistant text never reaches turn 2's provider call."""
     from monkeybot.core.runtime import loop_hooks
 
     monkeypatch.setattr(loop_hooks, "get_scanner", lambda: _MarkerScanner())
-    # MONKEYBOT_RUN_ID is grant scope, not execution kind: an interactive chat's
-    # gateway spawn sets it to the session key, so its mere presence must not
-    # be read as "this is a routine".
     monkeypatch.setenv("MONKEYBOT_RUN_ID", "gateway-session-key")
     monkeypatch.delenv("MONKEYBOT_RUN_KIND", raising=False)
 
@@ -675,8 +630,6 @@ async def test_credential_egress_blocked_redacts_before_next_provider_call(
     ]
 
     assert any(getattr(e, "kind", None) == "CredentialEgressBlocked" for e in events)
-    # Chat (MONKEYBOT_RUN_KIND unset/not "routine"): the turn continues to a
-    # second provider call, even though MONKEYBOT_RUN_ID is set.
     assert len(prov.message_snapshots) == 2
     assistant_msg = next(m for m in prov.message_snapshots[1] if m.role == "assistant")
     body = "".join(b.text for b in assistant_msg.content if isinstance(b, Text))
@@ -689,7 +642,6 @@ async def test_credential_egress_blocked_redacts_before_next_provider_call(
 async def test_credential_egress_blocked_ends_routine_without_second_provider_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With MONKEYBOT_RUN_KIND=routine, a hit ends the turn instead of calling the provider again."""
     from monkeybot.core.runtime import loop_hooks
 
     monkeypatch.setattr(loop_hooks, "get_scanner", lambda: _MarkerScanner())
@@ -729,11 +681,7 @@ async def test_credential_egress_blocked_ends_routine_without_second_provider_ca
         and "Max turns exceeded" in (getattr(e, "error", None) or "")
         for e in events
     )
-    # The second provider call (which would have sent the secret) never happens.
     assert len(prov.message_snapshots) == 1
-
-
-# --- PRE_FINAL_ANSWER seam ---
 
 
 async def _run_collect(
@@ -796,7 +744,7 @@ async def test_pre_final_answer_rejection_discards_held_text_and_asks_again() ->
 
     assert prov._idx == 2
     assert seen_candidates == ["All done!", "Ran pytest: 5 passed."]
-    assert _deltas(events) == "Ran pytest: 5 passed."  # the refused answer was never streamed
+    assert _deltas(events) == "Ran pytest: 5 passed."
     (gate_event,) = _gate_events(events)
     assert gate_event.detail == "[Harness] Run the tests first."
     assert prov.system_texts[0] == prov.system_texts[1]
@@ -821,7 +769,7 @@ async def test_without_hold_the_refused_answer_has_already_streamed() -> None:
 
     mgr.register(HookEvent.PRE_FINAL_ANSWER, gate)
     events = await _run_collect(CapturingProvider(_answer_script("All done!", "fixed")), mgr)
-    assert _deltas(events) == "All done!fixed"  # hold is the hook's responsibility
+    assert _deltas(events) == "All done!fixed"
     assert len(_gate_events(events)) == 1
 
 
@@ -847,8 +795,8 @@ async def test_pre_final_answer_rejections_are_capped_per_message() -> None:
     events = await _run_collect(prov, mgr, max_turns=20)
 
     assert len(_gate_events(events)) == _FINAL_ANSWER_REJECTIONS
-    assert calls == _FINAL_ANSWER_REJECTIONS  # the hook is not even asked past the cap
-    assert _deltas(events) == f"answer {_FINAL_ANSWER_REJECTIONS}"  # first answer past the cap
+    assert calls == _FINAL_ANSWER_REJECTIONS
+    assert _deltas(events) == f"answer {_FINAL_ANSWER_REJECTIONS}"
     assert prov._idx == _FINAL_ANSWER_REJECTIONS + 1
     assert events[-1].kind == "TurnComplete"
 
@@ -906,19 +854,13 @@ async def test_pre_final_answer_is_skipped_for_tool_turns_and_empty_text() -> No
         [TextDelta(text="final"), Done()],
     ]
     await _run_collect(CapturingProvider(script), mgr)
-    assert candidates == ["final"]  # tool-calling turns never reach the gate
+    assert candidates == ["final"]
 
 
 @pytest.mark.asyncio
 async def test_rejected_final_answer_is_not_persisted_when_the_next_attempt_aborts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A refused answer is not history, even if the follow-up dies before streaming.
-
-    Abort persistence used to write whatever ``assistant_text`` still held. The
-    gate drops that text, and the next provider attempt starts blank, so a
-    credential block (which returns before the model speaks) cannot resurrect it.
-    """
     from monkeybot.core.runtime import loop_hooks
 
     monkeypatch.setattr(loop_hooks, "get_scanner", lambda: _MarkerScanner())
@@ -957,7 +899,6 @@ async def test_rejected_final_answer_is_not_persisted_when_the_next_attempt_abor
 async def test_prior_tool_preamble_is_not_rewritten_when_the_next_attempt_aborts(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Abort persistence writes this attempt only, not the previous tool turn's prose."""
     from monkeybot.core.runtime import loop_hooks
 
     monkeypatch.setattr(loop_hooks, "get_scanner", lambda: _MarkerScanner())

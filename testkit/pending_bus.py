@@ -1,15 +1,3 @@
-"""Pending UI responses for tool confirmations, ``ask_user``, and elicitations.
-
-A preset answer is applied when ``register_pending`` runs, which is how the
-loop unit tests approve a call before the inspector waits. ``resolve_pending``
-answers a call that is already waiting, which is how a scenario step answers
-``tool_confirmation`` and ``ask_user`` after the request event.
-
-A preset payload of ``{"_never": True}`` leaves the future pending so a real
-timeout can fire. ``{"_timeout": True}`` still resolves immediately; the
-inspector treats that payload as the timeout result.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -18,8 +6,6 @@ from typing import Any, Literal
 
 
 class PresetPendingBus:
-    """Futures for one session's pending UI responses."""
-
     def __init__(
         self,
         preset: dict[str, Any] | None = None,
@@ -34,7 +20,6 @@ class PresetPendingBus:
         self.on_publish = on_publish
 
     def register_pending(self, key: str) -> asyncio.Future[Any]:
-        """Return a future, already completed when this key was preset or resolved."""
         fut = asyncio.get_running_loop().create_future()
         self.pending_responses[key] = fut
         if key in self._deferred:
@@ -44,10 +29,6 @@ class PresetPendingBus:
         return fut
 
     def resolve_pending(self, key: str, payload: Any) -> bool:
-        """Complete ``key``. A key that is not registered yet completes on register.
-
-        Returns False when the future was already completed.
-        """
         fut = self.pending_responses.get(key)
         if fut is None:
             self._deferred[key] = payload
@@ -79,7 +60,6 @@ class PresetPendingBus:
             self._terminated.append(key)
 
     async def publish_data(self, data_json: str, *, lane: str = "primary") -> int:
-        """Record one JSON event. ``ask_user`` publishes here before it waits."""
         del lane
         self.published.append(data_json)
         if self.on_publish is not None:

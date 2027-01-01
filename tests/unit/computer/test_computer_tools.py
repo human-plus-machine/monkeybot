@@ -1,11 +1,3 @@
-"""Tests for the ``computer_*`` CustomTool bodies.
-
-``safety.run_argv`` is monkeypatched everywhere so no test ever invokes the
-real ``open``/``pbcopy``/``pbpaste`` binaries (which would open real Finder
-windows / touch the real clipboard). Filesystem tools (list/find/move/trash)
-run against a real temp "home" directory instead — no OS-level side effects.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -44,13 +36,11 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture(autouse=True)
 def pretend_macos(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tool bodies hard-refuse on non-darwin; CI runs on Linux."""
     monkeypatch.setattr(sys, "platform", "darwin")
 
 
 @pytest.fixture(autouse=True)
 def no_real_subprocess(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail loudly if a test forgets to stub ``run_argv`` and would hit real OS state."""
 
     def _boom(argv, **kwargs):
         raise AssertionError(f"real subprocess invoked in test: {argv!r}")
@@ -247,17 +237,12 @@ class TestFind:
             await ComputerFindTool().execute({"path": str(root), "query": "report"})
         )
         assert result["results"] == []
-        # Denied credential directories must not even be leaked in skipped_dirs.
         assert ".ssh" not in result.get("skipped_dirs", [])
 
     @pytest.mark.asyncio
     async def test_bfs_finds_shallow_matches_under_tight_dir_budget(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Regression: searching ~ finds shallow Desktop PDF / code repo via BFS
-        before a deep subtree exhausts the scan budget."""
-        # Build a deep lexicographically-earlier directory ("aaa/...") that would
-        # starve depth-first os.walk before reaching Desktop or code.
         deep = home / "aaa"
         for i in range(15):
             deep = deep / f"level_{i}"
@@ -270,7 +255,6 @@ class TestFind:
         repo = home / "code" / "aurigaos"
         repo.mkdir(parents=True)
 
-        # Budget covers root + top-level dirs (aaa, code, Desktop) + 1 level, not all 15 deep levels.
         monkeypatch.setattr(safety, "FIND_MAX_DIRS", 6)
 
         pdf_res = json.loads(
@@ -303,7 +287,6 @@ class TestFind:
             d.mkdir(parents=True)
             (d / "other.txt").write_text("x")
 
-        # Advance fake monotonic clock past the timeout after scanning the first few dirs.
         calls = 0
 
         def fake_monotonic() -> float:
@@ -354,7 +337,6 @@ class TestFind:
         (home / "Library" / "Mobile Documents").mkdir(parents=True)
         (home / "Library" / "Mobile Documents" / "report.pdf").write_text("x")
 
-        # Home-root scan skips ~/Library, noise dirs, opaque bundles, and hidden dirs.
         home_res = json.loads(await ComputerFindTool().execute({"path": "~", "query": "report"}))
         assert home_res["ok"] is True
         assert [r["path"] for r in home_res["results"]] == [
@@ -363,13 +345,11 @@ class TestFind:
         skipped = set(home_res.get("skipped_dirs", []))
         assert {"Library", "node_modules", ".git", ".hidden_cache"} <= skipped
 
-        # Bundles remain matchable by their own name without descending into Contents/.
         app_res = json.loads(await ComputerFindTool().execute({"path": "~", "query": "Notes.app"}))
         assert [r["path"] for r in app_res["results"]] == [
             str((home / "Applications" / "Notes.app").resolve())
         ]
 
-        # Explicit ~/Library/... search works (still skipping denied subdirs inside Library).
         lib_res = json.loads(
             await ComputerFindTool().execute(
                 {"path": "~/Library/Mobile Documents", "query": "report"}
@@ -379,7 +359,6 @@ class TestFind:
             str((home / "Library" / "Mobile Documents" / "report.pdf").resolve())
         ]
 
-        # include_hidden=True descends into non-denied, non-noise dotdirs.
         hidden_res = json.loads(
             await ComputerFindTool().execute(
                 {"path": "~/Desktop", "query": "report", "include_hidden": True}
@@ -473,7 +452,6 @@ class TestFind:
 
         monkeypatch.setattr(os, "scandir", slow_scandir)
 
-        # Event loop stays responsive while computer_find walks off-loop.
         ticks = 0
 
         async def heartbeat() -> None:
@@ -488,7 +466,6 @@ class TestFind:
         assert ticks == 5
         assert len(json.loads(res_raw)["results"]) == 12
 
-        # Cancelling the awaiting task cancels the worker via FsCancel promptly.
         scanned = 0
         find_task = asyncio.create_task(
             ComputerFindTool().execute({"path": str(root), "query": "match"})

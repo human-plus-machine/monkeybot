@@ -1,11 +1,3 @@
-"""Replay driver checks with hand-written cassettes (no live model, no network).
-
-The recorded trajectories under ``regression/t3/trajectories/`` run as YAML items
-through the plugin. This module covers the driver itself: a cassette replays, a
-renamed tool argument is ``cassette_stale``, and a digest-only difference warns
-and still passes.
-"""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +26,6 @@ from regression.t3.tools.cassette import (
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A replay that tries to open a connection fails loudly."""
 
     def refuse(self: socket.socket, address: object) -> NoReturn:
         raise AssertionError(f"replay tried to connect to {address!r}")
@@ -241,7 +232,6 @@ def test_the_plugin_collects_a_trajectory_yaml_and_replays_it(
         ),
         encoding="utf-8",
     )
-    # A cassette next to its YAML must not be collected as a scenario itself.
     result = pytester.runpytest_inprocess("-p", "regression.plugin", "-p", "no:cacheprovider")
     result.assert_outcomes(passed=1)
 

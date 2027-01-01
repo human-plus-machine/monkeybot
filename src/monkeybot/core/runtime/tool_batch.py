@@ -1,5 +1,3 @@
-"""Tool-batch helpers: truncated reject, parallel chunking, registry mutation notes."""
-
 from __future__ import annotations
 
 import asyncio
@@ -17,7 +15,6 @@ from monkeybot.core.llm.provider import ToolCall
 from monkeybot.core.tools.types import ToolExecutionResult
 from monkeybot.core.types.types_tools import ToolDef
 
-# Max concurrent ``task`` (subagent) subprocesses per single model tool batch.
 _MAX_CONCURRENT_SUBAGENTS = 10
 _MAX_CONCURRENT_PARALLEL_TOOLS = 10
 
@@ -27,12 +24,6 @@ def _should_reject_tool_batch(
     *,
     truncated: bool,
 ) -> bool:
-    """True when no tool in this provider turn is safe to execute.
-
-    A length/max-tokens stop means every tool call may carry silently
-    incomplete args. Also reject when every call already has ``parse_error``
-    (incomplete JSON).
-    """
     if not calls:
         return False
     if truncated:
@@ -64,7 +55,6 @@ def _note_registry_mutation(
     mcp_mutated: bool,
     loops_mutated: bool,
 ) -> tuple[bool, bool]:
-    """Accumulate MCP / loops registry mutation flags after a successful tool call."""
     if tool_result.error is not None:
         return mcp_mutated, loops_mutated
     if call.name in MCP_REGISTRY_MUTATING_TOOLS or tool_result.mcp_registry_mutated:
@@ -85,7 +75,6 @@ def _parallel_tool_concurrency() -> int:
 
 
 def _parallel_safe_names(tools: Sequence[ToolDef]) -> frozenset[str]:
-    """Names marked ``parallel_safe`` (read-only / concurrent-safe tools)."""
     return frozenset(t.name for t in tools if t.parallel_safe)
 
 
@@ -94,15 +83,6 @@ def _chunk_tool_calls(
     *,
     parallel_safe: frozenset[str] | None = None,
 ) -> list[list[ToolCall]]:
-    """Split into maximal runs of consecutive parallelizable tools vs serial singles.
-
-    * Consecutive ``task`` calls may run concurrently (bounded by
-      :data:`_MAX_CONCURRENT_SUBAGENTS`).
-    * Consecutive tools in ``parallel_safe`` (read-only) may run concurrently
-      (bounded by :func:`_parallel_tool_concurrency`).
-    * ``task`` never mixes with other parallel-safe tools in one chunk.
-    * Mutating / unmarked tools stay sequential chunk-by-chunk.
-    """
     safe = parallel_safe or frozenset()
     seq = list(ordered)
     chunks: list[list[ToolCall]] = []
@@ -136,12 +116,6 @@ async def _await_user_response_any(
     timeout_sec: float | None = None,
     config: RuntimeConfig | None = None,
 ) -> dict[str, Any]:
-    """Wait for POST/resolve on ``fut`` with optional bus timeout bookkeeping.
-
-    Used by the gateway :func:`_await_user_response` and the inspector confirm path.
-    ``config`` is the turn-pinned snapshot; when omitted, the process snapshot
-    (else ``os.environ``) is used.
-    """
     snap = config if config is not None else get_config_store().current_or_none()
     t = (
         timeout_sec
@@ -163,12 +137,6 @@ def confirm_wait_stopped_by_user(
     *,
     cancelled: asyncio.Event | None = None,
 ) -> bool:
-    """True when user Stop abandoned the confirm future.
-
-    ``cancelled`` must already be set. Session DELETE and websocket teardown also
-    mark keys terminated via ``abandon_pending_cancel_all`` without setting the
-    Event; those paths re-raise instead of settling.
-    """
     if bus is None or cancelled is None or not cancelled.is_set():
         return False
     return bus.is_pending_or_terminal(pending_key) == "terminated"

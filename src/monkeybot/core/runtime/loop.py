@@ -1,28 +1,3 @@
-"""Owned agent loop — public facade for turn semantics.
-
-Callers should import from this module:
-
-- ``run`` — stream ``AgentEvent`` for one user message (ends with ``TurnComplete``)
-- ``ToolExecutorPort`` — fakeable tool execution boundary
-- ``SUMMARY_TRIGGER_RATIO`` — history-compaction trigger ratio
-
-Implementation lives under ``core/runtime/``:
-
-- ``turn_loop`` — per-turn orchestration (prepare, compact, stream, dispatch)
-- ``tool_dispatch`` — tool-batch execution (inspectors, serial/parallel exec)
-- ``tool_batch`` — batch-level helpers (rejection, chunking, registry notes)
-- ``history_compaction`` — history summarization + budgeted tool-response append
-- ``doom_loop`` — consecutive-identical-tool-call detection
-- ``loop_hooks`` — hook firing/settlement helpers
-- ``loop_messages`` — message / system-prompt shaping helpers
-- ``loop_usage`` — usage accounting + provider prompt-token helpers
-- ``loop_ports`` — fakeable tool-execution boundary (``ToolExecutorPort``)
-
-Only ``run``, ``ToolExecutorPort``, and ``SUMMARY_TRIGGER_RATIO`` are public here.
-Import private helpers directly from their owning module (e.g.
-``from .turn_loop import _EMPTY_COMPLETION_RECOVERY_NOTE``), not through this facade.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -80,21 +55,6 @@ async def run(
     input_admission: InputAdmission | None = None,
     input_provenance: str = "human",
 ) -> AsyncIterator[AgentEvent]:
-    """Stream agent events for one user message; ends with ``TurnComplete`` (never raises).
-
-    Provider chunks are handled in Gemini-style batches: tool calls accumulate until ``Done``,
-    then execute in lexicographic ``call_id`` order for deterministic replay.
-
-    Consecutive ``task`` tool calls and consecutive ``parallel_safe`` tools in one batch run
-    concurrently (capped); mutating tools run one chunk at a time in order.
-
-    ``input_admission`` (optional) supplies mid-turn steer injections drained at safe
-    boundaries (after tool batches / before the next provider call).
-
-    ``vertex_google_search`` opts into Gemini native ``google_search`` grounding for agent
-    turns in this run (main agent or subagent). Only passed through to ``GeminiProvider``;
-    internal harness calls (history summarization, memory organizer) never set this flag.
-    """
     usage = Usage()
     t0 = time.monotonic()
     trace_id_capture: list[str | None] = [None]

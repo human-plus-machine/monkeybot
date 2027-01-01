@@ -1,5 +1,3 @@
-"""Constraint matching and ProgressTracker cold-state / signal tests."""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -555,8 +553,6 @@ async def test_replan_empties_tools_for_exactly_one_turn() -> None:
 
 @pytest.mark.asyncio
 async def test_replan_from_a_finished_request_does_not_leak_into_the_next() -> None:
-    """A note stashed by a tail drain has no inner turn left in its own request;
-    it must be dropped, not applied to the next user message."""
     from monkeybot.core.config.settings import VerifierConfig, VerifierEscalationConfig
     from monkeybot.core.llm.provider import Done, TextDelta, ToolCall, UsageEvent
     from monkeybot.core.types.content_blocks import Text
@@ -766,8 +762,6 @@ def test_mailbox_nudge_overwrites_and_last_caps_after_drain() -> None:
     assert mailbox.take_replan("t1", "r1") == "second"
     assert mailbox.take_replan("t1", "r1") is None
 
-    # A note is scoped to the request that produced it: a later, unrelated
-    # request must not pick up a leftover from a finished one.
     mailbox.put_replan("t1", "r1", "stale")
     assert mailbox.take_replan("t1", "r2") is None
 
@@ -839,7 +833,6 @@ async def test_research_spin_fires_on_excessive_searches_and_resets_per_request(
     assert "research_spin" in ready[0].triggering_signals
     assert "synthesize and answer now" in correction_text(["research_spin"]).lower()
 
-    # New user request resets the per-request research counter.
     mailbox.open_request("t1", "r2")
     await tracker.on_after_provider(
         replace(_payload(event=HookEvent.AFTER_PROVIDER_RESPONSE, inner_turn=1), request_id="r2")

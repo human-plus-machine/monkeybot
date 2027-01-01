@@ -1,5 +1,3 @@
-"""Gateway tests for scheduled-loop REST API."""
-
 from __future__ import annotations
 
 import pytest
@@ -104,11 +102,6 @@ async def test_scheduler_requires_confirmation(scheduler_app) -> None:
 
 @pytest.mark.asyncio
 async def test_scheduler_rejects_reserved_session_id(scheduler_app) -> None:
-    """Regression for PR #179 review: scheduler-created sessions bypassed the
-    POST /sessions reserved-prefix check entirely, so a loop's session_id
-    could collide with the internal 'subagent:' namespace and silently
-    disappear from list_threads/--continue with no indication why.
-    """
     app, open_storage = scheduler_app
     await open_storage()
     transport = ASGITransport(app=app)

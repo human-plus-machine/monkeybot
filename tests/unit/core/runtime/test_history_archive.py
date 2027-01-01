@@ -1,5 +1,3 @@
-"""Compaction and load-max truncation keep the rows they drop."""
-
 from __future__ import annotations
 
 import logging
@@ -59,8 +57,6 @@ class _SummaryProvider:
 
 
 class _BareHistory:
-    """A store that can be rewritten but has no archive."""
-
     def __init__(self) -> None:
         self.rows: list[Message] = []
 

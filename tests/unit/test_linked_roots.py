@@ -1,5 +1,3 @@
-"""Unit tests for mounted linked roots (links.json + symlinked workspace entries)."""
-
 from __future__ import annotations
 
 import json
@@ -42,7 +40,6 @@ def _make_setup(tmp_path: Path) -> tuple[Path, Path, Path, Path, WorkspaceFileSe
     ext_file = tmp_path / "notes.md"
     ext_file.write_text("linked file needle\n", encoding="utf-8")
 
-    # Symlink into workspace just like Electron does.
     os.symlink(ext_repo, ws / "aurigaos")
     os.symlink(ext_file, ws / "notes.md")
 
@@ -82,7 +79,6 @@ def test_list_dir_hides_dot_monkeybot_and_shows_links(tmp_path: Path) -> None:
     assert kinds["aurigaos"] == "dir"
     assert kinds["notes.md"] == "file"
 
-    # Explicit path into .monkeybot/plans still works.
     plan_entries = service.list_directory(".monkeybot/plans")
     assert [e["name"] for e in plan_entries] == ["plan.md"]
 
@@ -156,23 +152,19 @@ def test_security_boundaries(tmp_path: Path) -> None:
     outside.write_text("secret\n", encoding="utf-8")
     os.symlink(outside, ext_repo / "escape.txt")
 
-    # Symlink inside linked folder escaping its root is rejected.
     with pytest.raises(WorkspaceError) as exc:
         service.read_file("aurigaos/escape.txt")
     assert exc.value.code == "path_escape"
 
-    # Excluded path is rejected.
     with pytest.raises(WorkspaceError) as exc2:
         service.read_file("aurigaos/ignored_sub/secret.txt")
     assert exc2.value.code == "not_found"
 
-    # Credential file inside linked folder is rejected.
     (ext_repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
     with pytest.raises(WorkspaceError) as exc3:
         service.read_file("aurigaos/.env")
     assert exc3.value.code == "credential_denied"
 
-    # Deleting top-level linked folder or file is protected.
     with pytest.raises(WorkspaceError) as exc4:
         service.delete_file("aurigaos")
     assert exc4.value.code == "link_protected"
@@ -181,7 +173,6 @@ def test_security_boundaries(tmp_path: Path) -> None:
         service.delete_file("notes.md")
     assert exc5.value.code == "link_protected"
 
-    # Deleting a file *inside* a linked folder works.
     (ext_repo / "temp.txt").write_text("bye\n", encoding="utf-8")
     del_res = service.delete_file("aurigaos/temp.txt")
     assert del_res == {"ok": True, "path": "aurigaos/temp.txt"}
@@ -215,7 +206,6 @@ def test_change_store_commit_and_inplace_revert_on_linked_file(tmp_path: Path) -
     assert target.read_text(encoding="utf-8") == original
     assert target.stat().st_ino == inode_before_revert
 
-    # Conflict detection when file changed externally after agent edit.
     pre2 = capture_preimages(service, "replace_in_file", {"path": "aurigaos/app.py"})
     service.replace_in_file("aurigaos/app.py", "hello needle", "agent edit 2")
     rec2 = commit_file_changes(

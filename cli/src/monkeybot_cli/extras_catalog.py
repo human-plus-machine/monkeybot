@@ -1,5 +1,3 @@
-"""Catalog of agent-selectable monkeybot extras for ``monkeybot new``."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -9,14 +7,10 @@ from monkeybot_cli.providers import PROVIDER_SPECS, spec_for_provider
 
 @dataclass(frozen=True)
 class ExtraChoice:
-    """One selectable optional-dependency row."""
-
-    key: str  # package extra name or YAML provider id (for provider menu)
+    key: str
     label: str
 
 
-# Primary provider menu — keys are YAML ``model.provider`` values.
-# ``fake`` is intentionally omitted: it remains valid via ``--provider fake`` for CI/smoke.
 PROVIDER_CHOICES: tuple[ExtraChoice, ...] = (
     ExtraChoice("gemini", "Gemini / Vertex AI"),
     ExtraChoice("openai", "OpenAI"),
@@ -31,7 +25,6 @@ PROVIDER_CHOICES: tuple[ExtraChoice, ...] = (
     ExtraChoice("fireworks", "Fireworks AI"),
 )
 
-# Non-provider agent features (root ``[project.optional-dependencies]`` names).
 FEATURE_CHOICES: tuple[ExtraChoice, ...] = (
     ExtraChoice("postgres", "Postgres conversation store (parallel subagents)"),
     ExtraChoice("firestore", "Firestore storage"),
@@ -55,7 +48,6 @@ _KNOWN_PACKAGE_EXTRAS = frozenset(
 
 
 def provider_extra_name(yaml_provider: str | None) -> str | None:
-    """Map a YAML provider id to its package extra (None for fake / unknown)."""
     if not yaml_provider:
         return None
     spec = spec_for_provider(yaml_provider)
@@ -63,7 +55,6 @@ def provider_extra_name(yaml_provider: str | None) -> str | None:
 
 
 def normalize_extra_token(raw: str) -> str | None:
-    """Accept ``--with`` tokens: feature keys, package extras, or YAML provider aliases."""
     token = raw.strip()
     if not token:
         return None
@@ -73,8 +64,7 @@ def normalize_extra_token(raw: str) -> str | None:
         return token
     spec = spec_for_provider(token)
     if spec is not None:
-        return spec.extra  # may be None for fake — caller should skip
-    # hyphen/underscore variants for features
+        return spec.extra
     alt = token.replace("_", "-")
     if alt in _FEATURE_KEYS:
         return alt
@@ -86,7 +76,6 @@ def normalize_extra_token(raw: str) -> str | None:
 
 
 def additional_provider_extra_choices(primary_yaml: str | None) -> tuple[ExtraChoice, ...]:
-    """Other provider package extras (beyond the primary) for multi-select."""
     primary_extra = provider_extra_name(primary_yaml)
     seen: set[str] = set()
     rows: list[ExtraChoice] = []

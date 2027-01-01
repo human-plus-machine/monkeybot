@@ -1,11 +1,3 @@
-"""Session-scoped background subagent runs.
-
-A background ``task`` returns immediately. The child keeps running on this
-event loop after the turn that spawned it ends. Stop on a later turn does not
-kill it: each run has its own cancel event. ``await_task`` watches the *turn*
-cancel so Stop unblocks the wait and leaves the child alive.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -36,12 +28,10 @@ _ORPHAN_MESSAGE = "orphaned: gateway exited"
 
 
 def process_owner_id() -> str:
-    """Identity of this gateway process. Restart generates a new one."""
     return _PROCESS_OWNER
 
 
 def classify_owner(owner_id: str | None, *, live_owner: str) -> str:
-    """``live``, ``orphan`` (same host, dead process), or ``remote`` (other host)."""
     if not owner_id:
         return "orphan"
     if owner_id == live_owner:
@@ -63,8 +53,6 @@ def status_of_payload(payload: dict[str, Any]) -> str:
 
 
 class BackgroundCapError(Exception):
-    """The session is already at its background-child cap."""
-
     def __init__(self, limit: int) -> None:
         super().__init__(f"session already has {limit} background subagents")
         self.limit = limit
@@ -72,8 +60,6 @@ class BackgroundCapError(Exception):
 
 @dataclass
 class SubagentSpawn:
-    """Everything the inline runner needs, plus session bookkeeping."""
-
     script: Path
     envelope: SubagentEnvelope
     scratch: Path
@@ -103,15 +89,11 @@ class _Run:
 
 WakeCallback = Callable[[list[tuple[str, str]]], Awaitable[bool]]
 
-# Finished-but-not-awaited rows are never pruned. The prompt lists a few and counts the rest.
 _MAX_FINISHED_LINES = 8
-# When no durable RunStore is attached, retain at most this many awaited runs in memory.
 _MAX_AWAITED_IN_MEMORY = 32
 
 
 class SubagentSupervisor:
-    """One per session. Outlives the turn that spawned a child."""
-
     def __init__(
         self,
         *,
@@ -155,7 +137,6 @@ class SubagentSupervisor:
             self._prune_awaited(run_id)
 
     def _release_spawn_refs(self, run: _Run) -> None:
-        """Drop heavy turn-scoped references after a background child finishes."""
         spec = run.spawn
         if (
             spec.ctx is None
@@ -189,11 +170,6 @@ class SubagentSupervisor:
                 self._runs.pop(old_id, None)
 
     def snapshot_lines(self) -> list[str]:
-        """Lines for the volatile prompt note. Empty when nothing is outstanding.
-
-        Finished children that were never awaited stay in ``_runs``, so only the
-        first ``_MAX_FINISHED_LINES`` are listed. The rest are one count.
-        """
         lines: list[str] = []
         finished_shown = 0
         finished_hidden = 0
@@ -243,7 +219,6 @@ class SubagentSupervisor:
         return False
 
     def pending_wake(self) -> list[tuple[str, str]]:
-        """Terminal runs not yet awaited and not yet woken."""
         out: list[tuple[str, str]] = []
         for run in self._runs.values():
             if not run.finished.is_set() or run.awaited or run.woken or run.payload is None:
@@ -277,10 +252,6 @@ class SubagentSupervisor:
         wait_seconds: float,
         turn_cancelled: asyncio.Event | None,
     ) -> dict[str, Any] | None:
-        """Return the run payload, a running snapshot, or None when unknown.
-
-        ``turn_cancelled`` ends the wait without killing the child.
-        """
         run = self._runs.get(run_id)
         if run is None:
             return await self._from_store(run_id, session_id)
@@ -537,11 +508,6 @@ class SubagentSupervisor:
         self._wake_task = asyncio.create_task(_flush(), name=f"subagent-wake-{self.session_id}")
 
     async def wake_if_idle(self) -> None:
-        """Send a deferred wake once the session is idle.
-
-        A completion that landed during a user turn leaves the batch pending.
-        The turn end calls this after clearing ``current_request_id``.
-        """
         task = self._wake_task
         if task is not None and not task.done():
             return
@@ -613,7 +579,6 @@ def _stored_terminal(row: SubagentRunRow) -> dict[str, Any]:
 
 
 async def fail_orphaned_runs(store: RunStore, *, live_owner: str | None = None) -> int:
-    """Mark this host's ``running`` rows from a dead process as failed."""
     owner = live_owner or process_owner_id()
     failed = 0
     for row in await store.list_running():

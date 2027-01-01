@@ -1,5 +1,3 @@
-"""Tests for `monkeybot chat -c/--continue` (auto-resume most recent session)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -87,11 +85,6 @@ def test_resolve_continue_session_id_http_error(
 def test_resolve_continue_session_id_malformed_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Regression for PR #179 review: a 2xx response with malformed JSON must
-    be swallowed like an HTTP error, not raised — run_chat calls this before
-    entering its cleanup try/finally, so an uncaught exception here would
-    leave a spawned gateway process and log file behind.
-    """
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"not json {{{")
@@ -114,10 +107,6 @@ def test_resolve_continue_session_id_malformed_json(
 def test_resolve_continue_session_id_invalid_threads_shape(
     monkeypatch: pytest.MonkeyPatch, body: object
 ) -> None:
-    """A 2xx response with valid JSON but an unexpected shape (non-object body,
-    threads not a list, or a non-dict thread entry) must resolve to None
-    rather than raising AttributeError/TypeError out of run_chat.
-    """
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=body)
@@ -142,8 +131,6 @@ def test_run_chat_continue_resolves_and_sets_session(
 def test_run_chat_continue_with_explicit_session_prefers_session(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """--session wins silently unless we say so — a user who passes both flags
-    needs to know which one took effect."""
     resolve_mock = MagicMock()
     monkeypatch.setattr("monkeybot_cli.commands.chat._resolve_continue_session_id", resolve_mock)
     args = build_parser().parse_args(

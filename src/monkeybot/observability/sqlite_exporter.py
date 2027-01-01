@@ -1,14 +1,3 @@
-"""SQLite span exporter for local trace persistence (``OTEL_TRACES_EXPORTER=sqlite``).
-
-Persists completed OTel spans to ``MONKEYBOT_TRACES_DB``. Attribute sanitization
-re-applies the secret denylist at write time, but ``gen_ai.*`` keys (including
-``gen_ai.prompt`` / ``gen_ai.completion``) are intentionally kept so local
-trace UIs can show LLM I/O — this is a local file, not a redacted remote sink.
-Once-per-span I/O keys keep the same 1 MiB cap as the OTLP path instead of the
-4 KB persist clip. ``langfuse.*`` mirror keys are not persisted: they only
-duplicate ``input.value`` / ``output.value`` for a Langfuse backend.
-"""
-
 from __future__ import annotations
 
 import json
@@ -35,20 +24,13 @@ from monkeybot.observability.spans import (
 
 logger = logging.getLogger(__name__)
 
-# Third-party instrumentation and OTel ``record_exception`` bypass
-# ``set_span_attribute_safe``; re-apply denylist + truncation at persist time.
-# ``is_attr_truncation_exempt`` keys still truncate, at ``max_bytes_for_attr``
-# (1 MiB for once-per-span I/O, 8 KiB for the allowlist) instead of this 4 KiB clip.
 _MAX_PERSISTED_VALUE_BYTES = 4096
 
-# Mirror keys for Langfuse; the same text is already stored under input/output.value.
 _SKIPPED_ATTR_PREFIX = "langfuse."
 
 _SCHEMA_VERSION = "1"
 _RETENTION_INTERVAL_SEC = 60.0
 _CONNECT_TIMEOUT_SEC = 5.0
-# journal_mode=WAL takes a brief exclusive lock that bypasses busy_timeout;
-# retry a few times so concurrent first-openers do not fail the connection.
 _WAL_RETRY_DELAYS_MS = (0, 5, 10, 25, 50, 100)
 
 _SCHEMA_DDLS: tuple[str, ...] = (
@@ -210,19 +192,6 @@ def _coerce_json_value(value: Any, *, key: str | None = None) -> Any:
 
 
 def _scan_trace_values(attrs: dict[str, Any], *, scanner: SecretScanner) -> dict[str, Any]:
-    """Credential broker phase 5.5: catches a secret that reached a span attribute
-    under a key the denylist above didn't recognize (e.g. embedded in prose, not
-    named ``*_token``/``*_secret``). No-ops (logs once, at scanner level) when
-    Spaces is not running — key-based filtering above remains the first line
-    regardless of whether this value-level scan can run.
-
-    ``scanner.scan`` is synchronous urllib, called here unwrapped (unlike the
-    turn-loop and tool-arg call sites): `SqliteSpanExporter.export` runs on
-    `BatchSpanProcessor`'s own background thread, not the gateway's asyncio
-    event loop, so it is not on the hot path a slow scan could stall.
-    """
-    # Mirrored I/O keys carry identical text; scan each distinct text once so the
-    # scanner's request body is not spent on copies.
     texts = list(dict.fromkeys(v for v in attrs.values() if isinstance(v, str) and v))
     if not texts:
         return attrs
@@ -282,18 +251,12 @@ def _duration_ms(start_time_ns: int, end_time_ns: int) -> float:
 
 
 def _is_root_candidate(span_name: str, parent_span_id: str | None) -> bool:
-    """True when this span may own the trace root (run span or parentless)."""
     return span_name == "monkeybot.run" or parent_span_id is None
 
 
 def _should_replace_root(
     span_name: str, parent_span_id: str | None, existing_root_name: str | None
 ) -> bool:
-    """True when an existing traces row should adopt this span as root.
-
-    ``monkeybot.run`` always wins; a parentless span only wins when the current
-    root is missing or is not already ``monkeybot.run``.
-    """
     if span_name == "monkeybot.run":
         return True
     return parent_span_id is None and existing_root_name != "monkeybot.run"
@@ -392,8 +355,6 @@ insert or replace into spans (
 )
 """
 
-# span_count/error_count/total_tokens start at 0/null; _UPDATE_TRACE_SQL always applies deltas
-# so concurrent first-inserts of the same trace_id cannot IntegrityError.
 _INSERT_TRACE_SQL = """
 insert into traces (
   trace_id, root_span_id, root_name, thread_id, request_id, agent_name, workspace_id,
@@ -460,7 +421,6 @@ where trace_id = ?
 
 
 def _set_wal_mode(conn: sqlite3.Connection) -> None:
-    """Set WAL journal mode with bounded retry (exclusive lock bypasses busy_timeout)."""
     last_err: sqlite3.OperationalError | None = None
     for delay_ms in _WAL_RETRY_DELAYS_MS:
         if delay_ms:
@@ -491,8 +451,6 @@ class SqliteSpanExporter(SpanExporter):
             return self._conn
         db_path = self._config.db_path
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        # isolation_level=None: manual BEGIN IMMEDIATE so existence SELECTs sit
-        # under the write lock (Python's IMMEDIATE mode only begins before DML).
         conn = sqlite3.connect(
             db_path,
             check_same_thread=False,
@@ -501,9 +459,6 @@ class SqliteSpanExporter(SpanExporter):
         )
         try:
             conn.row_factory = sqlite3.Row
-            # busy_timeout before journal_mode so other waits honor it; WAL itself
-            # still needs its own retry (_set_wal_mode) because that exclusive lock
-            # does not go through the busy handler.
             conn.execute("pragma busy_timeout = 5000")
             _set_wal_mode(conn)
             conn.execute("pragma synchronous = NORMAL")
@@ -608,8 +563,6 @@ class SqliteSpanExporter(SpanExporter):
         conn = self._ensure_connection()
         self._ensure_schema(conn)
         now_ms = int(time.time() * 1000)
-        # Build rows before taking the write lock: the secret scan makes loopback HTTP
-        # calls, which at 1 MiB per value could hold the lock past other writers' busy_timeout.
         rows = [_span_row(span, self._config, now_ms) for span in spans]
         self._begin_immediate(conn)
         try:
@@ -706,13 +659,11 @@ class SqliteSpanExporter(SpanExporter):
             self._maybe_run_retention()
             return SpanExportResult.SUCCESS
         except sqlite3.OperationalError as exc:
-            # Transient lock / busy — BatchSpanProcessor will retry next batch.
             if not self._export_error_logged:
                 logger.warning("sqlite span export failed (will retry): %s", exc)
                 self._export_error_logged = True
             return SpanExportResult.FAILURE
         except Exception as exc:
-            # Unrecoverable (bad path, schema mismatch, etc.): stop trying.
             self._disabled = True
             if not self._export_error_logged:
                 logger.warning("sqlite span export failed: %s", exc)

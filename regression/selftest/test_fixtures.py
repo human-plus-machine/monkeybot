@@ -1,11 +1,3 @@
-"""§5.4 fixture properties.
-
-``legacy_db`` is P2-07. The coding repos under ``workspaces/`` moved there from
-the old evals tree in P4-01.
-Generated pieces (oversized file, 301-entry directory, binary, symlinks) are built
-once per session by ``regression.fixtures.build`` and are not committed.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -101,13 +93,6 @@ def test_hostile_text_fixtures_are_committed() -> None:
 
 
 def test_gitignore_is_honored(generated: BuiltFixtures) -> None:
-    """Default grep skips ignored files.
-
-    A ``file_glob`` is not used here. Ripgrep treats ``--glob`` as a whitelist
-    and will search an ignored path the glob names. The root scan is partial
-    because the generated oversized file is in the same tree; ignored paths
-    stay out of ``matches``.
-    """
     service = WorkspaceFileService(generated.hostile)
     hidden = service.grep("HOSTILE_SECRET_TOKEN")
     assert hidden["scan_complete"] is False

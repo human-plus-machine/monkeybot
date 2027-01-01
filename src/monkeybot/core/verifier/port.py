@@ -1,5 +1,3 @@
-"""Async judge port. The loop never awaits ``verify``; a worker owns that."""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,14 +23,10 @@ class EvidenceBundle:
 class VerifierPort(Protocol):
     async def verify(
         self, intent: ResolvedIntent | None, evidence: EvidenceBundle
-    ) -> VerifierVerdict | None:
-        """Return a verdict, or None to fail open without depositing."""
-        ...
+    ) -> VerifierVerdict | None: ...
 
 
 class ScriptedVerifier:
-    """Test double: queued verdicts, optional delay, records calls."""
-
     def __init__(self, results: list[VerifierVerdict], *, delay_s: float = 0.0) -> None:
         self._results = list(results)
         self._delay_s = delay_s

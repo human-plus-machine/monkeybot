@@ -1,5 +1,3 @@
-"""FastAPI WebSocket route for MonkeyBot realtime sessions."""
-
 from __future__ import annotations
 
 import asyncio
@@ -125,14 +123,6 @@ def _resolved_workspace_paths() -> tuple[Path, Path]:
 
 
 def _live_slices(deps: RealtimeDependencies) -> LivePolicySlices:
-    """Read live policy from ``gateway_runtime`` when this process shares it.
-
-    ``RealtimeDependencies`` is frozen at startup with copies of inspectors,
-    allowlists, and tools. ``GatewayRuntime.apply`` installs new slices on the
-    SSE singleton only, so a reload that tightens the allowlist would otherwise
-    never reach an already-open realtime session. Isolated tests that construct
-    ``deps`` without the SSE runtime keep using ``deps``.
-    """
     from monkeybot.gateway.sse.app import gateway_runtime
 
     if deps.mcp is not None and deps.mcp is gateway_runtime.mcp:
@@ -144,7 +134,6 @@ def _parent_extra_tools(
     deps: RealtimeDependencies,
     todo_store: TodoListStore | None,
 ) -> list[Any]:
-    """Web search + computer_* + optional session todo tool for the parent realtime agent."""
     live = _live_slices(deps)
     tools: list[Any] = [live.web_search_tool] if live.web_search_tool is not None else []
     tools.extend(live.computer_tools)
@@ -156,7 +145,6 @@ def _parent_extra_tools(
 async def _maybe_todo_store(
     manager: RealtimeSessionManager, session_id: str, workspace_root: Path
 ) -> TodoListStore | None:
-    """Reuse the manager-cached store while the session is live; reconnect rehydrates from disk."""
     if not resolve_todo_list_enabled(get_config_store().current_or_none()):
         return None
     return await manager.get_or_create_todo_store(session_id, workspace_root=workspace_root)
@@ -227,13 +215,6 @@ def _create_tool_executor(
     config: Any | None = None,
     read_ledger: FileReadLedger | None = None,
 ) -> CoreToolExecutor:
-    """Build the tool executor for one assistant boundary.
-
-    ``config`` should be the connection-pinned ``ctx.config`` snapshot, not a
-    fresh ``get_config_store().current_or_none()`` read — a reload mid-connection
-    would otherwise let later boundaries use new sandbox/tool settings while the
-    connection context and provider session stay on the revision they opened with.
-    """
     if deps.mcp is None:
         raise RuntimeError("MCP client is not initialized")
     live = _live_slices(deps)
@@ -281,8 +262,6 @@ def _make_realtime_session_config(
             frame_ms=200,
         )
 
-    # Live-only models (e.g. gemini-3.1-flash-live-preview) cannot be used by the
-    # turn-based providers, so realtime gets its own model override.
     model = realtime_config.model.name or ctx.model
     return RealtimeSessionConfig(
         model=model,
@@ -302,7 +281,6 @@ async def _send_frame(ws: WebSocket, frame: Any) -> None:
 
 
 async def _inject_tool_results(state: RealtimeConnectionState, results: list[Any]) -> None:
-    """Serialize tool results and send them to the live provider session."""
     payloads: list[tuple[str, str, dict[str, object], bool]] = []
     for resp in results:
         if not hasattr(resp, "tool_name"):
@@ -325,7 +303,6 @@ async def _inject_tool_results(state: RealtimeConnectionState, results: list[Any
     if callable(send_tool_results):
         await send_tool_results(payloads)
         return
-    # Fallback for providers without a dedicated tool-response RPC.
     summaries = [
         f"[{name}]\n{payload.get('error') or payload.get('result') or ''}"
         for _call_id, name, payload, _is_error in payloads
@@ -334,7 +311,6 @@ async def _inject_tool_results(state: RealtimeConnectionState, results: list[Any
 
 
 async def _deliver_idle_payload(state: RealtimeConnectionState, payload: Any) -> None:
-    """Inject one queued idle payload into the live provider session."""
     if isinstance(payload, str):
         await state.realtime_session.send_context(payload)
         return
@@ -348,7 +324,6 @@ async def _deliver_idle_payload(state: RealtimeConnectionState, payload: Any) ->
 
 
 async def _flush_idle_deliveries(state: RealtimeConnectionState) -> None:
-    """Drain the idle queue while the session is listening."""
     while state.is_idle() and not state.idle_delivery_queue.empty():
         payload = state.idle_delivery_queue.get_nowait()
         try:
@@ -373,7 +348,6 @@ async def _handle_assistant_boundary(
     attachment_store: Any | None,
     attachment_catalog: Any | None,
 ) -> None:
-    """Called when the assistant turn ends. Commits the turn and dispatches tools."""
     turn = state.buffer.current_assistant_turn()
     if turn.is_empty:
         return
@@ -384,8 +358,6 @@ async def _handle_assistant_boundary(
         get_reload_lock,
     )
 
-    # Consume once per utterance so tool-call then prose boundaries do not
-    # duplicate the same user row in HistoryStore.
     user_text = state.buffer.consume_user_text_for_commit().strip()
     turn_error: str | None = None
     tool_results: list[Any] = []
@@ -485,8 +457,6 @@ async def _handle_assistant_boundary(
 
         try:
             if tool_results:
-                # Outstanding tool calls must be answered immediately or Gemini Live hangs.
-                # Also enqueue for idle flush so any follow-up context is ordered correctly.
                 await _inject_tool_results(state, tool_results)
 
             for text in inject_texts:
@@ -518,7 +488,6 @@ async def _process_provider_events(
     attachment_store: Any | None,
     attachment_catalog: Any | None,
 ) -> None:
-    """Consume events from the realtime provider and forward to the client."""
     async for event in state.realtime_session.events():
         state.mark_activity(time.monotonic())
         try:
@@ -545,7 +514,6 @@ async def _process_provider_events(
             )
             await _send_frame(ws, ServerErrorFrame(error=exc.message))
         except RealtimeError:
-            # Session-fatal error: propagate so the session loop can close cleanly.
             raise
         except Exception:
             logger.exception(
@@ -568,7 +536,6 @@ async def _handle_provider_event(
     attachment_store: Any | None,
     attachment_catalog: Any | None,
 ) -> None:
-    # Update the state machine and buffer first, then mirror the event to the client.
     state.apply_provider_event(event)
     if isinstance(event, RealtimePartialTranscript):
         await _send_frame(
@@ -620,7 +587,6 @@ def _validate_client_audio_format(
     chunk: bytes,
     input_format: AudioFormat,
 ) -> None:
-    """Reject empty or misaligned PCM frames from the client."""
     bytes_per_sample = 2 if input_format.encoding.startswith("pcm_s") else 1
     frame_size = bytes_per_sample * input_format.channels
     if frame_size <= 0 or len(chunk) % frame_size != 0:
@@ -641,7 +607,6 @@ async def _handle_client_frames(
     attachment_store: Any | None = None,
     attachment_catalog: Any | None = None,
 ) -> None:
-    """Read frames from the client and forward audio/text to the provider."""
     async for raw in _receive_frames(ws):
         now = time.monotonic()
         state.mark_activity(now)
@@ -658,17 +623,12 @@ async def _handle_client_frames(
             raise ClientProtocolError(str(exc), details="malformed_client_frame") from exc
 
         if isinstance(frame, ClientTextFrame):
-            # Typed turns have no provider user-boundary event (Gemini only emits
-            # assistant boundaries). Finalize here so history commit is once-per
-            # utterance and idle delivery can flush after tool/hook work.
             state.buffer.add_user_text(frame.text)
             await state.realtime_session.send_text(frame.text)
             state.buffer.mark_user_turn_boundary()
             if state.is_idle():
                 await _flush_idle_deliveries(state)
         elif isinstance(frame, ClientAudioStreamEndFrame):
-            # Push-to-talk release: tell the provider speech ended so it responds
-            # immediately instead of waiting on VAD silence timeout.
             end_audio = getattr(state.realtime_session, "end_audio_turn", None)
             if callable(end_audio):
                 await end_audio()
@@ -676,8 +636,6 @@ async def _handle_client_frames(
             if state.is_idle():
                 await _flush_idle_deliveries(state)
         elif isinstance(frame, ClientInterruptFrame):
-            # Set the turn Event before abandoning HITL futures so Stop-during-confirm
-            # settles instead of looking like websocket teardown.
             state.cancelled.set()
             if state.pending_responses:
                 state.abandon_pending_cancel_all()
@@ -715,12 +673,9 @@ async def _handle_client_frames(
                 },
             )
         elif isinstance(frame, ClientCloseFrame):
-            # Client requested a clean exit (/bye). End the reader so the session
-            # loop tears down provider + guardrail tasks.
             await _send_frame(ws, ServerSessionEndedFrame(reason=frame.reason or "client_close"))
             return
         elif isinstance(frame, ClientConnectFrame):
-            # Already handled before entering the frame loop.
             pass
 
 
@@ -752,7 +707,6 @@ async def _run_session(
     attachment_catalog: Any | None,
     config: RealtimeConfig,
 ) -> None:
-    """Main session loop: client reader, provider event handler, and guardrails."""
     provider_task = asyncio.create_task(
         _process_provider_events(
             ws, state, ctx, history, deps, attachment_store, attachment_catalog
@@ -801,7 +755,6 @@ async def _close_session(
     manager: RealtimeSessionManager,
     reason: str = "session_end",
 ) -> None:
-    # Clear a sticky interrupt flag so teardown does not look like user Stop.
     state.cancelled.clear()
     state.abandon_pending_cancel_all()
     state.close()
@@ -821,7 +774,6 @@ async def _close_session(
 
 
 async def _safe_client_notify(ws: WebSocket, coro: Any) -> None:
-    """Best-effort client notify; log failures instead of swallowing silently."""
     try:
         await coro
     except Exception:
@@ -832,12 +784,10 @@ def create_realtime_router(
     deps: RealtimeDependencies,
     manager: RealtimeSessionManager,
 ) -> APIRouter:
-    """Build an APIRouter with the realtime WebSocket endpoint and health snapshot."""
     router = APIRouter()
 
     @router.get("/realtime/health")
     async def realtime_health() -> JSONResponse:
-        """Liveness plus in-process session concurrency snapshot."""
         return JSONResponse(
             {
                 "status": "ok",
@@ -847,7 +797,6 @@ def create_realtime_router(
 
     @router.get("/realtime/sessions/{session_id}")
     async def realtime_session_lookup(session_id: str) -> JSONResponse:
-        """Return whether a session is registered in this process."""
         state = manager.get(session_id)
         if state is None:
             return JSONResponse(
@@ -866,7 +815,6 @@ def create_realtime_router(
     @router.websocket("/sessions/{session_id}/realtime")
     async def realtime_endpoint(ws: WebSocket, session_id: str) -> None:
         request_id = os.environ.get("REQUEST_ID", "") or f"rt-{id(ws):x}"
-        # Concurrency guardrail: reject the HTTP upgrade before accepting the WebSocket.
         if not await manager.acquire_slot(session_id):
             err = ConcurrencyLimitError(
                 "Realtime concurrency limit reached",
@@ -911,13 +859,8 @@ def create_realtime_router(
             thread_id = await resolve_active_thread_id(storage, session_id)
             workspace_root, _skills_path = _resolved_workspace_paths()
             todo_store = await _maybe_todo_store(manager, session_id, workspace_root)
-            # One ledger for the Live connection. Voice does not share the SSE
-            # session bus, and it does not compact, so reads stay valid until
-            # the socket closes. Chat compaction must not forget them.
             read_ledger = FileReadLedger()
             cancelled = asyncio.Event()
-            # Share the chat session's idle tracker when this call has one.
-            # Voice never hides servers; its tool calls still count as use.
             registry = getattr(ws.app.state, "registry", None)
             bus = registry.get(session_id) if registry is not None else None
             mcp_visibility = bus.mcp_visibility if bus is not None else None

@@ -1,39 +1,3 @@
-"""Resolve the Python interpreter that should run the gateway.
-
-The CLI is intentionally thin: it depends only on base ``monkeybot`` and does **not**
-pull in provider/storage extras (``bedrock``, ``postgres``, …). Those extras are
-declared on the *agent project* (e.g. ``pr-review-agent/pyproject.toml`` lists
-``monkeybot[bedrock,postgres]``). To honor that, the gateway must be spawned from
-the agent project's interpreter rather than the CLI's own ``sys.executable``.
-
-Resolution order for an agent root:
-
-1. ``<root>/.venv/bin/python`` (or the Windows variant) — direct, no subprocess overhead.
-2. ``uv run python`` — when ``<root>/pyproject.toml`` exists but no ``.venv``.
-3. ``<cache>/monkeybot/runtimes/<key>/bin/python`` — a CLI-managed venv holding
-   ``monkeybot[memory,web-search]`` and ``monkeybot-browser-mcp``. When this process is
-   running from a source checkout (or ``MONKEYBOT_CHECKOUT`` points at one),
-   the install is that tree plus extras from PyPI; otherwise it is
-   ``monkeybot[memory,web-search]==<running version>``. Used only for config-only trees
-   with memory enabled when a previously provisioned cache interpreter exists.
-   The managed runtime also mirrors provider/storage extras present in the CLI
-   env (excluding extras whose probe module is a base dep) and the extra
-   required by the agent's YAML ``model.provider`` (so a thin CLI still gets
-   ``tiktoken`` for NVIDIA/OpenAI). The browser package is installed here
-   because the gateway sets ``MONKEYBOT_PYTHON`` to this interpreter, and the
-   browser server is ``python -m browser_mcp.server``. ``web-search`` is always
-   installed: DuckDuckGo is the default backend, and a cache that cannot import
-   ``ddgs`` is rebuilt.
-4. ``sys.executable`` — legacy / config-only trees (just ``monkeybot_config/``, no
-   ``pyproject.toml``). In this case extras must be installed in the CLI env,
-   unless memory is enabled and ``prepare_runtime_python`` provisions (3).
-
-``prepare_runtime_python`` probes that interpreter for a MonkeyBot 3.x core
-(and MemPalace when memory is enabled). A stale venv may be ``uv sync``'d against
-the existing lock; the CLI never rewrites ``pyproject.toml`` pins. A failed
-probe refuses to start the gateway.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -65,10 +29,6 @@ _log = logging.getLogger(__name__)
 SSE_GATEWAY_MODULE = "monkeybot.gateway.main"
 COMBINED_GATEWAY_MODULE = "monkeybot.gateway.realtime_main"
 
-# Stdlib-only snippet executed in the *agent* interpreter. One embedded parser
-# compares the installed version against bounds derived from COMPATIBLE_CORE_RANGE
-# so SpecifierSet defaults stay aligned (local ignored; epochs/pre/post/dev ordered).
-# Uses ``raise`` rather than ``assert`` so ``python -O`` cannot strip the gate.
 _VERSION_RE = (
     r"^\s*v?"
     r"(?:(?P<epoch>[0-9]+)!)?"
@@ -113,18 +73,15 @@ BROWSER_MCP_PROBE = "import browser_mcp"
 WEB_SEARCH_PROBE = "import ddgs"
 
 
-class RuntimeUpgradeError(RuntimeError):
-    """Raised when the agent interpreter cannot run a compatible MonkeyBot gateway."""
+class RuntimeUpgradeError(RuntimeError): ...
 
 
 def report_runtime_upgrade_error(exc: RuntimeUpgradeError) -> int:
-    """Print a spawn refusal to stderr and return the CLI exit code."""
     print(f"error: {exc}", file=sys.stderr)
     return 2
 
 
 def _venv_python(agent_root: Path) -> Path | None:
-    """Return the project venv interpreter if it exists, else ``None``."""
     venv = agent_root / ".venv"
     for candidate in (venv / "bin" / "python", venv / "Scripts" / "python.exe"):
         if candidate.is_file():
@@ -134,15 +91,8 @@ def _venv_python(agent_root: Path) -> Path | None:
 
 @dataclass(frozen=True)
 class RuntimePython:
-    """Resolved Python runtime for an agent project.
-
-    ``argv`` is the prefix to prepend to ``-m monkeybot.gateway.*`` or
-    ``-c "…"`` doctor probes. ``source`` is for diagnostics/remediation text.
-    ``agent_root`` is set for ``uv run`` resolution (probes need the project cwd).
-    """
-
     argv: list[str]
-    source: str  # "venv" | "uv" | "cli" | "cli-managed"
+    source: str
     agent_root: Path | None = None
 
 
@@ -152,14 +102,6 @@ def resolve_runtime_python(
     memory_enabled: bool = False,
     config_path: Path | str | None = None,
 ) -> RuntimePython:
-    """Resolve the interpreter that should run the gateway for ``agent_root``.
-
-    Config-only trees with memory enabled reuse a previously provisioned
-    CLI-managed cache venv when the interpreter path exists. Doctor and
-    ``prepare_runtime_python`` share this lookup and each run a single harness
-    probe — resolve itself does not spawn a probe subprocess. Lookup never
-    raises on unreadable agent YAML; provisioning owns fail-closed errors.
-    """
     venv_py = _venv_python(agent_root)
     if venv_py is not None:
         return RuntimePython([str(venv_py)], "venv", agent_root)
@@ -173,14 +115,12 @@ def resolve_runtime_python(
 
 
 def _runtime_cwd(runtime: RuntimePython) -> dict[str, object]:
-    """Extra kwargs needed to run a probe under ``runtime`` (cwd for uv projects)."""
     if runtime.source == "uv" and runtime.agent_root is not None:
         return {"cwd": str(runtime.agent_root)}
     return {}
 
 
 def _probe(runtime: RuntimePython, code: str, *, timeout: float = 15.0) -> tuple[bool, str]:
-    """Run ``python -c code`` under ``runtime``. Never raises on spawn failure."""
     try:
         proc = subprocess.run(
             [*runtime.argv, "-c", code],
@@ -200,7 +140,6 @@ def _probe(runtime: RuntimePython, code: str, *, timeout: float = 15.0) -> tuple
 
 
 def _probe_failure_detail(runtime: RuntimePython, probe: str, *, timeout: float = 15.0) -> str:
-    """Return the probe's stderr/stdout snippet, or a spawn/timeout message."""
     _ok, detail = _probe(runtime, probe, timeout=timeout)
     return detail
 
@@ -235,19 +174,12 @@ def _upgrade_error(
 
 MANAGED_RUNTIME_SOURCE = "cli-managed"
 
-# Extras that belong to the CLI *client* rather than the gateway. `cli` /
-# `cli-realtime` add typer and pyaudio without giving the gateway anything.
-# `memory` is always pinned into the managed runtime, so it is not mirrored.
 _UNMIRRORED_EXTRAS = frozenset({"memory", "cli", "cli-realtime"})
 
-# Probe modules that ship with base ``monkeybot`` — importing them does not mean
-# the corresponding optional extra is installed (e.g. ``gemini`` /
-# ``realtime-gemini`` both probe ``google.genai``, a core dependency).
 _BASE_PROBE_MODULES = frozenset({"google.genai"})
 
 
 def _cache_root() -> Path:
-    """Base cache directory: ``XDG_CACHE_HOME``, ``LOCALAPPDATA`` on Windows, else ``~/.cache``."""
     xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
     if xdg:
         return Path(xdg)
@@ -269,15 +201,6 @@ def _mirrorable_extras() -> frozenset[str]:
 
 
 def mirrored_monkeybot_extras() -> tuple[str, ...]:
-    """Extras installed in the CLI env that the gateway needs after an interpreter swap.
-
-    Uses the same extra → import probe as ``doctor`` (``extra_installed`` /
-    ``extra_module``) over the extras catalog, instead of re-parsing package
-    metadata. Returns extras that are present in this process and belong on the
-    gateway, not CLI-only extras. Extras whose probe module is a base MonkeyBot
-    dependency are skipped — those probes are always true and would pollute the
-    pin and cache-key digest.
-    """
     return tuple(
         sorted(
             extra
@@ -288,7 +211,6 @@ def mirrored_monkeybot_extras() -> tuple[str, ...]:
 
 
 def _newest_mtime_ns(root: Path) -> int:
-    """Newest file mtime under ``root``, or 0 when the tree is missing."""
     if not root.is_dir():
         return 0
     newest = 0
@@ -305,13 +227,6 @@ def _newest_mtime_ns(root: Path) -> int:
 
 
 def _checkout_source_mtime_ns(checkout: Path) -> int:
-    """Newest mtime under the packaged source tree (and ``pyproject.toml``).
-
-    ``monkeybot @ file://`` is a snapshot copy, so the cache key must change when
-    anything that would be installed changes — not only when ``pyproject.toml``
-    itself is touched. ``integrations/browser-mcp`` is installed into the same
-    runtime, so an edit there invalidates the snapshot too.
-    """
     newest = 0
     pyproject = checkout / "pyproject.toml"
     try:
@@ -324,12 +239,6 @@ def _checkout_source_mtime_ns(checkout: Path) -> int:
 
 
 def _browser_mcp_requirement(checkout: Path | None) -> str | None:
-    """Pip spec for the browser server this gateway will spawn, if one is available.
-
-    A local checkout contributes ``integrations/browser-mcp``. Otherwise the
-    version installed next to this CLI is pinned. ``None`` when neither exists,
-    so a stripped environment still gets a memory runtime.
-    """
     if checkout is not None:
         package = checkout / "integrations" / "browser-mcp"
         if (package / "pyproject.toml").is_file():
@@ -348,16 +257,6 @@ def managed_memory_runtime_dir(
     checkout: Path | None = None,
     browser_requirement: str | None = None,
 ) -> Path:
-    """Deterministic cache directory for the managed MemPalace runtime.
-
-    Keyed by the pinned MonkeyBot version, the CLI's Python version, mirrored
-    extras, and (when installing from a source tree) the resolved checkout path
-    plus the newest mtime under ``src/`` / ``pyproject.toml``. A CLI upgrade,
-    Python upgrade, extras change, checkout move, or packaged-source edit
-    provisions a fresh runtime instead of reusing a mismatched one —
-    important because ``monkeybot @ file://`` is a snapshot copy, not an
-    editable install.
-    """
     key = (
         f"memory-{_sanitize_key_part(monkeybot_version)}"
         f"-py{sys.version_info.major}.{sys.version_info.minor}"
@@ -382,7 +281,6 @@ def _managed_interpreter(runtime_dir: Path) -> Path | None:
 
 
 def _managed_runtime(runtime_dir: Path, agent_root: Path) -> RuntimePython | None:
-    """Return the managed interpreter if the venv exists (no probe)."""
     interpreter = _managed_interpreter(runtime_dir)
     if interpreter is None:
         return None
@@ -394,7 +292,6 @@ def _managed_runtime_cache_dir(
     extras: Sequence[str],
     checkout: Path | None,
 ) -> Path:
-    """Cache directory for this core version, extras, checkout, and browser package."""
     return managed_memory_runtime_dir(
         monkeybot_version,
         extras,
@@ -404,11 +301,6 @@ def _managed_runtime_cache_dir(
 
 
 def _browser_mcp_importable(runtime: RuntimePython, checkout: Path | None) -> bool:
-    """Whether ``runtime`` can start the browser server, when one should be installed.
-
-    A missing requirement means this environment has no browser package to mirror,
-    so the memory runtime is not held to that import.
-    """
     if _browser_mcp_requirement(checkout) is None:
         return True
     return run_probe(runtime, BROWSER_MCP_PROBE)
@@ -417,7 +309,6 @@ def _browser_mcp_importable(runtime: RuntimePython, checkout: Path | None) -> bo
 def _managed_if_ready(
     runtime_dir: Path, agent_root: Path, checkout: Path | None
 ) -> RuntimePython | None:
-    """Return the managed interpreter only when memory and the browser server import."""
     runtime = _managed_runtime(runtime_dir, agent_root)
     if runtime is None:
         return None
@@ -436,11 +327,6 @@ def _agent_provider_extras(
     *,
     fail_closed: bool = False,
 ) -> tuple[str, ...]:
-    """Package extra required by ``model.provider`` in the agent's YAML, if any.
-
-    Honors an explicit ``config_path`` (e.g. ``--config``). When ``fail_closed``
-    is false, load/parse failures return ``()`` so quiet lookups stay total.
-    """
     from monkeybot.core.config.yaml_loader import load_monkeybot_yaml_dict
 
     effective = (
@@ -476,7 +362,6 @@ def _managed_runtime_extras(
     *,
     fail_closed: bool = False,
 ) -> tuple[str, ...]:
-    """CLI-mirrored extras plus the extra required by this agent's YAML provider."""
     extras = set(mirrored_monkeybot_extras())
     extras.update(_agent_provider_extras(agent_root, config_path, fail_closed=fail_closed))
     return tuple(sorted(extras))
@@ -486,12 +371,6 @@ def _existing_managed_runtime(
     agent_root: Path,
     config_path: Path | str | None = None,
 ) -> RuntimePython | None:
-    """Locate a cached managed interpreter without probing it.
-
-    ``prepare_runtime_python`` / ``doctor`` own the harness probes so a warm
-    cache does not pay to reprovision. Never raises
-    on agent YAML errors — provisioning is the fail-closed path.
-    """
     try:
         monkeybot_version = _package_version("monkeybot")
     except PackageNotFoundError:
@@ -506,7 +385,6 @@ def _existing_managed_runtime(
 
 @contextmanager
 def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
-    """Block until this process holds ``lock_path`` (fcntl on POSIX, msvcrt on Windows)."""
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     try:
@@ -531,7 +409,6 @@ def _exclusive_file_lock(lock_path: Path) -> Iterator[None]:
 
 
 def _managed_runtime_error(detail: str) -> RuntimeUpgradeError:
-    """Actionable fail-closed error for the managed MemPalace runtime."""
     return RuntimeUpgradeError(
         "memory is enabled but MemPalace could not be provisioned for this "
         "config-only agent"
@@ -582,13 +459,6 @@ def _checkout_from_module_file(module_file: str | None) -> Path | None:
 
 
 def _monkeybot_checkout_root() -> Path | None:
-    """Return the MonkeyBot source tree when this process can see a checkout.
-
-    ``MONKEYBOT_CHECKOUT`` wins when it points at a tree whose ``pyproject.toml``
-    names the ``monkeybot`` project. Otherwise walk parents of the running
-    ``monkeybot_cli`` / ``monkeybot`` modules (covers editable installs, since
-    ``monkeybot.__file__`` points into the source tree).
-    """
     override = os.environ.get("MONKEYBOT_CHECKOUT", "").strip()
     if override:
         candidate = Path(override).expanduser()
@@ -617,7 +487,6 @@ def _managed_memory_requirement(
     *,
     checkout: Path | None = None,
 ) -> str:
-    """Install spec for the managed runtime: local checkout when present, else PyPI pin."""
     extras = f"[{extra_spec}]" if extra_spec else ""
     root = checkout if checkout is not None else _monkeybot_checkout_root()
     if root is not None:
@@ -629,19 +498,6 @@ def provision_managed_memory_runtime(
     agent_root: Path,
     config_path: Path | str | None = None,
 ) -> RuntimePython:
-    """Return a CLI-managed venv holding ``monkeybot[memory]`` at the running core version.
-
-    Extras the CLI env already satisfies are mirrored into the runtime alongside
-    ``memory``. ``monkeybot-browser-mcp`` is installed into the same venv when
-    the checkout or this CLI provides it, because the gateway spawns that server
-    with its own interpreter. A cached runtime is reused only when both memory
-    and that browser package import. Otherwise the runtime is created in a
-    staging directory with ``uv venv --python`` pointing at this CLI interpreter,
-    then swapped into the cache with ``os.replace``. Pins in an agent
-    ``pyproject.toml`` are never rewritten. An unpublished checkout is installed
-    from disk so MemPalace can still come from PyPI. Unreadable agent YAML fails
-    closed here (not during quiet resolve lookups).
-    """
     try:
         monkeybot_version = _package_version("monkeybot")
     except PackageNotFoundError as exc:
@@ -656,8 +512,6 @@ def provision_managed_memory_runtime(
 
     if shutil.which("uv") is None:
         raise _managed_runtime_error("uv was not found on PATH")
-    # web-search is not optional here. The tool is on by default, and mirroring
-    # only copies extras the CLI process can already import — a thin CLI never can.
     extra_spec = ",".join(dict.fromkeys(("memory", "web-search", *extras)))
     requirements = [_managed_memory_requirement(monkeybot_version, extra_spec, checkout=checkout)]
     browser = _browser_mcp_requirement(checkout)
@@ -677,13 +531,6 @@ def provision_managed_memory_runtime(
 
 
 def _retire_runtime_dir(runtime_dir: Path) -> None:
-    """Move ``runtime_dir`` aside so a live gateway is not deleted underneath.
-
-    Readers may still hold absolute paths into the old tree; renaming keeps the
-    inode tree intact instead of ``rmtree``-ing files out from under them.
-    Retired dirs are left in place (best-effort cleanup would reintroduce the
-    same hazard for any process still using that tree).
-    """
     retired = runtime_dir.with_name(f".{runtime_dir.name}.retired-{uuid.uuid4().hex[:8]}")
     os.replace(runtime_dir, retired)
 
@@ -694,13 +541,10 @@ def _install_managed_runtime(
     requirements: Sequence[str],
     checkout: Path | None,
 ) -> RuntimePython:
-    """Create ``requirements`` in a staging dir, then atomically replace ``runtime_dir``."""
     staging: Path | None = Path(
         tempfile.mkdtemp(prefix=f".{runtime_dir.name}.tmp-", dir=runtime_dir.parent)
     )
     try:
-        # --relocatable keeps console-script shebangs / activate usable after
-        # the staging directory is moved into the cache key path.
         _run_provisioning(
             ["uv", "venv", "--python", sys.executable, "--relocatable", str(staging)],
             "uv venv",
@@ -708,8 +552,6 @@ def _install_managed_runtime(
         interpreter = _managed_interpreter(staging)
         if interpreter is None:
             raise _managed_runtime_error(f"no interpreter was created in {staging}")
-        # browser-harness pins pillow==12.3.0. The checkout override in
-        # pyproject.toml is not read by `uv pip install`.
         overrides = Path(__file__).resolve().parent / "overrides.txt"
         _run_provisioning(
             [
@@ -752,15 +594,6 @@ def prepare_runtime_python(
     agent_root: Path,
     config_path: Path | str | None = None,
 ) -> RuntimePython:
-    """Resolve the gateway interpreter and refuse to start if the harness is stale.
-
-    When memory is enabled the interpreter must import MemPalace and a MonkeyBot
-    3.x core. When memory is disabled only the core range is required. If the
-    agent has a ``pyproject.toml`` and the probe fails, ``uv sync`` is tried
-    once against the existing lock — pins are not rewritten. Config-only trees
-    (no ``pyproject.toml`` and no project ``.venv``) with memory enabled fall
-    back to a CLI-managed runtime provisioned on demand.
-    """
     from monkeybot.core.memory.config import memory_enabled_from_config
 
     has_project = (agent_root / "pyproject.toml").is_file()
@@ -783,8 +616,6 @@ def prepare_runtime_python(
         and runtime.source == MANAGED_RUNTIME_SOURCE
         and not _browser_mcp_importable(runtime, _monkeybot_checkout_root())
     ):
-        # A cache built before the browser package was mirrored still imports
-        # MemPalace. Reprovision instead of spawning the browser server there.
         ok = False
         detail = "managed runtime is missing browser_mcp"
     if (
@@ -838,20 +669,9 @@ def gateway_argv(
     *,
     module: str = COMBINED_GATEWAY_MODULE,
 ) -> list[str]:
-    """Full argv to launch a gateway module under ``runtime``.
-
-    CLI auto-start defaults to the combined SSE+WebSocket entrypoint
-    (``realtime_main``) so ``chat`` and ``talk`` share one process/port.
-    """
     return [*runtime.argv, "-m", module]
 
 
 def run_probe(runtime: RuntimePython, code: str, *, timeout: float = 15.0) -> bool:
-    """Run ``python -c code`` under ``runtime`` and return True on exit 0.
-
-    Used by ``doctor`` to verify extras/imports in the *gateway* interpreter
-    rather than the CLI's own process. Missing interpreters and timeouts are
-    treated as a failed probe, not an uncaught spawn error.
-    """
     ok, _detail = _probe(runtime, code, timeout=timeout)
     return ok

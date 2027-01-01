@@ -1,5 +1,3 @@
-"""A provider size rejection compacts once and sends again."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -31,8 +29,6 @@ class _Provider:
     ) -> None:
         self._main = list(main)
         self._counted = counted
-        # ``runtime`` fails the summary once. ``too_long`` is a size rejection
-        # on every summary call, so the fold halves and then gives up.
         self._summary_error = summary_error
         self.summary_calls = 0
         self.main_calls = 0

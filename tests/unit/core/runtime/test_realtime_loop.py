@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.runtime.realtime_loop``."""
-
 from __future__ import annotations
 
 from monkeybot.core.context import TurnContext
@@ -118,7 +116,6 @@ class TestRunRealtimeTurn:
         assert tool_results[0].tool_name == "read_file"
         assert len(executor.calls) == 1
         assert executor.calls[0].name == "read_file"
-        # user + assistant(with tool request) + tool response user message
         assert len(history.rows) == 3
         assert history.rows[1].role == "assistant"
         assert isinstance(history.rows[1].content[0], ToolRequest)
@@ -202,7 +199,6 @@ class TestRunRealtimeTurn:
         assert tool_results[0].is_error is True
 
     async def test_all_parse_error_batch_rejects_without_executing(self) -> None:
-        """Realtime rejects all-parse_error batches (no Done.truncated path)."""
         history = FakeHistory()
         executor = RecordingExecutor()
         ctx = _ctx()
@@ -400,10 +396,6 @@ class TestRunRealtimeTurn:
         assert "Ada" in (result.result or "")
 
     async def test_tool_confirm_always_routes_to_grants_persist(self) -> None:
-        """Mirrors the SSE-loop grant-routing test (test_loop.py): an
-        "always" approval on a grant_kind="command" confirm persists via
-        ctx.grants_persist, not approvals_persist, and records the grant on
-        ctx.turn_command_grants for the rest of the turn."""
         import asyncio
         import dataclasses
 
@@ -550,7 +542,6 @@ class TestRunRealtimeTurn:
 
         fut = bus.pending_responses.get("c1")
         assert fut is not None and not fut.done()
-        # Match ClientInterruptFrame: set cancelled, then abandon pending.
         cancel.set()
         bus.abandon_pending_cancel_all()
 
@@ -654,7 +645,6 @@ class TestRunRealtimeTurn:
         assert task.cancelled()
 
     async def test_tool_confirm_teardown_abandon_does_not_settle(self) -> None:
-        """Websocket close abandons pending keys without setting cancelled."""
         import asyncio
         import dataclasses
         from collections import deque
@@ -733,9 +723,7 @@ class TestRunRealtimeTurn:
         task = asyncio.create_task(_consume())
         await bus.confirm_event.wait()
         await asyncio.sleep(0.05)
-        # Earlier barge-in leaves cancelled set for the whole websocket session.
         cancel.set()
-        # _close_session clears the sticky flag before abandoning pending keys.
         cancel.clear()
         bus.abandon_pending_cancel_all()
         try:

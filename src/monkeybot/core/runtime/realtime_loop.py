@@ -1,11 +1,3 @@
-"""Post-utterance processing for the realtime harness.
-
-This module mirrors :func:`~monkeybot.core.runtime.loop.run` for realtime turns: it
-commits finalized user/assistant utterances to ``HistoryStore``, runs hooks, and
-dispatches tools. It does **not** call a model provider; the realtime vendor session
-is managed by the gateway.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -100,7 +92,6 @@ def _record_realtime_mcp_use(
     tool_executor: Any,
     calls: Sequence[ToolCall],
 ) -> None:
-    """Reset idle counts for servers this voice turn called. Does not hide any."""
     visibility = ctx.mcp_visibility
     if visibility is None or not calls:
         return
@@ -132,11 +123,6 @@ async def _resolve_elicitation_blocks(
     ctx: TurnContext,
     pending_bus: PendingResponseBusPort | None,
 ) -> AsyncIterator[AgentEvent | list[ContentBlock]]:
-    """Yield ``ActionRequiredEvent``s for elicitation blocks, then the resolved block list.
-
-    Tools may return :class:`ActionRequired` / :class:`ElicitationAction` blocks to pause
-    the realtime turn until the client answers via ``elicitation_response``.
-    """
     out: list[ContentBlock] = []
     for block in blocks:
         if not (isinstance(block, ActionRequired) and isinstance(block.data, ElicitationAction)):
@@ -250,8 +236,6 @@ def _tool_outcome(
 
 @dataclasses.dataclass
 class _RealtimeInspectorGate:
-    """Outcome of realtime inspector / HITL gating for one tool call."""
-
     allowed: bool = True
     denial_message: str | None = None
     denial_code: str | None = None
@@ -270,12 +254,6 @@ async def _resolve_realtime_inspector_decision(
     pending_bus: PendingResponseBusPort | None,
     outcome: _RealtimeInspectorGate,
 ) -> AsyncIterator[AgentEvent]:
-    """Run inspectors for one call; may yield ``ToolConfirmationRequestEvent``.
-
-    On confirm cancel, yields cancel envelopes for this call and any remaining
-    tools, sets ``outcome.aborted``, and returns. Otherwise fills ``outcome``
-    with the allow/deny decision.
-    """
     inspector_call = InspectorToolCall(call_id=call.call_id, name=call.name, args=dict(call.args))
     confirms = 0
     for insp in inspectors or []:
@@ -423,7 +401,6 @@ async def _execute_tool(
     hook_manager: HookManager | None,
     request_id: str,
 ) -> tuple[ToolExecutionResult, str | None]:
-    """Execute one tool; return (result, optional inject_text from pre-tool hooks)."""
     logger.debug(
         "realtime tool execute %s",
         kv(
@@ -501,28 +478,7 @@ async def run_realtime_turn(
     pending_bus: PendingResponseBusPort | None = None,
     provider: Provider | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Process a finalized realtime user utterance + assistant response.
-
-    Commits the user message, runs memory hooks, commits the assistant message (with
-    any tool requests), and dispatches the tools sequentially. Tool results are
-    yielded as ``ToolCallResult`` events and also appended to ``tool_results_out``
-    when the generator completes. Pre-tool hook ``inject_text`` values are appended to
-    ``inject_texts_out`` for the gateway to inject into the live session.
-
-    The caller is responsible for injecting the collected tool results back into the
-    live realtime session via ``RealtimeSession.send_tool_results()`` /
-    ``send_context()`` when the session is idle.
-
-    ``provider`` is the gateway text Provider used by verifier classifier/judge jobs.
-    The Live vendor session is still owned by the gateway; this argument is not used
-    to generate assistant text.
-
-    Truncation (``Done.truncated``) is text-loop only — Gemini Live does not expose an
-    output length-limit signal. Realtime still rejects all-``parse_error`` batches.
-    """
     usage = UsageTotals()
-    # attachment_store is accepted for symmetry with loop.run and future resolve paths;
-    # freeze_attachments_in_history uses the catalog rebuilt from history.
     _ = attachment_store
     blocks = [Text(text=user_content)] if isinstance(user_content, str) else list(user_content)
     user_text = _user_text_from_content(blocks)
@@ -539,7 +495,6 @@ async def run_realtime_turn(
     )
     token = bind_verifier_session(provider, ctx.model)
     try:
-        # 1. Commit user message to history (skip empty audio-only placeholders).
         if user_text or any(not isinstance(b, Text) for b in blocks):
             user_row_id = new_row_id()
             await persist_message(
@@ -565,12 +520,10 @@ async def run_realtime_turn(
                     content=user_text,
                 )
 
-            # 2. Refresh memory index for the next system prompt.
             ctx = await refresh_memory_index(ctx)
 
         yield Thinking(request_id=ctx.request_id)
 
-        # 3. Build assistant message with text + tool requests.
         assistant_blocks: list[ContentBlock] = []
         if assistant_text.strip():
             assistant_blocks.append(Text(text=assistant_text.strip()))
@@ -589,7 +542,6 @@ async def run_realtime_turn(
             )
 
         if assistant_blocks:
-            # Await the assistant write so tool-response rows are always ordered after it.
             await persist_message(
                 history,
                 Message(role="assistant", content=assistant_blocks),
@@ -599,13 +551,10 @@ async def run_realtime_turn(
                 ingest=bool(assistant_text.strip()) and not assistant_tool_calls,
             )
 
-        # 4. Dispatch tools sequentially (v1: no parallel subagent dispatch here).
         mcp_registry_mutated = False
         loops_registry_mutated = False
         pending_calls = [_realtime_tool_call_to_tool_call(rtc) for rtc in assistant_tool_calls]
-        # Voice never hides a server. A call still counts as use for the chat.
         _record_realtime_mcp_use(ctx, tool_executor, pending_calls)
-        # Realtime has no vendor length-limit signal; reject only all-parse_error batches.
         reject_batch = _should_reject_tool_batch(pending_calls, truncated=False)
         if reject_batch:
             logger.warning(
@@ -631,8 +580,6 @@ async def run_realtime_turn(
                 tool_results.append(response)
                 continue
 
-            # Provider couldn't parse streamed tool JSON: surface as a tool error
-            # so the model can self-correct instead of executing with empty args.
             if call.parse_error:
                 yield ToolCallStarted(
                     request_id=ctx.request_id,
@@ -661,8 +608,6 @@ async def run_realtime_turn(
             ):
                 yield evt
             if inspector_gate.aborted:
-                # Cancel envelopes still flow through tool_results_out so Gemini Live
-                # receives answers for unanswered tool calls after Stop.
                 tool_results.extend(inspector_gate.settled_responses)
                 break
 
@@ -736,8 +681,6 @@ async def run_realtime_turn(
                     tool_count=len(ctx.tools),
                 ),
             )
-            # Live vendor sessions fix tools at connect time; schemas are not
-            # updated mid-session. Tell the model to start a new session if needed.
             if inject_texts_out is not None:
                 inject_texts_out.append(_REALTIME_MCP_NEW_SESSION_NOTE)
 
@@ -756,14 +699,12 @@ async def run_realtime_turn(
             if inject_texts_out is not None:
                 inject_texts_out.append(_REALTIME_LOOPS_NEW_SESSION_NOTE)
 
-        # 5. Append all tool responses as one user message (reuses loop.py semantics).
         if tool_results:
             await history.append(
                 ctx.thread_id,
                 Message(role="user", content=tool_results),
             )
 
-        # 6. Freeze attachments and emit descriptors.
         descriptor_events = await freeze_attachments_in_history(
             thread_id=ctx.thread_id,
             history=history,
@@ -797,7 +738,6 @@ async def run_realtime_turn(
             ),
         )
 
-        # Make tool results available to the caller for later injection into the live session.
         if tool_results_out is not None:
             tool_results_out.extend(tool_results)
     except asyncio.CancelledError:

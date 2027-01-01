@@ -1,5 +1,3 @@
-"""Typed outcomes from a scheduled-loop tick invocation."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -7,8 +5,6 @@ from enum import StrEnum
 
 
 class TickInvokeStatus(StrEnum):
-    """Result of one scheduler tick invocation."""
-
     OK = "ok"
     SESSION_BUSY = "session_busy"
     ERROR = "error"
@@ -16,8 +12,6 @@ class TickInvokeStatus(StrEnum):
 
 @dataclass(frozen=True)
 class TickInvokeResult:
-    """Outcome passed from :class:`TickInvoker` to the scheduler engine."""
-
     status: TickInvokeStatus
     error: str | None = None
 

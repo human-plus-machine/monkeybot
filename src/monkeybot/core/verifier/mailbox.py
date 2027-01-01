@@ -1,5 +1,3 @@
-"""Non-blocking mailbox for completed verifier verdicts."""
-
 from __future__ import annotations
 
 import logging
@@ -29,7 +27,6 @@ def _cap(store: OrderedDict[Any, _T]) -> None:
 
 
 def _checkpoint_turn(verdict: VerifierVerdict) -> int | None:
-    """Parse the trailing turn from ``request_id:turn``. Unknown ids are None, not 0."""
     raw = (verdict.checkpoint_id or "").rsplit(":", 1)[-1]
     if not raw:
         return None
@@ -40,7 +37,6 @@ def _checkpoint_turn(verdict: VerifierVerdict) -> int | None:
 
 
 def _newer_verdict(current: VerifierVerdict, incoming: VerifierVerdict) -> bool:
-    """True when ``incoming`` should replace ``current`` for the same request."""
     incoming_turn = _checkpoint_turn(incoming)
     current_turn = _checkpoint_turn(current)
     if incoming_turn is None:
@@ -49,14 +45,11 @@ def _newer_verdict(current: VerifierVerdict, incoming: VerifierVerdict) -> bool:
         return True
     if incoming_turn != current_turn:
         return incoming_turn > current_turn
-    # Same turn: later arrival wins so an on_track recovery can replace a nudge.
     return True
 
 
 @dataclass
 class ActiveNudge:
-    """Request-scoped sticky correction shown until tracker signals recover."""
-
     request_id: str
     verdict_id: str
     text: str
@@ -67,8 +60,6 @@ class ActiveNudge:
 
 @dataclass
 class _SignalEpisode:
-    """Tracker's latched suspicion set plus the episode counter for each signal."""
-
     request_id: str
     signals: frozenset[str]
     epochs: dict[str, int]
@@ -80,11 +71,6 @@ def _fence_signals(
     verdict: VerifierVerdict,
     incoming: tuple[str, ...],
 ) -> tuple[str, ...]:
-    """Keep only signals still live in the episode the verdict was judged against.
-
-    A verdict carrying no epoch snapshot predates episode fencing, so it keeps
-    only the triggering signals that are still live — never recovered ones.
-    """
     verdict_epochs = dict(verdict.triggering_signal_epochs)
     if not verdict_epochs:
         return ordered_signals(signal for signal in incoming if signal in episode.signals)
@@ -97,8 +83,6 @@ def _fence_signals(
 
 @dataclass
 class MailboxSnapshot:
-    """Continuity state copied onto a replacement mailbox during reload."""
-
     ready: OrderedDict[ScopeKey, deque[VerifierVerdict]]
     replans: OrderedDict[str, tuple[str, str]]
     last: OrderedDict[str, VerifierVerdict]
@@ -108,12 +92,6 @@ class MailboxSnapshot:
 
 
 class VerdictMailbox:
-    """Loop-owned drain target. ``take_ready`` never waits on the judge.
-
-    Deposits are accepted only for the currently opened ``(thread_id, request_id)``.
-    There is no implicit auto-open: callers must :meth:`open_request` first.
-    """
-
     def __init__(self) -> None:
         self._ready: OrderedDict[ScopeKey, deque[VerifierVerdict]] = OrderedDict()
         self._replans: OrderedDict[str, tuple[str, str]] = OrderedDict()
@@ -122,15 +100,10 @@ class VerdictMailbox:
         self._current: OrderedDict[str, str] = OrderedDict()
         self._active: OrderedDict[str, ActiveNudge] = OrderedDict()
         self._episodes: OrderedDict[str, _SignalEpisode] = OrderedDict()
-        # Verdicts already given a one-shot replan. The judge arms on deposit
-        # and the turn loop arms again when it drains the same verdict.
         self._replan_armed: OrderedDict[str, None] = OrderedDict()
-        # Distinct ``research_spin`` verdict ids seen per (thread_id, request_id)
-        # so an ignored nudge escalates to a tool-free synthesis turn on repeat.
         self._research_spin_verdicts: OrderedDict[ScopeKey, set[str]] = OrderedDict()
 
     def snapshot(self) -> MailboxSnapshot:
-        """Copy request-local continuity state for a replacement mailbox."""
         return MailboxSnapshot(
             ready=OrderedDict(
                 (key, deque(bucket, maxlen=_PER_SCOPE_MAX)) for key, bucket in self._ready.items()
@@ -156,7 +129,6 @@ class VerdictMailbox:
         )
 
     def restore(self, snapshot: MailboxSnapshot) -> int:
-        """Install continuity state. Returns the number of sticky nudges kept."""
         self._ready = OrderedDict(
             (key, deque(bucket, maxlen=_PER_SCOPE_MAX)) for key, bucket in snapshot.ready.items()
         )
@@ -194,7 +166,6 @@ class VerdictMailbox:
         return self._current.get(thread_id) == request_id
 
     def _accept(self, thread_id: str, request_id: str) -> bool:
-        """Allow deposits only for the open request. Never auto-open."""
         return bool(request_id) and self._is_open(thread_id, request_id)
 
     def _drop_closed(self, thread_id: str, request_id: str, kind: str, **extra: object) -> None:
@@ -205,13 +176,11 @@ class VerdictMailbox:
         )
 
     def open_request(self, thread_id: str, request_id: str) -> None:
-        """Mark ``request_id`` as the only request that may deposit on this thread."""
         self._current[thread_id] = request_id
         self._current.move_to_end(thread_id)
         _cap(self._current)
 
     def _is_stale(self, thread_id: str, verdict: VerifierVerdict) -> bool:
-        """True when a newer verdict for the same request already landed."""
         current = self._last.get(thread_id)
         return (
             current is not None
@@ -220,7 +189,6 @@ class VerdictMailbox:
         )
 
     def put(self, thread_id: str, verdict: VerifierVerdict) -> bool:
-        """Deposit a verdict. Requests that are not currently open are dropped."""
         if not self._accept(thread_id, verdict.request_id):
             self._drop_closed(
                 thread_id,
@@ -257,13 +225,11 @@ class VerdictMailbox:
         return self._last.get(thread_id)
 
     def set_last(self, thread_id: str, verdict: VerifierVerdict) -> None:
-        """Record ``verdict`` as the latest for ``thread_id``. ``put`` already fenced stale."""
         self._last[thread_id] = verdict
         self._last.move_to_end(thread_id)
         _cap(self._last)
 
     def mark_pending(self, thread_id: str, request_id: str = "") -> None:
-        """A judge call is in flight; the turn tail may wait out its grace."""
         if not self._accept(thread_id, request_id):
             self._drop_closed(thread_id, request_id, "pending")
             return
@@ -299,7 +265,6 @@ class VerdictMailbox:
         *,
         signal_details: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
-        """Publish the tracker's latched suspicion set; prune recovered active signals."""
         if not self._accept(thread_id, request_id):
             self._drop_closed(thread_id, request_id, "nudge")
             return
@@ -370,7 +335,6 @@ class VerdictMailbox:
     def signal_epochs(
         self, thread_id: str, request_id: str, signals: Iterable[str]
     ) -> tuple[tuple[str, int], ...]:
-        """Snapshot the current episode number for each live signal."""
         episode = self._episode(thread_id, request_id)
         if episode is None:
             return ()
@@ -387,12 +351,6 @@ class VerdictMailbox:
         *,
         max_severity: str = "nudge",
     ) -> bool:
-        """Arm a sticky nudge or replan as soon as a verdict is deposited.
-
-        Does not wait for the turn loop. ``peek_nudge`` can see the result on
-        the next provider call. Fail-open. A later ``none`` must not swallow an
-        earlier ``replan`` / ``block`` for the same request.
-        """
         capped = cap_severity(verdict.severity, max_severity)
         if capped in ("none", "") or verdict.status == "on_track":
             return False
@@ -459,12 +417,6 @@ class VerdictMailbox:
         return False
 
     def _should_escalate_research_spin(self, thread_id: str, verdict: VerifierVerdict) -> bool:
-        """Promote repeated ignored ``research_spin`` verdicts in one request to ``replan``.
-
-        First distinct verdict stays a soft ``nudge``; a second distinct verdict for the
-        same request escalates to a tool-free synthesis turn. Deduplicated by
-        ``verdict_id`` so judge deposit and turn-loop drain do not double-count.
-        """
         if not self._accept(thread_id, verdict.request_id):
             return False
         key = (thread_id, verdict.request_id)
@@ -484,12 +436,6 @@ class VerdictMailbox:
         request_id: str,
         verdict: VerifierVerdict,
     ) -> bool:
-        """Arm a sticky nudge when the verdict's signals are still live (or unpublished).
-
-        Overlapping verdicts union their triggering signals and regenerate the
-        trusted template. Recovered signals are pruned by :meth:`set_current_signals`.
-        Actuation always uses :func:`correction_text`.
-        """
         if not self._accept(thread_id, request_id):
             return False
         incoming = ordered_signals(verdict.triggering_signals)
@@ -524,14 +470,12 @@ class VerdictMailbox:
         return True
 
     def peek_nudge(self, thread_id: str, request_id: str) -> str | None:
-        """Return the active correction without consuming it. Wrong request → None."""
         active = self._active_nudge(thread_id, request_id)
         if active is None:
             return None
         return active.text
 
     def active_nudge_signals(self, thread_id: str, request_id: str) -> tuple[str, ...]:
-        """Signals still backing the sticky correction. Empty when none is armed."""
         active = self._active_nudge(thread_id, request_id)
         if active is None:
             return ()
@@ -544,7 +488,6 @@ class VerdictMailbox:
         return active
 
     def note_nudge_injection(self, thread_id: str, request_id: str) -> None:
-        """Count a provider injection only after the actuator actually appended it."""
         active = self._active.get(thread_id)
         if active is None or active.request_id != request_id:
             return
@@ -573,7 +516,6 @@ class VerdictMailbox:
         return ready
 
     def clear_request(self, thread_id: str, request_id: str) -> None:
-        """Drop request-local state after the final drain; reject later deposits."""
         key = self._scope(thread_id, request_id)
         self._ready.pop(key, None)
         self._pending.pop(key, None)
@@ -625,7 +567,6 @@ class VerdictMailbox:
     def _take_note(
         store: OrderedDict[str, tuple[str, str]], thread_id: str, request_id: str
     ) -> str | None:
-        """Pop the note. Request-scoped: a note from another request is discarded."""
         entry = store.pop(thread_id, None)
         if entry is None:
             return None
