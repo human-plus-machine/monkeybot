@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -20,6 +19,8 @@ from monkeybot.core.tools.tool_hint import (
 from monkeybot.core.types.content_blocks import (
     AttachmentRef,
     ContentBlock,
+    File,
+    FrozenAttachmentMetadata,
     Image,
     RedactedThinking,
     Text,
@@ -55,11 +56,6 @@ _MIME_BY_SUFFIX = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
-_FROZEN_TOOL_MEDIA_RE = re.compile(
-    r"^\[(?P<tool>\S+)(?:\s+(?P<attachment_id>att_\S+))?\s+result:\s+"
-    r"(?P<kind>image|pdf|file)\s+shown earlier;",
-    re.IGNORECASE,
-)
 
 _IMAGE_CAPABLE_TOOLS = frozenset({"load_file"})
 
@@ -130,13 +126,13 @@ def _text_from_blocks(blocks: list[ContentBlock], *, call_id: str) -> str:
         if isinstance(block, Text):
             if block.text.strip():
                 parts.append(block.text.strip())
-        elif isinstance(block, (Image, AttachmentRef)):
+        elif isinstance(block, (Image, File, AttachmentRef, FrozenAttachmentMetadata)):
             continue
         else:
             dropped += 1
     if dropped:
         logger.warning(
-            "tool result has non-text blocks dropped from chat-history wire %s",
+            "tool result has unsupported blocks dropped from chat-history wire %s",
             kv(call_id=call_id, dropped_blocks=dropped),
         )
     return "\n".join(parts).strip()
@@ -157,6 +153,25 @@ def _image_row(
     }
 
 
+def _file_row(
+    *,
+    mime_type: str,
+    path: str | None = None,
+    label: str | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    resolved_name = filename or (PurePosixPath(path).name if path else mime_type)
+    row: dict[str, Any] = {
+        "role": "file",
+        "text": label or path or resolved_name,
+        "mime_type": mime_type,
+        "filename": resolved_name,
+    }
+    if path:
+        row["path"] = path
+    return row
+
+
 def _mime_for_path(path: str) -> str:
     return _MIME_BY_SUFFIX.get(PurePosixPath(path).suffix.lower(), "image/png")
 
@@ -169,18 +184,7 @@ def _path_from_tool_args(args: dict[str, Any]) -> str | None:
     return None
 
 
-def _frozen_image_hint(blocks: list[ContentBlock]) -> tuple[str | None, str | None]:
-    for block in blocks:
-        if not isinstance(block, Text) or not block.text.strip():
-            continue
-        match = _FROZEN_TOOL_MEDIA_RE.match(block.text.strip())
-        if match is None:
-            continue
-        return match.group("attachment_id"), (match.group("kind") or "").lower()
-    return None, None
-
-
-def _resolve_image_path(
+def _resolve_media_path(
     *,
     path: object,
     attachment_id: object,
@@ -193,75 +197,133 @@ def _resolve_image_path(
     return None
 
 
-def _image_rows_for_tool_response(
+def _media_label(filename: object, fallback: str | None) -> str | None:
+    if isinstance(filename, str) and filename.strip():
+        return filename.strip()
+    return fallback
+
+
+def _media_rows_for_tool_response(
     req: ToolRequest,
     resp: ToolResponse,
     *,
     thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    arg_path = _path_from_tool_args(dict(req.args or {}))
     for block in resp.result:
         if isinstance(block, AttachmentRef):
-            if block.mime_type not in IMAGE_MIME_TYPES:
-                continue
             meta = block.metadata or {}
-            resolved = _resolve_image_path(
+            resolved = _resolve_media_path(
                 path=meta.get("path"),
                 attachment_id=block.attachment_id,
                 thread_id=thread_id,
             )
+            filename = _media_label(meta.get("filename"), None)
+            if block.mime_type in IMAGE_MIME_TYPES:
+                if not resolved:
+                    logger.warning(
+                        "skipping image wire row without durable path %s",
+                        kv(attachment_id=block.attachment_id, filename=filename),
+                    )
+                    continue
+                rows.append(
+                    _image_row(
+                        path=resolved,
+                        mime_type=block.mime_type,
+                        label=filename or resolved,
+                    )
+                )
+            else:
+                rows.append(
+                    _file_row(
+                        mime_type=block.mime_type,
+                        path=resolved,
+                        label=filename or resolved,
+                        filename=filename,
+                    )
+                )
+            continue
+        if isinstance(block, Image):
+            meta = block.metadata or {}
+            resolved = _resolve_media_path(
+                path=meta.get("path"),
+                attachment_id=meta.get("attachment_id"),
+                thread_id=thread_id,
+            )
+            filename = _media_label(meta.get("filename"), None)
             if not resolved:
                 logger.warning(
                     "skipping image wire row without durable path %s",
-                    kv(
-                        attachment_id=block.attachment_id,
-                        filename=meta.get("filename")
-                        if isinstance(meta.get("filename"), str)
-                        else None,
-                    ),
+                    kv(has_data=bool(block.data), filename=filename),
                 )
                 continue
-            filename = meta.get("filename")
-            label = filename.strip() if isinstance(filename, str) and filename.strip() else resolved
-            rows.append(_image_row(path=resolved, mime_type=block.mime_type, label=label))
-            continue
-        if not isinstance(block, Image):
-            continue
-        meta = block.metadata or {}
-        resolved = _resolve_image_path(
-            path=meta.get("path"),
-            attachment_id=meta.get("attachment_id"),
-            thread_id=thread_id,
-        )
-        if not resolved:
-            logger.warning(
-                "skipping image wire row without durable path %s",
-                kv(
-                    has_data=bool(block.data),
-                    filename=meta.get("filename")
-                    if isinstance(meta.get("filename"), str)
-                    else None,
-                ),
+            rows.append(
+                _image_row(
+                    path=resolved,
+                    mime_type=block.mime_type,
+                    label=filename or resolved,
+                )
             )
             continue
-        filename = meta.get("filename")
-        label = filename.strip() if isinstance(filename, str) and filename.strip() else resolved
-        rows.append(_image_row(path=resolved, mime_type=block.mime_type, label=label))
+        if isinstance(block, File):
+            meta = block.metadata or {}
+            resolved = _resolve_media_path(
+                path=meta.get("path"),
+                attachment_id=meta.get("attachment_id"),
+                thread_id=thread_id,
+            )
+            filename = _media_label(meta.get("filename") or meta.get("name"), None)
+            rows.append(
+                _file_row(
+                    mime_type=block.mime_type,
+                    path=resolved,
+                    label=filename or resolved,
+                    filename=filename,
+                )
+            )
+            continue
+        if isinstance(block, FrozenAttachmentMetadata):
+            resolved = _resolve_media_path(
+                path=block.path or arg_path,
+                attachment_id=block.attachment_id,
+                thread_id=thread_id,
+            )
+            is_image = block.kind == "image" or (
+                block.mime_type is not None and block.mime_type in IMAGE_MIME_TYPES
+            )
+            if is_image:
+                if not resolved:
+                    continue
+                mime = block.mime_type or _mime_for_path(resolved)
+                rows.append(
+                    _image_row(
+                        path=resolved,
+                        mime_type=mime,
+                        label=block.filename or resolved,
+                    )
+                )
+            else:
+                mime = block.mime_type or (
+                    "application/pdf" if block.kind == "pdf" else "application/octet-stream"
+                )
+                rows.append(
+                    _file_row(
+                        mime_type=mime,
+                        path=resolved,
+                        label=block.filename or resolved,
+                        filename=block.filename,
+                    )
+                )
     if rows:
         return rows
 
     if req.name not in _IMAGE_CAPABLE_TOOLS:
         return []
 
-    path = _path_from_tool_args(dict(req.args or {}))
-    attachment_id, freeze_kind = _frozen_image_hint(resp.result)
-    if path is None and freeze_kind == "image":
-        path = _resolve_image_path(path=None, attachment_id=attachment_id, thread_id=thread_id)
-    if not path:
+    if not arg_path or PurePosixPath(arg_path).suffix.lower() not in _MIME_BY_SUFFIX:
         return []
-    if freeze_kind != "image" and PurePosixPath(path).suffix.lower() not in _MIME_BY_SUFFIX:
-        return []
-    return [_image_row(path=path, mime_type=_mime_for_path(path))]
+    return [_image_row(path=arg_path, mime_type=_mime_for_path(arg_path))]
 
 
 def _tool_responses_by_id(messages: list[Message]) -> dict[str, ToolResponse]:
@@ -389,4 +451,4 @@ def _append_wire_rows(
             row["error"] = truncate_detail(error)
         out.append(row)
         if resp is not None and not resp.is_error:
-            out.extend(_image_rows_for_tool_response(req, resp, thread_id=thread_id))
+            out.extend(_media_rows_for_tool_response(req, resp, thread_id=thread_id))

@@ -20,6 +20,7 @@ from monkeybot.core.persistence.branches import (
     branch_thread_id,
     root_record,
 )
+from monkeybot.core.persistence.row_ids import ensure_unique_row_ids
 from monkeybot.core.persistence.runs import make_run_id
 from monkeybot.core.persistence.thread_summary import (
     ChatThreadSummary,
@@ -208,6 +209,7 @@ async def branch_op(
             raise HistoryRewriteError(
                 422, "TURN_BOUNDARY", "Nothing to regenerate from that message."
             )
+    prefix = ensure_unique_row_ids(messages[:end])
     branch_id = make_run_id()
     thread_id = branch_thread_id(session_id, branch_id)
     now = int(time.time() * 1000)
@@ -216,13 +218,13 @@ async def branch_op(
         session_id=session_id,
         thread_id=thread_id,
         parent_branch_id=parent.branch_id,
-        fork_row_id=messages[end - 1].row_id if end > 0 else None,
+        fork_row_id=prefix[end - 1].row_id if end > 0 else None,
         op=op,
         created_at=now,
         last_active_at=now,
         is_active=True,
     )
-    await history.reset(thread_id, messages[:end])
+    await history.reset(thread_id, prefix)
     try:
         await branches.create(record)
     except BaseException:
@@ -296,11 +298,7 @@ async def truncate_active(
             "BRANCHES_IN_TAIL",
             "Other versions of this chat branch off after that message.",
         )
-    kept = {message.row_id for message in messages[:end]}
-    if dropped & kept:
-        await history.reset(active.thread_id, messages[:end])
-    else:
-        await history.delete_rows(active.thread_id, dropped)
+    await history.delete_rows(active.thread_id, dropped)
     await _apply_effects(effects, "truncate", lambda fx: fx.truncated(active.thread_id, dropped))
     result = TruncateResult(
         branch_id=active.branch_id, thread_id=active.thread_id, dropped=len(messages) - end
@@ -324,7 +322,7 @@ async def fork_session(
     active = _active_of(session_id, await branches.list(session_id))
     messages: list[Message] = await history.load(active.thread_id)
     end = _turn_cut(messages, anchor_row_id, must_drop=False, keep_summary=False)
-    prefix = messages[:end]
+    prefix = ensure_unique_row_ids(messages[:end])
     forked_session_id = str(uuid.uuid4())
     copied = 0
     if attachments is not None:

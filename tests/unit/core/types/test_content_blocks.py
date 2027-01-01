@@ -11,6 +11,7 @@ from monkeybot.core.types.content_blocks import (
     ElicitationAction,
     ElicitationResponseAction,
     FrontendToolRequest,
+    FrozenAttachmentMetadata,
     Image,
     RedactedThinking,
     SystemNotification,
@@ -32,6 +33,22 @@ def test_text_roundtrip() -> None:
 def test_image_roundtrip() -> None:
     original = Image(mime_type="image/png", data="iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB")
     assert Image.from_dict(original.to_dict()) == original
+
+
+def test_frozen_attachment_metadata_roundtrip() -> None:
+    minimal = FrozenAttachmentMetadata(kind="image")
+    minimal_dumped = minimal.to_dict()
+    assert minimal_dumped == {"type": "frozenAttachmentMetadata", "kind": "image"}
+    assert ContentBlock.from_dict(minimal_dumped) == minimal
+
+    full = FrozenAttachmentMetadata(
+        kind="pdf",
+        mime_type="application/pdf",
+        attachment_id="att_1",
+        path="./docs/report.pdf",
+        filename="report.pdf",
+    )
+    assert ContentBlock.from_dict(full.to_dict()) == full
 
 
 @pytest.mark.parametrize("parse_error", [None, "oops"])

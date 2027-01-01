@@ -52,7 +52,12 @@ from monkeybot.core.persistence.durable_runs import (
 )
 from monkeybot.core.persistence.errors import AmbiguousCommitError
 from monkeybot.core.persistence.firestore_scheduled_loops import FirestoreScheduledLoopStore
-from monkeybot.core.persistence.row_ids import loaded_row_id, row_id_for_insert
+from monkeybot.core.persistence.row_ids import (
+    ensure_unique_row_ids,
+    loaded_row_id,
+    new_row_id,
+    row_id_for_insert,
+)
 from monkeybot.core.persistence.row_meta import (
     RowMeta,
     carry_created_at,
@@ -255,6 +260,20 @@ class FirestoreHistoryStore:
             ops.append(legacy)
         await self._commit_writes(ops)
 
+    async def _unique_row_id(self, thread_id: str, message: Message) -> str:
+        if not message.row_id:
+            return new_row_id()
+        query = (
+            self._client.collection(self._collection)
+            .where(filter=FieldFilter("thread_id", "==", thread_id))
+            .where(filter=FieldFilter("agent_scope", "==", self._agent_scope))
+            .where(filter=FieldFilter("row_id", "==", message.row_id))
+            .limit(1)
+        )
+        async for _doc in query.stream():
+            return new_row_id()
+        return message.row_id
+
     async def append(
         self,
         thread_id: str,
@@ -272,6 +291,7 @@ class FirestoreHistoryStore:
             ensure_ascii=False,
         )
         created_at = self._next_created_at()
+        row_id = await self._unique_row_id(thread_id, message)
         history_data = _history_row(
             thread_id,
             role,
@@ -280,7 +300,7 @@ class FirestoreHistoryStore:
             self._agent_scope,
             turn_id,
             message_id,
-            row_id_for_insert(message),
+            row_id,
         )
         is_hidden = is_hidden_thread_id(thread_id)
         if not message_id:
@@ -342,6 +362,7 @@ class FirestoreHistoryStore:
             message_id=str(outbox.get("message_id") or message_id),
             role=str(outbox.get("role") or role),
         )
+        row_id = await self._unique_row_id(thread_id, message)
         history_data = _history_row(
             thread_id,
             role,
@@ -350,7 +371,7 @@ class FirestoreHistoryStore:
             self._agent_scope,
             turn_id,
             message_id,
-            row_id_for_insert(message),
+            row_id,
         )
         outbox_data = {
             "id": outbox_row_id,
@@ -566,6 +587,7 @@ class FirestoreHistoryStore:
                 )
             )
         matched = match_stored(messages, stored)
+        unique_messages = ensure_unique_row_ids(messages)
         now_ms = int(time.time() * 1000)
         stamps = carry_created_at(
             [stored[index][1].created_at if index is not None else None for index in matched],
@@ -578,7 +600,7 @@ class FirestoreHistoryStore:
         history = self._client.collection(self._collection)
         mutations: list[_Write] = []
         summary_rows: list[dict[str, Any]] = []
-        for message, index, created_at in zip(messages, matched, stamps, strict=True):
+        for message, index, created_at in zip(unique_messages, matched, stamps, strict=True):
             payload = json.dumps(
                 [block.to_dict() for block in message.content],
                 separators=(",", ":"),
@@ -611,7 +633,7 @@ class FirestoreHistoryStore:
                 updates["content"] = payload
             if _stamp(data.get("created_at")) != created_at:
                 updates["created_at"] = created_at
-            if not stored_text(data.get("row_id")):
+            if stored_text(data.get("row_id")) != message.row_id:
                 updates["row_id"] = row_id_for_insert(message)
             if updates:
                 mutations.append(_Write("update", stored_docs[index].reference, updates))

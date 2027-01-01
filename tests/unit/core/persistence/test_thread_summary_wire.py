@@ -1,9 +1,15 @@
 import json
+import logging
+
+import pytest
 
 from monkeybot.core.llm.provider import Message
 from monkeybot.core.persistence.thread_summary import CONTEXT_SUMMARY_PREFIX, messages_to_wire
 from monkeybot.core.tools.tool_hint import DETAIL_MAX
 from monkeybot.core.types.content_blocks import (
+    AttachmentRef,
+    File,
+    FrozenAttachmentMetadata,
     RedactedThinking,
     Text,
     Thinking,
@@ -300,6 +306,181 @@ def test_messages_to_wire_recovers_image_from_freeze_stub_and_path() -> None:
     assert "data" not in wire[1]
     assert "attachment_id" not in wire[1]
     assert wire[2] == {"role": "assistant", "text": "Here is your car."}
+
+
+def test_messages_to_wire_includes_file_rows_from_file_block(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="monkeybot.core.persistence.thread_summary"):
+        wire = messages_to_wire(
+            [
+                Message(
+                    role="assistant",
+                    content=[
+                        ToolRequest(
+                            id="c_pdf", name="load_file", args={"path": "./docs/report.pdf"}
+                        )
+                    ],
+                ),
+                Message(
+                    role="user",
+                    content=[
+                        ToolResponse(
+                            id="c_pdf",
+                            tool_name="load_file",
+                            result=[
+                                File(
+                                    mime_type="application/pdf",
+                                    data="JVBERi0=",
+                                    metadata={
+                                        "path": "./docs/report.pdf",
+                                        "filename": "report.pdf",
+                                    },
+                                )
+                            ],
+                        )
+                    ],
+                ),
+            ]
+        )
+    assert caplog.records == []
+    assert wire[0]["role"] == "tool"
+    assert "result" not in wire[0]
+    assert wire[1] == {
+        "role": "file",
+        "text": "report.pdf",
+        "mime_type": "application/pdf",
+        "filename": "report.pdf",
+        "path": "./docs/report.pdf",
+    }
+    assert "data" not in wire[1]
+
+
+def test_messages_to_wire_includes_file_rows_without_path(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="monkeybot.core.persistence.thread_summary"):
+        wire = messages_to_wire(
+            [
+                Message(
+                    role="assistant",
+                    content=[ToolRequest(id="c_pdf", name="load_file", args={})],
+                ),
+                Message(
+                    role="user",
+                    content=[
+                        ToolResponse(
+                            id="c_pdf",
+                            tool_name="load_file",
+                            result=[
+                                File(
+                                    mime_type="application/pdf",
+                                    data="JVBERi0=",
+                                    metadata={"filename": "notes.pdf"},
+                                )
+                            ],
+                        )
+                    ],
+                ),
+            ]
+        )
+    assert caplog.records == []
+    assert wire[1] == {
+        "role": "file",
+        "text": "notes.pdf",
+        "mime_type": "application/pdf",
+        "filename": "notes.pdf",
+    }
+    assert "path" not in wire[1]
+
+
+def test_messages_to_wire_includes_file_rows_from_attachment_ref() -> None:
+    wire = messages_to_wire(
+        [
+            Message(
+                role="assistant",
+                content=[
+                    ToolRequest(id="c_pdf", name="load_file", args={"attachment_id": "att_pdf"})
+                ],
+            ),
+            Message(
+                role="user",
+                content=[
+                    ToolResponse(
+                        id="c_pdf",
+                        tool_name="load_file",
+                        result=[
+                            AttachmentRef(
+                                attachment_id="att_pdf",
+                                mime_type="application/pdf",
+                                metadata={"filename": "spec.pdf"},
+                            )
+                        ],
+                    )
+                ],
+            ),
+        ],
+        thread_id="sess-7",
+    )
+    assert wire[1] == {
+        "role": "file",
+        "text": "spec.pdf",
+        "mime_type": "application/pdf",
+        "filename": "spec.pdf",
+        "path": ".monkeybot/attachments/sess-7/att_pdf",
+    }
+
+
+def test_messages_to_wire_recovers_image_and_file_from_frozen_metadata() -> None:
+    wire = messages_to_wire(
+        [
+            Message(
+                role="assistant",
+                content=[ToolRequest(id="c_mix", name="custom_tool", args={})],
+            ),
+            Message(
+                role="user",
+                content=[
+                    ToolResponse(
+                        id="c_mix",
+                        tool_name="custom_tool",
+                        result=[
+                            Text(text="non-matching custom summary text"),
+                            FrozenAttachmentMetadata(
+                                kind="image",
+                                mime_type="image/webp",
+                                attachment_id="att_img",
+                                filename="preview.webp",
+                            ),
+                            FrozenAttachmentMetadata(
+                                kind="pdf",
+                                mime_type="application/pdf",
+                                path="./docs/manual.pdf",
+                                filename="manual.pdf",
+                            ),
+                        ],
+                    )
+                ],
+            ),
+        ],
+        thread_id="sess-4",
+    )
+    assert wire[0]["role"] == "tool"
+    assert wire[0]["result"] == "non-matching custom summary text"
+    assert wire[1] == {
+        "role": "image",
+        "text": "preview.webp",
+        "mime_type": "image/webp",
+        "path": ".monkeybot/attachments/sess-4/att_img",
+        "filename": "att_img",
+    }
+    assert wire[2] == {
+        "role": "file",
+        "text": "manual.pdf",
+        "mime_type": "application/pdf",
+        "filename": "manual.pdf",
+        "path": "./docs/manual.pdf",
+    }
 
 
 def test_messages_to_wire_no_image_row_for_non_image_tool_with_png_path_arg() -> None:

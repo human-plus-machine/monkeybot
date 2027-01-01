@@ -12,7 +12,13 @@ from monkeybot.core.llm.provider import Done, Message, TextDelta, ToolCall
 from monkeybot.core.runtime.events import TurnComplete
 from monkeybot.core.runtime.loop import run
 from monkeybot.core.tools.types import ToolExecutionResult
-from monkeybot.core.types.content_blocks import AttachmentRef, Image, Text, ToolResponse
+from monkeybot.core.types.content_blocks import (
+    AttachmentRef,
+    FrozenAttachmentMetadata,
+    Image,
+    Text,
+    ToolResponse,
+)
 from testkit.context import _ctx
 from testkit.history import FakeHistory
 from testkit.inspectors import AllowInspector
@@ -136,5 +142,9 @@ async def test_load_file_stores_a_ref_and_later_calls_see_the_same_bytes(tmp_pat
         for item in block.result
     ]
     assert frozen
-    assert all(isinstance(item, Text) for item in frozen)
+    assert all(isinstance(item, (Text, FrozenAttachmentMetadata)) for item in frozen)
     assert any("shown earlier" in item.text for item in frozen if isinstance(item, Text))
+    assert any(
+        isinstance(item, FrozenAttachmentMetadata) and item.attachment_id == stored.attachment_id
+        for item in frozen
+    )

@@ -5,7 +5,14 @@ import pytest
 from monkeybot.core.attachments.catalog import SessionAttachmentCatalog
 from monkeybot.core.attachments.freeze import freeze_attachments_in_history
 from monkeybot.core.llm.provider import Message
-from monkeybot.core.types.content_blocks import AttachmentRef, Image, Text, ToolResponse
+from monkeybot.core.types.content_blocks import (
+    AttachmentRef,
+    File,
+    FrozenAttachmentMetadata,
+    Image,
+    Text,
+    ToolResponse,
+)
 
 
 class _InMemoryHistory:
@@ -93,10 +100,18 @@ async def test_freeze_tool_result_media_includes_attachment_id() -> None:
 
     frozen = history._messages[0].content[0]
     assert isinstance(frozen, ToolResponse)
+    assert len(frozen.result) == 2
     assert isinstance(frozen.result[0], Text)
     assert "att_gen1" in frozen.result[0].text
     assert 'load_file(attachment_id="att_gen1")' in frozen.result[0].text
     assert "path=./generated-media/images/out.png" in frozen.result[0].text
+    assert frozen.result[1] == FrozenAttachmentMetadata(
+        kind="image",
+        mime_type="image/png",
+        attachment_id="att_gen1",
+        path="./generated-media/images/out.png",
+        filename="out.png",
+    )
 
 
 @pytest.mark.asyncio
@@ -122,10 +137,58 @@ async def test_freeze_replaces_tool_result_media() -> None:
 
     frozen = history._messages[0].content[0]
     assert isinstance(frozen, ToolResponse)
-    assert len(frozen.result) == 1
+    assert len(frozen.result) == 2
     assert isinstance(frozen.result[0], Text)
     assert "load_file" in frozen.result[0].text
     assert "shown earlier" in frozen.result[0].text
+    assert frozen.result[1] == FrozenAttachmentMetadata(
+        kind="image",
+        mime_type="image/png",
+    )
+
+
+@pytest.mark.asyncio
+async def test_freeze_tool_result_file_persists_structured_metadata() -> None:
+    tool_msg = Message(
+        role="user",
+        content=[
+            ToolResponse(
+                id="call_pdf",
+                tool_name="load_file",
+                result=[
+                    File(
+                        data="JVBERi0=",
+                        mime_type="application/pdf",
+                        metadata={
+                            "attachment_id": "att_pdf1",
+                            "filename": "report.pdf",
+                            "path": "./docs/report.pdf",
+                        },
+                    )
+                ],
+            )
+        ],
+    )
+    history = _InMemoryHistory([tool_msg])
+
+    await freeze_attachments_in_history(
+        thread_id="thread-1",
+        history=history,
+        catalog=None,
+        last_assistant_text="",
+    )
+
+    frozen = history._messages[0].content[0]
+    assert isinstance(frozen, ToolResponse)
+    assert len(frozen.result) == 2
+    assert isinstance(frozen.result[0], Text)
+    assert frozen.result[1] == FrozenAttachmentMetadata(
+        kind="pdf",
+        mime_type="application/pdf",
+        attachment_id="att_pdf1",
+        path="./docs/report.pdf",
+        filename="report.pdf",
+    )
 
 
 def test_parse_attachment_descriptor_rejects_legacy_read_attachment() -> None:
