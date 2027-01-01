@@ -247,6 +247,7 @@ def launch_env(
     env["PORT"] = str(port)
     env["MONKEYBOT_CONFIG"] = str(config_path)
     env["DB_URL"] = f"sqlite:///{(data_dir / 'monkeybot.db').resolve()}"
+    env.setdefault("REPO_ROOT", str(EVAL_ROOT.parent.parent))
     return env
 
 

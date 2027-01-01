@@ -149,6 +149,7 @@ async def test_task_envelope_traceparent_shares_trace_id(
     skills.mkdir()
     monkeypatch.setenv("MONKEYBOT_AGENT_ROOT", str(agent))
     monkeypatch.setenv("MONKEYBOT_SUBAGENT_SCRIPT", str(_FAKE_WORKER))
+    monkeypatch.setenv("MONKEYBOT_SUBAGENT_TAPE", "echo")
     backend = SQLiteStorageBackend(f"sqlite:///{tmp_path / 'runs.db'}")
     await backend.open()
     try:

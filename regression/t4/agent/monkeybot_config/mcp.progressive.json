@@ -5,7 +5,7 @@
       "autoConnect": false,
       "command": "${MONKEYBOT_PYTHON}",
       "args": [
-        "${MONKEYBOT_AGENT_ROOT}/../../fixtures/mcp/fixture_mcp_server.py"
+        "${REPO_ROOT}/regression/fixtures/mcp/fixture_mcp_server.py"
       ]
     }
   }

@@ -9,68 +9,69 @@ messages:
 config:
   env:
     MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    MONKEYBOT_SUBAGENT_TAPE: hold
     AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
 script:
 - - type: tool_call
     call_id: c1
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c2
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c3
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c4
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c5
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c6
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c7
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c8
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c9
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c10
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c11
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: tool_call
     call_id: c12
     name: task
     args:
-      task: hold
+      task: run parallel analysis
   - type: done
 - - type: text
     text: All twelve finished.

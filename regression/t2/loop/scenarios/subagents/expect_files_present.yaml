@@ -9,13 +9,14 @@ messages:
 config:
   env:
     MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    MONKEYBOT_SUBAGENT_TAPE: present_file
     AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
 script:
 - - type: tool_call
     call_id: c1
     name: task
     args:
-      task: present_file
+      task: write report
       expect_files:
       - report.txt
   - type: done

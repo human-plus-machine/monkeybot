@@ -26,12 +26,7 @@ _DEFAULT_ENV_FILE = preflight.ENV_FILE
 
 @pytest.fixture(autouse=True)
 def _no_ambient_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    import os
-
-    monkeypatch.setenv(KEY_VAR, "placeholder")
-    monkeypatch.delenv(KEY_VAR)
-    for name in [n for n in os.environ if n.upper() == KEY_VAR]:
-        monkeypatch.delenv(name)
+    monkeypatch.delenv(KEY_VAR, raising=False)
     monkeypatch.delenv("MONKEYBOT_AGENT_CONFIG", raising=False)
     missing = tmp_path / "no-such.env"
     monkeypatch.setattr(preflight, "ENV_FILE", missing)

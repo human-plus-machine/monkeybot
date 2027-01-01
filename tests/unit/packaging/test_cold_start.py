@@ -14,11 +14,9 @@ from httpx import ASGITransport, AsyncClient
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-_OTEL_ENV_PREFIXES = ("OTEL_", "MONKEYBOT_OTEL")
-
 
 def _subprocess_env(**overrides: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_OTEL_ENV_PREFIXES)}
+    env = dict(os.environ)
     env["PYTHONNOUSERSITE"] = "1"
     env.update(overrides)
     return env

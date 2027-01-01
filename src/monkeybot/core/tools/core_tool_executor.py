@@ -1086,8 +1086,13 @@ class CoreToolExecutor(ToolExecutorPort):
         session_jobs: SessionJobs | None = None,
         sandbox_session: Any | None = None,
         diagnostics: DiagnosticsService | None = None,
+        workspace_settings: WorkspaceSettings | None = None,
     ) -> None:
-        ws_settings = workspace_settings_from_config()
+        ws_settings = (
+            workspace_settings
+            if workspace_settings is not None
+            else workspace_settings_from_config()
+        )
         self._skills_path = Path(skills_path).resolve()
         self._artifacts_path = (
             Path(artifacts_path).resolve() if artifacts_path is not None else None

@@ -84,6 +84,7 @@ class BaselineFile(BaseModel):
     recorded_at: str = ""
     git_sha: str = ""
     suite: str = ""
+    model_provider: str = ""
     suite_aggregate: SuiteAggregate = Field(default_factory=SuiteAggregate)
     scenarios: list[ScenarioAggregate] = Field(default_factory=list)
 
@@ -160,6 +161,7 @@ def baseline_from_run(record: RunRecord) -> BaselineFile:
         recorded_at=utc_now_iso(),
         git_sha=record.git_sha,
         suite=record.suite,
+        model_provider=record.model_provider,
         suite_aggregate=record.suite_aggregate,
         scenarios=[s.model_copy(update={"turns": []}) for s in record.scenarios],
     )
