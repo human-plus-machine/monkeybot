@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from monkeybot.core.tools.background_jobs import BackgroundJob, append_log
-from monkeybot.core.tools.sandbox_executor import SandboxConfig, _volume_name
+from monkeybot.core.tools.sandbox_config import SandboxConfig, _volume_name
 from monkeybot.core.tools.terminal import build_skill_runtime_env
 
 logger = logging.getLogger(__name__)

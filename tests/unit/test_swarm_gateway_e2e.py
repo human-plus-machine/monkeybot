@@ -61,6 +61,10 @@ class _MinimalMCP:
         del visibility
         return []
 
+    def split_prefixed_tool(self, prefixed_name: str) -> tuple[str, str] | None:
+        del prefixed_name
+        return None
+
 
 class _SwarmScenarioProvider:
     def __init__(self, *, name: str = "ollama-cloud") -> None:

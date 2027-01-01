@@ -5,9 +5,8 @@ import pytest
 from anthropic import APIStatusError as AnthropicStatusError
 from openai import APIStatusError as OpenAIStatusError
 
-from monkeybot.core.runtime.error_text import client_error_text
+from monkeybot.core.runtime.error_text import CONTEXT_OVERFLOW_ERROR, client_error_text
 from monkeybot.core.runtime.preempt import StreamStalledError
-from monkeybot.core.runtime.turn_loop import CONTEXT_OVERFLOW_ERROR
 from monkeybot.providers._openai_compat import ProviderRateLimitError, ProviderServerError
 
 

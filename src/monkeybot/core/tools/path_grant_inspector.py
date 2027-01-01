@@ -12,6 +12,7 @@ from monkeybot.core.tools.grant_store import (
 )
 from monkeybot.core.tools.inspector import Decision, InspectorToolCall, parse_run_command
 from monkeybot.core.tools.linked_roots import LinkedRootsStore, default_links_file
+from monkeybot.core.tools.path_args import FILE_PATH_ARGS, READ_PATH_ARGS
 from monkeybot.core.tools.terminal import _path_candidates, argv_values
 
 _CREDENTIAL_DENY = Decision(
@@ -52,10 +53,6 @@ def _resolve_user_path(raw: str) -> Path | None:
         return expand_user_tilde(raw).resolve()
     except (ValueError, RuntimeError, OSError):
         return None
-
-
-_FILE_PATH_ARGS = ("path", "file_path", "file")
-_READ_PATH_ARGS = ("path", "file_path", "file", "root", "dir")
 
 
 def _home() -> Path | None:
@@ -222,7 +219,7 @@ class PathGrantInspector:
 
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
         if call.name in PATH_GRANT_TOOLS:
-            raws = _string_args(call, _READ_PATH_ARGS)
+            raws = _string_args(call, READ_PATH_ARGS)
             if not raws:
                 return Decision(kind="allow")
             return self._first_decision([self._read_decision(raw) for raw in raws])
@@ -231,7 +228,7 @@ class PathGrantInspector:
             raws = (
                 _apply_patch_paths(call)
                 if call.name == "apply_patch"
-                else _string_args(call, _FILE_PATH_ARGS)
+                else _string_args(call, FILE_PATH_ARGS)
             )
             if not raws:
                 return Decision(kind="allow")
