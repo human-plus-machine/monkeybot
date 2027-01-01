@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 import pytest
@@ -194,3 +195,39 @@ def test_migrate_host_cli_exit_codes(tmp_path: Path) -> None:
     (legacy / "a.md").write_text("x\n", encoding="utf-8")
     assert main(["--host-legacy", str(legacy), "--host-dest", str(dest)]) == 0
     assert (dest / "a.md").is_file()
+
+
+def test_migrate_host_memory_volume_warns_when_rmdir_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from monkeybot.core.memory.migrate_layout import migrate_host_memory_volume
+
+    legacy = tmp_path / "legacy"
+    dest = tmp_path / "dest"
+    legacy.mkdir()
+    (legacy / "INDEX.md").write_text("# idx\n", encoding="utf-8")
+
+    real_rmdir = Path.rmdir
+
+    def failing_rmdir(self: Path) -> None:
+        if self == legacy:
+            (self / "stray.tmp").write_text("leftover\n", encoding="utf-8")
+            raise OSError("Directory not empty")
+        real_rmdir(self)
+
+    monkeypatch.setattr(Path, "rmdir", failing_rmdir)
+
+    with caplog.at_level(logging.WARNING, logger="monkeybot.core.memory.migrate_layout"):
+        result = migrate_host_memory_volume(legacy, dest)
+
+    assert result["action"] == "moved"
+    assert (dest / "INDEX.md").read_text() == "# idx\n"
+    assert any(
+        record.levelno == logging.WARNING
+        and str(legacy) in record.message
+        and "stray.tmp" in record.message
+        and "Directory not empty" in record.message
+        for record in caplog.records
+    )

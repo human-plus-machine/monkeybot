@@ -12,7 +12,7 @@ from monkeybot_cli.commands.doctor import (
     _is_local_ollama_provider,
     _runtime_python_version,
 )
-from monkeybot_cli.output import CommandReport
+from monkeybot_cli.output import CommandReport, check
 from monkeybot_cli.runtime_python import RuntimePython
 
 
@@ -223,7 +223,10 @@ def test_ollama_local_thinking_default_pass_when_off() -> None:
 def test_reasoning_effort_check_skips_when_unset() -> None:
     report = CommandReport(command="doctor", ok=True, config_path=None)
     _add_reasoning_effort_check(report, reasoning_effort=None)
-    assert _doctor_by_id(report)["model.reasoning_effort"].status == "skip"
+    result = _doctor_by_id(report)["model.reasoning_effort"]
+    assert result.status == "skip"
+    assert result.severity == "info"
+    assert report.summary == {"passed": 0, "warnings": 0, "failed": 0, "skipped": 1}
 
 
 def test_reasoning_effort_check_passes_when_set() -> None:
@@ -231,7 +234,9 @@ def test_reasoning_effort_check_passes_when_set() -> None:
     _add_reasoning_effort_check(report, reasoning_effort=" High ")
     result = _doctor_by_id(report)["model.reasoning_effort"]
     assert result.status == "pass"
+    assert result.severity == "info"
     assert "high" in result.message
+    assert report.summary == {"passed": 1, "warnings": 0, "failed": 0, "skipped": 0}
 
 
 def test_reasoning_effort_check_fails_for_bedrock_converse() -> None:
@@ -245,6 +250,7 @@ def test_reasoning_effort_check_fails_for_bedrock_converse() -> None:
     result = _doctor_by_id(report)["model.reasoning_effort"]
     assert result.status == "fail"
     assert result.severity == "warning"
+    assert report.summary == {"passed": 0, "warnings": 1, "failed": 0, "skipped": 0}
 
 
 def test_reasoning_effort_check_passes_for_bedrock_claude() -> None:
@@ -255,7 +261,9 @@ def test_reasoning_effort_check_passes_for_bedrock_claude() -> None:
         provider="aws_bedrock",
         model_name="anthropic.claude-sonnet-4-5",
     )
-    assert _doctor_by_id(report)["model.reasoning_effort"].status == "pass"
+    result = _doctor_by_id(report)["model.reasoning_effort"]
+    assert result.status == "pass"
+    assert result.severity == "info"
 
 
 def test_reasoning_effort_check_off_passes_for_bedrock_converse() -> None:
@@ -268,4 +276,15 @@ def test_reasoning_effort_check_off_passes_for_bedrock_converse() -> None:
     )
     result = _doctor_by_id(report)["model.reasoning_effort"]
     assert result.status == "pass"
+    assert result.severity == "info"
     assert "off" in result.message
+
+
+def test_command_report_info_severity_does_not_increment_warnings() -> None:
+    report = CommandReport(command="doctor", ok=True, config_path=None)
+    check(report, id="info.pass", category="provider", severity="info", passed=True)
+    check(report, id="info.skip", category="provider", severity="info", passed=True, skip=True)
+    check(report, id="info.fail", category="provider", severity="info", passed=False)
+    report.compute_ok()
+    assert report.ok is True
+    assert report.summary == {"passed": 1, "warnings": 0, "failed": 0, "skipped": 1}

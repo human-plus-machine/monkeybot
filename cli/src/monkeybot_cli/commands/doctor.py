@@ -266,7 +266,7 @@ def _add_reasoning_effort_check(
         report,
         id="model.reasoning_effort",
         category="provider",
-        severity="warning",
+        severity="warning" if not passed else "info",
         passed=passed,
         skip=not text,
         message=message,

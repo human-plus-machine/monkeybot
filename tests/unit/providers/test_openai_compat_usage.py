@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import gc
 import sys
 from types import ModuleType, SimpleNamespace
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import pytest
 
+import monkeybot.providers._openai_compat as openai_compat
 from monkeybot.core.llm.provider import TextDelta, ThinkingDelta, ToolCall, UsageEvent
 from monkeybot.providers._openai_compat import (
     ProviderRateLimitError,
@@ -1161,3 +1165,39 @@ async def test_indexed_parallel_tool_calls_still_disjoint() -> None:
     tool_calls = [ev for ev in events if isinstance(ev, ToolCall)]
     assert len(tool_calls) == 2
     assert {tc.call_id for tc in tool_calls} == {"call_a", "call_b"}
+
+
+def test_provider_semaphore_evicts_closed_loops_and_scopes_per_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sems: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = (
+        WeakKeyDictionary()
+    )
+    monkeypatch.setattr(openai_compat, "_provider_semaphores", sems)
+
+    async def _get_sem() -> asyncio.Semaphore | None:
+        return openai_compat._provider_semaphore("nvidia")
+
+    loop_a = asyncio.new_event_loop()
+    loop_b = asyncio.new_event_loop()
+    try:
+        sem_a1 = loop_a.run_until_complete(_get_sem())
+        sem_a2 = loop_a.run_until_complete(_get_sem())
+        sem_b = loop_b.run_until_complete(_get_sem())
+        assert sem_a1 is not None
+        assert sem_a1 is sem_a2
+        assert sem_b is not None
+        assert sem_a1 is not sem_b
+        assert len(sems) == 2
+    finally:
+        loop_a.close()
+        loop_b.close()
+
+    del loop_a
+    gc.collect()
+    assert len(sems) == 1
+    assert list(sems.keys()) == [loop_b]
+
+    del loop_b
+    gc.collect()
+    assert len(sems) == 0

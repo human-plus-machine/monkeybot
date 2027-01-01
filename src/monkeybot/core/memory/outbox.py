@@ -29,12 +29,29 @@ _PERMANENT_ERROR_CLASSES = frozenset(
     }
 )
 
-_OUTBOX_SELECT = """
-        SELECT id, agent_id, thread_id, turn_id, message_id, role, content, workspace_id,
-               wing, room, created_at, status, attempts, next_attempt_at,
-               last_error, traceparent, lease_owner, lease_expires_at, palace_id
-        FROM memory_outbox
-"""
+_OUTBOX_COLUMNS: tuple[str, ...] = (
+    "id",
+    "agent_id",
+    "thread_id",
+    "turn_id",
+    "message_id",
+    "role",
+    "content",
+    "workspace_id",
+    "wing",
+    "room",
+    "created_at",
+    "status",
+    "attempts",
+    "next_attempt_at",
+    "last_error",
+    "traceparent",
+    "lease_owner",
+    "lease_expires_at",
+    "palace_id",
+)
+
+_OUTBOX_SELECT = f"SELECT {', '.join(_OUTBOX_COLUMNS)} FROM memory_outbox"
 
 
 class PermanentMemoryError(ValueError): ...
@@ -139,26 +156,27 @@ def is_permanent_error(error_class: str) -> bool:
 
 
 def _row_from_sql(row: Any) -> OutboxRow:
+    by_name = dict(zip(_OUTBOX_COLUMNS, row, strict=True))
     return OutboxRow(
-        id=str(row[0]),
-        agent_id=str(row[1] or ""),
-        thread_id=str(row[2]),
-        turn_id=str(row[3]),
-        message_id=str(row[4]),
-        role=str(row[5]),
-        content=row[6],
-        workspace_id=row[7],
-        wing=str(row[8]),
-        room=str(row[9]),
-        created_at=str(row[10]),
-        status=str(row[11]),
-        attempts=int(row[12] or 0),
-        next_attempt_at=row[13],
-        last_error=row[14],
-        traceparent=row[15],
-        lease_owner=row[16],
-        lease_expires_at=row[17],
-        palace_id=str(row[18] or ""),
+        id=str(by_name["id"]),
+        agent_id=str(by_name["agent_id"] or ""),
+        thread_id=str(by_name["thread_id"]),
+        turn_id=str(by_name["turn_id"]),
+        message_id=str(by_name["message_id"]),
+        role=str(by_name["role"]),
+        content=by_name["content"],
+        workspace_id=by_name["workspace_id"],
+        wing=str(by_name["wing"]),
+        room=str(by_name["room"]),
+        created_at=str(by_name["created_at"]),
+        status=str(by_name["status"]),
+        attempts=int(by_name["attempts"] or 0),
+        next_attempt_at=by_name["next_attempt_at"],
+        last_error=by_name["last_error"],
+        traceparent=by_name["traceparent"],
+        lease_owner=by_name["lease_owner"],
+        lease_expires_at=by_name["lease_expires_at"],
+        palace_id=str(by_name["palace_id"] or ""),
     )
 
 

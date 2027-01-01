@@ -14,6 +14,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from weakref import WeakKeyDictionary
 
 from monkeybot.core.llm.provider import (
     Done,
@@ -486,7 +487,9 @@ def _rate_limit_retry_delay(attempt: int) -> float:
 
 
 _LOW_THROUGHPUT_PROVIDER_CONCURRENCY: dict[str, int] = {"nvidia": 4}
-_provider_semaphores: dict[tuple[str, asyncio.AbstractEventLoop], asyncio.Semaphore] = {}
+_provider_semaphores: WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Semaphore]] = (
+    WeakKeyDictionary()
+)
 
 
 class ProviderRateLimitError(Exception):
@@ -584,10 +587,13 @@ def _provider_semaphore(provider: str) -> asyncio.Semaphore | None:
     limit = _LOW_THROUGHPUT_PROVIDER_CONCURRENCY.get(provider)
     if limit is None:
         return None
-    key = (provider, asyncio.get_running_loop())
-    if key not in _provider_semaphores:
-        _provider_semaphores[key] = asyncio.Semaphore(limit)
-    return _provider_semaphores[key]
+    loop = asyncio.get_running_loop()
+    per_loop = _provider_semaphores.setdefault(loop, {})
+    sem = per_loop.get(provider)
+    if sem is None:
+        sem = asyncio.Semaphore(limit)
+        per_loop[provider] = sem
+    return sem
 
 
 _TOOL_CALL_OPEN = "<tool_call>"

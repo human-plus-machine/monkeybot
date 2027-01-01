@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict, dataclass, field
 from typing import Any, Literal
 
-Severity = Literal["error", "warning"]
+Severity = Literal["error", "warning", "info"]
 Status = Literal["pass", "fail", "skip"]
 
 
@@ -38,7 +38,7 @@ class CommandReport:
             elif c.status == "fail":
                 if c.severity == "error":
                     failed += 1
-                else:
+                elif c.severity == "warning":
                     warnings += 1
             elif c.status == "skip":
                 skipped += 1
