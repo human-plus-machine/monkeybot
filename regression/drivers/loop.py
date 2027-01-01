@@ -13,7 +13,6 @@ from monkeybot.core.context import (
     PendingResponseBusPort,
     TurnContext,
     _core_tool_defs,
-    refresh_tools_after_mcp_change,
 )
 from monkeybot.core.hooks import HookManager
 from monkeybot.core.llm.provider import ToolCall
@@ -376,7 +375,7 @@ async def _drive(
 
     if bus is not None:
         bus.on_publish = on_publish
-    turn = _turn_context(
+    base_turn = _turn_context(
         live.cfg,
         workspace=workspace,
         read_ledger=read_ledger,
@@ -396,8 +395,8 @@ async def _drive(
         approvals_persist=approvals_persist,
         mcp_visibility=mcp_visibility,
     )
-    turn = apply_project_context(
-        turn,
+    base_turn = apply_project_context(
+        base_turn,
         project_instructions=project_instructions,
         repo_overview=repo_overview,
     )
@@ -415,9 +414,12 @@ async def _drive(
             if session_index == 1 and mcp_visibility is not None
             else MCPSessionVisibility()
         )
-        turn = replace(turn, thread_id=thread_id, mcp_visibility=session_visibility)
-        if session_index > 1 and live.mcp is not None:
-            refresh_tools_after_mcp_change(turn, live.mcp)
+        turn = replace(
+            base_turn,
+            thread_id=thread_id,
+            mcp_visibility=session_visibility,
+            tools=list(base_turn.tools),
+        )
         for nth, message in enumerate(session_messages, start=1):
             start = len(events)
             if multi:

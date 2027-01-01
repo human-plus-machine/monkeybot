@@ -83,13 +83,13 @@ def _schema_snapshot(path: Path) -> list[tuple[str, str, str]]:
     return [(str(kind), str(name), " ".join(str(sql).split())) for kind, name, sql in rows]
 
 
-def _create_schema_main() -> Any:
+def _create_schema_async() -> Any:
     path = Path(__file__).resolve().parents[2] / "scripts" / "create_schema.py"
     spec = importlib.util.spec_from_file_location("monkeybot_create_schema", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.main
+    return module.apply_schema_cli_async
 
 
 def _write_agent(root: Path, model: str, *, identity: str | None) -> None:
@@ -149,7 +149,7 @@ async def test_create_schema_matches_apply_schema(tmp_path: Path) -> None:
     finally:
         await conn.close()
     scripted = tmp_path / "script.sqlite"
-    assert _create_schema_main()(["--db", str(scripted)]) == 0
+    assert await _create_schema_async()(["--db", str(scripted)]) == 0
     assert _schema_snapshot(applied) == _schema_snapshot(scripted)
 
 

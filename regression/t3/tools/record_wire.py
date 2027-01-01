@@ -205,8 +205,14 @@ class RecordingTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
-        request.stream = httpx.ByteStream(body)
-        response = await self._inner.handle_async_request(request)
+        forwarded = httpx.Request(
+            method=request.method,
+            url=request.url,
+            headers=request.headers,
+            content=body,
+            extensions=dict(request.extensions),
+        )
+        response = await self._inner.handle_async_request(forwarded)
         exchange = _Exchange()
         exchange.method = request.method
         exchange.path = request.url.path

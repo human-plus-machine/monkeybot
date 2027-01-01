@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import statistics
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -97,7 +98,12 @@ def build_suite_aggregate(scenarios: list[ScenarioAggregate]) -> SuiteAggregate:
     errored = sum(1 for s in scenarios if s.status == "errored")
     latencies = sorted(s.latency_ms_total for s in scenarios)
     mean_latency = sum(latencies) / len(latencies) if latencies else 0.0
-    p95_latency = latencies[int(0.95 * (len(latencies) - 1))] if latencies else 0.0
+    if len(latencies) >= 2:
+        p95_latency = statistics.quantiles(latencies, n=100, method="inclusive")[94]
+    elif latencies:
+        p95_latency = float(latencies[0])
+    else:
+        p95_latency = 0.0
     total_tokens = sum(s.input_tokens + s.output_tokens for s in scenarios)
     total_cost = sum(s.cost_usd for s in scenarios)
 

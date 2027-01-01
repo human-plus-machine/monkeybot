@@ -14,6 +14,7 @@ from regression.t3.tools.record_wire import (
     THINKING_ONLY,
     TOOL_TURN,
     WIRE_DIR,
+    RecordingTransport,
     WireScenario,
     event_to_wire,
 )
@@ -147,3 +148,40 @@ def test_sdk_version_matches_cassettes(tmp_path: Path) -> None:
     target.write_text(json.dumps(copied), encoding="utf-8")
     found = mismatches(tmp_path)
     assert found and "0.0.0-stale" in found[0]
+
+
+async def test_recording_transport_forwards_cloned_request_without_mutating_stream() -> None:
+    received: list[tuple[bytes, dict[str, str], dict[str, Any]]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        body = await request.aread()
+        received.append((body, dict(request.headers), dict(request.extensions)))
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=httpx.ByteStream(b"ok"),
+        )
+
+    transport = RecordingTransport(httpx.MockTransport(handler))
+    payload = b'{"model":"glm"}'
+    request = httpx.Request(
+        "POST",
+        "https://ollama.com/v1/chat/completions",
+        headers={"content-type": "application/json", "x-test": "1"},
+        content=payload,
+        extensions={"timeout": {"read": 12.0}},
+    )
+    original_stream = request.stream
+    response = await transport.handle_async_request(request)
+    response_body = await response.aread()
+    assert request.stream is original_stream
+    assert response_body == b"ok"
+    assert len(received) == 1
+    got_body, got_headers, got_ext = received[0]
+    assert got_body == payload
+    assert got_headers["x-test"] == "1"
+    assert got_headers["content-type"] == "application/json"
+    assert got_ext["timeout"] == {"read": 12.0}
+    assert len(transport.exchanges) == 1
+    assert transport.exchanges[0].body == payload
+    assert b"".join(transport.exchanges[0].chunks) == b"ok"

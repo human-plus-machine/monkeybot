@@ -5,9 +5,15 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from regression.schema.assertions import canonical_target
 from regression.schema.steps import Step
 
 _VERIFIER_BLOCKS = frozenset({"verifier_on", "verifier_off"})
+
+
+def _call_target(call: ToolCallRecord) -> str:
+    fallback = call.path_args[0] if not call.args and call.path_args else None
+    return canonical_target(call.tool, call.args, fallback)
 
 
 class Scenario(BaseModel):
@@ -104,7 +110,12 @@ class EvalRun(BaseModel):
         for i, c in enumerate(calls):
             if not c.error:
                 continue
-            if any(not later.error for later in calls[i + 1 :] if later.tool == c.tool):
+            target = _call_target(c)
+            if any(
+                not later.error and _call_target(later) == target
+                for later in calls[i + 1 :]
+                if later.tool == c.tool
+            ):
                 continue
             unresolved += 1
         return unresolved
