@@ -66,11 +66,7 @@ class TodoListTool:
             if isinstance(added_or_err, str):
                 return self._err(added_or_err)
             added = [asdict(item) for item in added_or_err]
-            return self._ok(
-                action=action,
-                item=added[0] if len(added) == 1 else None,
-                added=added,
-            )
+            return self._ok(action=action, added=added)
         if action == "start":
             started = await self._store.start(str(args.get("id") or ""))
             if isinstance(started, str):

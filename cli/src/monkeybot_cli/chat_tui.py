@@ -1222,9 +1222,6 @@ class ChatApp(App[int]):
     def _ev_stream_ended(self, _p: dict) -> None:
         self._exit_code = 1 if self._controller.stream_error else self._exit_code
 
-    def _ev_thinking_trace(self, _p: dict) -> None:
-        return
-
     def _ev_thinking_block_delta(self, p: dict) -> None:
         text = str(p.get("text") or "")
         if not text:
@@ -2082,7 +2079,6 @@ _TUI_EVENT_HANDLERS = {
     "stream_ended": ChatApp._ev_stream_ended,
     "mode_changed": ChatApp._ev_mode_changed,
     "commands_updated": ChatApp._ev_commands_updated,
-    "thinking_trace": ChatApp._ev_thinking_trace,
     "thinking_block_delta": ChatApp._ev_thinking_block_delta,
     "thinking_block_complete": ChatApp._ev_thinking_block_complete,
     "voice_state": ChatApp._ev_voice_state,

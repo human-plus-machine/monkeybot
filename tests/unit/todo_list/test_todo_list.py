@@ -130,8 +130,9 @@ async def test_todo_list_tool_add_complete_remove_and_disk_mirror(tmp_path: Path
 
     added = json.loads(await tool.execute({"action": "add", "text": "Wire gateway"}))
     assert added["ok"] is True
-    assert added["item"]["id"] == "t1"
-    assert added["item"]["status"] == "pending"
+    assert "item" not in added
+    assert added["added"][0]["id"] == "t1"
+    assert added["added"][0]["status"] == "pending"
     assert len(added["items"]) == 1
 
     mirror = list((tmp_path / ".monkeybot" / "transcripts").rglob("todos.json"))
@@ -160,7 +161,8 @@ async def test_todo_list_mirror_to_disk_false_skips_write(tmp_path: Path) -> Non
 
     added = json.loads(await tool.execute({"action": "add", "text": "Keep in memory"}))
     assert added["ok"] is True
-    assert added["item"]["text"] == "Keep in memory"
+    assert "item" not in added
+    assert added["added"][0]["text"] == "Keep in memory"
     assert "mirror_warning" not in added
     mirrors = list((tmp_path / ".monkeybot" / "transcripts").rglob("todos.json"))
     assert mirrors == []
@@ -189,7 +191,8 @@ async def test_todo_list_tool_surfaces_mirror_warning_on_disk_failure(tmp_path: 
 
     added = json.loads(await tool.execute({"action": "add", "text": "Ship it"}))
     assert added["ok"] is True
-    assert added["item"]["text"] == "Ship it"
+    assert "item" not in added
+    assert added["added"][0]["text"] == "Ship it"
     assert "mirror_warning" in added
 
 
@@ -341,7 +344,8 @@ async def test_build_context_and_executor_dispatch_todo_list(tmp_path: Path) -> 
     assert text is not None
     payload = json.loads(text)
     assert payload["ok"] is True
-    assert payload["item"]["text"] == "Ship it"
+    assert "item" not in payload
+    assert payload["added"][0]["text"] == "Ship it"
 
 
 def _ctx(store: TodoListStore | None = None) -> TurnContext:
@@ -390,7 +394,8 @@ async def test_todo_list_start_keeps_one_in_progress_and_clear(tmp_path: Path) -
     assert cleared["items"] == []
     assert store.items == ()
     added = json.loads(await tool.execute({"action": "add", "text": "Next"}))
-    assert added["item"]["id"] == "t4"
+    assert "item" not in added
+    assert added["added"][0]["id"] == "t4"
 
 
 @pytest.mark.asyncio

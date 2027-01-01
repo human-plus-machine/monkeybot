@@ -3831,6 +3831,16 @@ class TestCoreToolExecutorRunCommandWithSandbox:
         assert sandbox.commands.run.call_args.kwargs["opts"].working_directory == "/tmp"
 
 
+def test_task_background_does_not_alias_context() -> None:
+    from monkeybot.core.tools.core_tool_executor import _task_background_and_context
+
+    assert _task_background_and_context({"background": "some context"}) == (False, "")
+    assert _task_background_and_context({"background": True, "context": "real ctx"}) == (
+        True,
+        "real ctx",
+    )
+
+
 @pytest.mark.asyncio
 async def test_task_background_requires_supervisor(
     tmp_path: Path,
