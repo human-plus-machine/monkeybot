@@ -819,3 +819,43 @@ def test_load_sqlite_exporter_config_env(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert cfg.agent_name_fallback == "agent"
     assert cfg.retention_days == 3
     assert cfg.max_spans == 99
+
+
+def test_reexport_other_root_does_not_overwrite_monkeybot_run_root(tmp_path: Path) -> None:
+    db_path = tmp_path / "traces.db"
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    mem = InMemorySpanExporter()
+    exporter = SqliteSpanExporter(_config(db_path))
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(mem))
+    trace.set_tracer_provider(provider)
+    tracer = trace.get_tracer("t")
+
+    with tracer.start_as_current_span("other-root") as root:
+        root.set_attribute("openinference.span.kind", "CHAIN")
+        root.set_attribute("input.value", "other-in")
+        with tracer.start_as_current_span("monkeybot.run") as run:
+            run.set_attribute("openinference.span.kind", "AGENT")
+            run.set_attribute("input.value", "run-in")
+
+    finished = list(mem.get_finished_spans())
+    other_span = next(s for s in finished if s.name == "other-root")
+    run_span = next(s for s in finished if s.name == "monkeybot.run")
+    trace_id = format(root.context.trace_id, "032x")
+    run_id = format(run.context.span_id, "016x")
+
+    assert exporter.export([run_span]) is SpanExportResult.SUCCESS
+    assert exporter.export([other_span]) is SpanExportResult.SUCCESS
+    assert exporter.export([other_span]) is SpanExportResult.SUCCESS
+    exporter.shutdown()
+
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    trace_row = conn.execute("select * from traces where trace_id = ?", (trace_id,)).fetchone()
+    conn.close()
+    assert trace_row is not None
+    assert trace_row["root_span_id"] == run_id
+    assert trace_row["root_name"] == "monkeybot.run"
+    assert trace_row["input_value"] == "run-in"
+    assert trace_row["span_count"] == 2

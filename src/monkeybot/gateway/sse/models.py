@@ -154,6 +154,7 @@ class HealthResponse(BaseModel):
     version: Literal["2.0.0"]
     memory: Literal["enabled", "disabled", "unavailable", "unknown"] = "unknown"
     memory_detail: str | None = None
+    config_warnings: list[str] = Field(default_factory=list)
 
 
 class SessionUsageResponse(BaseModel):

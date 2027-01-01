@@ -237,6 +237,7 @@ class ConfigDiff:
     changed_env_keys: frozenset[str]
     changed_content: frozenset[str]
     tiers: frozenset[ConfigTier]
+    warnings: tuple[str, ...] = ()
 
     @staticmethod
     def unchanged() -> ConfigDiff:
@@ -245,6 +246,7 @@ class ConfigDiff:
             changed_env_keys=frozenset(),
             changed_content=frozenset(),
             tiers=frozenset(),
+            warnings=(),
         )
 
 
@@ -270,6 +272,7 @@ class RuntimeConfig:
     modes: ModesConfig = field(default_factory=ModesConfig)
     plans: PlansConfig = field(default_factory=PlansConfig)
     commands: CommandsConfig = field(default_factory=CommandsConfig)
+    warnings: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "env_values", MappingProxyType(dict(self.env_values)))
@@ -340,6 +343,7 @@ class ConfigStore:
                 changed_env_keys=frozenset(prepared.env_values),
                 changed_content=frozenset(),
                 tiers=frozenset(ENV_TIERS[k] for k in prepared.env_values if k in ENV_TIERS),
+                warnings=prepared.warnings,
             )
         )
         if current is not None:
@@ -565,10 +569,11 @@ def build_runtime_config(
     env_values = _effective_env(_flatten_config(merged), pinned, anchor)
     content = _content_digests(env_values, anchor)
     digest = _compute_digest(merged=merged, pinned=pinned, content=content)
-    subagents, subagent_settings = _parse_subagents(merged)
-    verifier = _parse_verifier(merged)
-    coding = _parse_coding(merged)
-    goals = _parse_goals(merged)
+    parse_warnings: list[str] = []
+    subagents, subagent_settings = _parse_subagents(merged, warnings=parse_warnings)
+    verifier = _parse_verifier(merged, warnings=parse_warnings)
+    coding = _parse_coding(merged, warnings=parse_warnings)
+    goals = _parse_goals(merged, warnings=parse_warnings)
     wsp = _parse_wsp(merged)
     modes = _parse_modes(merged, subagents=subagents)
     plans = _parse_plans(merged)
@@ -612,6 +617,7 @@ def build_runtime_config(
         modes=modes,
         plans=plans,
         commands=commands,
+        warnings=tuple(parse_warnings),
     )
 
 
@@ -632,6 +638,7 @@ def _flag_restart_keys_hidden_by_overlay(
         changed_env_keys=diff.changed_env_keys | hidden,
         changed_content=diff.changed_content,
         tiers=diff.tiers | {ConfigTier.RESTART},
+        warnings=diff.warnings,
     )
 
 
@@ -755,6 +762,7 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         changed_env_keys=frozenset(changed_env),
         changed_content=frozenset(changed_content),
         tiers=frozenset(tiers),
+        warnings=new.warnings,
     )
 
 
@@ -1220,30 +1228,46 @@ def _memory_from_env(env: Mapping[str, str], *, enabled: str | None) -> MemoryCo
 
 def _parse_subagents(
     doc: Mapping[str, Any],
+    *,
+    warnings: list[str] | None = None,
 ) -> tuple[dict[str, SubagentConfig], SubagentSettings]:
     try:
         section = _subagents_section(dict(doc))
         settings = _subagent_settings_from_section(section)
     except ConfigError as exc:
         logger.warning("Ignoring invalid subagents section during snapshot load: %s", exc)
+        if warnings is not None:
+            warnings.append(f"subagents: {exc}")
         return {}, SubagentSettings()
     personas = _persona_registry(_parse_subagent_entries(section.get("personas")))
     return personas, settings
 
 
-def _parse_verifier(doc: Mapping[str, Any]) -> VerifierConfig:
+def _parse_verifier(
+    doc: Mapping[str, Any],
+    *,
+    warnings: list[str] | None = None,
+) -> VerifierConfig:
     try:
         return _verifier_config_from_section(_verifier_section(dict(doc)))
     except ConfigError as exc:
         logger.error("Ignoring invalid verifier section during snapshot load: %s", exc)
+        if warnings is not None:
+            warnings.append(f"verifier: {exc}")
         return VerifierConfig()
 
 
-def _parse_goals(doc: Mapping[str, Any]) -> GoalsConfig:
+def _parse_goals(
+    doc: Mapping[str, Any],
+    *,
+    warnings: list[str] | None = None,
+) -> GoalsConfig:
     try:
         return _goals_config_from_section(_goals_section(dict(doc)))
     except ConfigError as exc:
         logger.error("Ignoring invalid goals section during snapshot load: %s", exc)
+        if warnings is not None:
+            warnings.append(f"goals: {exc}")
         return GoalsConfig()
 
 
@@ -1251,11 +1275,17 @@ def _parse_wsp(doc: Mapping[str, Any]) -> WspConfig:
     return _wsp_config_from_section(_wsp_section(dict(doc)))
 
 
-def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
+def _parse_coding(
+    doc: Mapping[str, Any],
+    *,
+    warnings: list[str] | None = None,
+) -> CodingConfig:
     try:
         return _coding_config_from_section(_coding_section(dict(doc)))
     except ConfigError as exc:
         logger.error("Ignoring invalid coding section during snapshot load: %s", exc)
+        if warnings is not None:
+            warnings.append(f"coding: {exc}")
         return CodingConfig()
 
 

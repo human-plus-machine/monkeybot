@@ -2072,11 +2072,13 @@ def create_app(
             raw if raw in ("enabled", "disabled", "unavailable", "unknown") else "unknown",
         )
         detail = getattr(request.app.state, "memory_detail", None)
+        cfg = get_config_store().current_or_none()
         return HealthResponse(
             status="ok",
             version="2.0.0",
             memory=memory,
             memory_detail=detail if isinstance(detail, str) else None,
+            config_warnings=list(cfg.warnings) if cfg is not None else [],
         )
 
     return app

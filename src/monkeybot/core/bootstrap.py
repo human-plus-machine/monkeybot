@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import warnings
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,6 +67,10 @@ def _resolve_grants_path() -> Path | None:
     return Path(path_str) if path_str else None
 
 
+async def _run_unwind(fn: Callable[[], Awaitable[None]]) -> None:
+    await run_cleanup(fn())
+
+
 async def create_harness_deps(
     db_url: str,
     memory_storage_uri: str | None = None,
@@ -88,11 +94,11 @@ async def create_harness_deps(
     resolved_agent_scope = (
         current_env("MONKEYBOT_AGENT_ID", "").strip() if agent_scope is None else agent_scope
     )
-    backend = create_storage_backend(db_url, agent_scope=resolved_agent_scope)
-    await backend.open(run_schema=auto_schema_enabled_from_config())
-    memory: MemorySubsystem | None = None
-    mcp: MCPClient | None = None
-    try:
+    async with contextlib.AsyncExitStack() as stack:
+        backend = create_storage_backend(db_url, agent_scope=resolved_agent_scope)
+        await backend.open(run_schema=auto_schema_enabled_from_config())
+        stack.push_async_callback(_run_unwind, backend.close)
+
         if override is not None:
             prov = override
             model_str = str(model or "test-model")
@@ -102,6 +108,7 @@ async def create_harness_deps(
             prov = pc.provider
             model_str = pc.model
 
+        memory: MemorySubsystem | None = None
         uri = (memory_storage_uri or "").strip()
         if uri:
             from monkeybot.core.layout import AgentLayout
@@ -110,23 +117,33 @@ async def create_harness_deps(
             if not memory_enabled_from_config():
                 logger.info("memory disabled (memory.enabled=false)")
             else:
+                candidate: MemorySubsystem | None = None
                 try:
                     layout = AgentLayout.from_environment()
-                    memory = MemorySubsystem(
+                    candidate = MemorySubsystem(
                         memory_uri=uri,
                         db_url=db_url,
                         agent_id=layout.agent_root.name,
                         agent_name=layout.agent_root.name,
                         storage=backend,
                     )
-                    await memory.ensure_ready()
+                    await candidate.ensure_ready()
                 except MemoryConfigurationError:
+                    if candidate is not None:
+                        await _run_unwind(candidate.close)
                     raise
                 except Exception as exc:
+                    if candidate is not None:
+                        with contextlib.suppress(Exception):
+                            await _run_unwind(candidate.close)
                     logger.warning("memory setup failed; continuing without: %r", exc)
                     memory = None
+                else:
+                    memory = candidate
+                    stack.push_async_callback(_run_unwind, memory.close)
 
         mcp = MCPClient()
+        stack.push_async_callback(_run_unwind, mcp.disconnect_all)
         if open_mcp and mcp_config_path is not None:
             strict = os.environ.get("MCP_STRICT_LOAD", "").strip().lower() in ("1", "true", "yes")
             await mcp.load_from_config(mcp_config_path, raise_on_error=strict, wait=strict)
@@ -135,30 +152,15 @@ async def create_harness_deps(
 
         await warm_provider_connection(prov)
 
-        return HarnessDeps(
+        deps = HarnessDeps(
             storage=backend,
             memory=memory,
             mcp=mcp,
             provider=prov,
             model=model_str,
         )
-    except BaseException:
-        opened = mcp
-
-        async def _close_partial() -> None:
-            try:
-                if memory is not None:
-                    await memory.close()
-            except Exception:
-                logger.warning("memory close during harness setup failed", exc_info=True)
-            try:
-                await backend.close()
-            finally:
-                if opened is not None:
-                    await opened.disconnect_all()
-
-        await run_cleanup(_close_partial())
-        raise
+        stack.pop_all()
+        return deps
 
 
 async def run_pattern_bc_turn(
