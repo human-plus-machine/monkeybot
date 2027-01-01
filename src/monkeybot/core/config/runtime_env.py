@@ -225,6 +225,7 @@ WSP_DIFF_KEY = "wsp.*"
 MODES_DIFF_KEY = "modes.*"
 PLANS_DIFF_KEY = "plans.*"
 COMMANDS_DIFF_KEY = "commands.*"
+REALTIME_MODEL_DIFF_KEY = "realtime.model.*"
 
 RETIRED_TOOLS_KEYS: frozenset[str] = frozenset(
     {

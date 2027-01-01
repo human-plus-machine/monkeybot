@@ -87,6 +87,10 @@ class SandboxExecutor:
         return self._config.max_job_seconds
 
     @property
+    def shared_filesystem(self) -> bool:
+        return self._config.shared_filesystem
+
+    @property
     def jobs_survive_turn(self) -> bool:
         return not self._owns_jobs
 
@@ -346,16 +350,7 @@ class SandboxExecutor:
             raise SecurityError(f"Command '{command}' not allowed")
         if command == "mempalace":
             validate_mempalace_subcommand(args)
-        check_cwd = cwd
-        if (
-            not self._config.shared_filesystem
-            and cwd is not None
-            and Path(cwd).resolve() == self._workspace_root
-        ):
-            check_cwd = None
-        if not self._config.shared_filesystem and self._remote_requests_mounted_path(
-            args, check_cwd
-        ):
+        if not self._config.shared_filesystem and self._remote_requests_mounted_path(args, cwd):
             raise SecurityError(
                 "remote sandbox is compute-only and cannot access workspace or skills files"
             )

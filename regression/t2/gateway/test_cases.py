@@ -959,7 +959,6 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
         assert error_code(bad_type) == "UNSUPPORTED_MEDIA_TYPE"
         body_errors = (
             (
-                "s-inline",
                 {
                     "request_id": "r-inline",
                     "content": [{"type": "image", "mimeType": "image/png", "data": "aaaa"}],
@@ -968,7 +967,6 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
                 "INLINE_ATTACHMENT_NOT_ALLOWED",
             ),
             (
-                "s-both",
                 {
                     "request_id": "r-both",
                     "message": "hi",
@@ -978,7 +976,6 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
                 "AMBIGUOUS_REPLY_BODY",
             ),
             (
-                "s-missing",
                 {
                     "request_id": "r-missing",
                     "content": [
@@ -993,11 +990,17 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
                 "ATTACHMENT_NOT_FOUND",
             ),
         )
-        for session_id, body, status, code in body_errors:
-            await gateway.create_session(session_id)
-            response = await gateway.client.post(f"/sessions/{session_id}/reply", json=body)
+        for body, status, code in body_errors:
+            response = await gateway.client.post("/sessions/s-lim/reply", json=body)
             assert response.status_code == status
             assert error_code(response) == code
+        async with listening(gateway, "s-lim") as reader:
+            await reader.until("ActiveRequests")
+            ok_reply = await gateway.post_reply("s-lim", "r-after-errors", "hello")
+            assert ok_reply.status_code == 200, ok_reply.text[:300]
+            frames = await reader.until("TurnComplete")
+            assert frames[-1]["type"] == "TurnComplete"
+            await wait_turn(gateway, "s-lim")
 
 
 @pytest.mark.case("T2-SCHED-G1")

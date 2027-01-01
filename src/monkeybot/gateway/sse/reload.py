@@ -214,14 +214,19 @@ def _gateway_runtime(fastapi_app: Any | None) -> Any | None:
     return getattr(getattr(fastapi_app, "state", None), "gateway_runtime", None)
 
 
-def _sync_realtime_live_slices(fastapi_app: Any | None, runtime: Any) -> None:
+def _sync_realtime_live_slices(
+    fastapi_app: Any | None,
+    runtime: Any,
+    *,
+    diff: ConfigDiff | None = None,
+) -> None:
     if fastapi_app is None:
         return
     deps = getattr(getattr(fastapi_app, "state", None), "realtime_deps", None)
     sync = getattr(deps, "sync_live_slices", None)
     if not callable(sync):
         return
-    sync(runtime)
+    sync(runtime, diff=diff)
 
 
 def _export_hot_paths(cfg: RuntimeConfig) -> None:
@@ -347,7 +352,7 @@ async def run_config_reload(
                 restore_reload_pins(prev_pins)
         _export_hot_paths(cfg)
         if runtime is not None and needs_apply:
-            _sync_realtime_live_slices(fastapi_app, runtime)
+            _sync_realtime_live_slices(fastapi_app, runtime, diff=diff)
         report = _response_from_diff(cfg, diff, applied=applied, mcp=mcp_result, error=error)
         await _publish_reloaded(registry, report)
         _log_reload(report, noop=False)

@@ -61,7 +61,7 @@ from monkeybot.core.tools.read_ledger import FileReadLedger
 from monkeybot.core.types.content_blocks import Text
 from monkeybot.todo_list import TodoListStore, TodoListTool
 
-from .deps import LivePolicySlices, RealtimeDependencies
+from .deps import LivePolicySlicesProtocol, RealtimeDependencies
 from .errors import (
     AudioFormatError,
     ClientProtocolError,
@@ -122,12 +122,12 @@ def _resolved_workspace_paths() -> tuple[Path, Path]:
     return layout.workspace_root, layout.skills_path
 
 
-def _live_slices(deps: RealtimeDependencies) -> LivePolicySlices:
+def _live_slices(deps: RealtimeDependencies) -> LivePolicySlicesProtocol:
     from monkeybot.gateway.sse.app import gateway_runtime
 
     if deps.mcp is not None and deps.mcp is gateway_runtime.mcp:
         return gateway_runtime
-    return deps
+    return deps.live_slices
 
 
 def _parent_extra_tools(
