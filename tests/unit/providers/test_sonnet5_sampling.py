@@ -1,5 +1,3 @@
-"""Sonnet-5-class models: omit rejected sampling/thinking params, retry-and-strip fallback."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -41,9 +39,6 @@ async def _drain(
         _messages(), CANONICAL_TOOL_DEFS, model=model, thinking_budget=thinking_budget
     ):
         pass
-
-
-# --- static capability table wired into claude.py ---
 
 
 @pytest.mark.asyncio
@@ -166,7 +161,6 @@ async def test_older_model_manual_thinking_forces_temperature_1(
 async def test_thinking_does_not_force_temperature_on_a_temp_only_blocked_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A model that rejects temperature but allows thinking must not get temperature=1."""
     monkeypatch.setenv("ANTHROPIC_API_KEY", "x")
     monkeypatch.setitem(
         model_capabilities.UNSUPPORTED_SAMPLING_PARAMS,
@@ -182,12 +176,7 @@ async def test_thinking_does_not_force_temperature_on_a_temp_only_blocked_model(
     assert "temperature" not in kwargs
 
 
-# --- retry-and-strip fallback for a model not yet in the static table ---
-
-
 class _FailThenSucceedStream:
-    """First open raises a 400-like error naming a rejected param; second succeeds."""
-
     def __init__(self, events: list[object]) -> None:
         self._events = events
         self.calls: list[dict[str, Any]] = []
@@ -281,7 +270,6 @@ async def test_does_not_retry_when_error_names_no_known_param() -> None:
 
 @pytest.mark.asyncio
 async def test_does_not_strip_thinking_on_message_shaping_400() -> None:
-    """A 400 that merely mentions thinking must not silently disable thinking."""
 
     calls: list[dict[str, Any]] = []
 
@@ -317,7 +305,6 @@ async def test_does_not_strip_thinking_on_message_shaping_400() -> None:
 
 @pytest.mark.asyncio
 async def test_strips_multiple_rejected_params_across_retries() -> None:
-    """The API blames one field at a time; keep dropping until the request is accepted."""
 
     calls: list[dict[str, Any]] = []
 
@@ -435,7 +422,6 @@ async def test_strips_rejected_output_config_effort() -> None:
 
 @pytest.mark.asyncio
 async def test_does_not_retry_after_content_started() -> None:
-    """Once deltas have been yielded, a failure must propagate — no duplicated output."""
 
     calls: list[dict[str, Any]] = []
 
@@ -490,9 +476,6 @@ async def test_does_not_mutate_caller_kwargs() -> None:
     assert kwargs["temperature"] == 0.7
 
 
-# --- Anthropic SDK 1.0: temperature is no longer a stream() kwarg ---
-
-
 class _SucceedingCM:
     def __init__(self, events: list[object]) -> None:
         self._events = events
@@ -512,7 +495,6 @@ class _SucceedingCM:
 
 @pytest.mark.asyncio
 async def test_omits_temperature_when_stream_signature_rejects_it() -> None:
-    """SDK 1.0 ``stream()`` has no ``temperature`` and no ``**kwargs``; filter before call."""
 
     calls: list[dict[str, Any]] = []
 
@@ -539,7 +521,6 @@ async def test_omits_temperature_when_stream_signature_rejects_it() -> None:
 
 @pytest.mark.asyncio
 async def test_retries_without_temperature_on_unexpected_keyword_typeerror() -> None:
-    """If stream() raises TypeError naming temperature, drop it and retry."""
 
     calls: list[dict[str, Any]] = []
 

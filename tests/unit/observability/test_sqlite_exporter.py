@@ -1,5 +1,3 @@
-"""Tests for the SQLite span exporter."""
-
 from __future__ import annotations
 
 import json
@@ -304,7 +302,6 @@ def test_idempotent_reexport(tmp_path: Path) -> None:
     trace_id = format(finished[0].context.trace_id, "032x")
 
     sqlite.export(finished)
-    # Finished spans freeze their attribute map in OpenTelemetry SDK 1.45.
     finished[0]._attributes = {  # type: ignore[attr-defined]
         **dict(finished[0].attributes or {}),
         "input.value": "v2",
@@ -351,7 +348,6 @@ def test_export_failure_on_unwritable_db(tmp_path: Path, caplog: pytest.LogCaptu
 def test_operational_error_does_not_disable_exporter(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Transient sqlite lock errors must leave the exporter retryable."""
     db_path = tmp_path / "traces.db"
     exporter = SqliteSpanExporter(_config(db_path))
     from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
@@ -381,7 +377,6 @@ def test_operational_error_does_not_disable_exporter(
 
 
 def test_concurrent_same_trace_insert_no_integrity_error(tmp_path: Path) -> None:
-    """Two exporters racing the first insert for one trace_id must both succeed."""
     import threading
 
     db_path = tmp_path / "traces.db"
@@ -595,7 +590,6 @@ def test_schema_version_mismatch_fails(tmp_path: Path) -> None:
 
 
 def test_denied_keys_dropped_and_values_clipped(tmp_path: Path) -> None:
-    """Attributes and events that bypass ``set_span_attribute_safe`` are still sanitized."""
     db_path = tmp_path / "traces.db"
     exporter = SqliteSpanExporter(_config(db_path))
     _provider(exporter)
@@ -603,7 +597,6 @@ def test_denied_keys_dropped_and_values_clipped(tmp_path: Path) -> None:
     huge = "x" * 20_000
     allowlisted = "y" * 6_000
     with tracer.start_as_current_span("monkeybot.run") as span:
-        # Shapes emitted by FastAPI instrumentation / record_exception, not our helpers.
         span.set_attribute("http.request.header.authorization", "Bearer super-secret")
         span.set_attribute("db.password", "hunter2")
         span.set_attribute("gen_ai.usage.total_tokens", 42)
@@ -622,11 +615,9 @@ def test_denied_keys_dropped_and_values_clipped(tmp_path: Path) -> None:
     attrs = json.loads(attrs_json)
     assert "http.request.header.authorization" not in attrs
     assert "db.password" not in attrs
-    # gen_ai.* keys are exempt from the denylist so token counts survive.
     assert total == 42
     assert len(attrs["http.url"]) < 5_000
     assert attrs["http.url"].endswith("…[truncated]")
-    # Allowlisted I/O keys are not clipped to the 4 KiB persist limit.
     assert attrs["input.value"] == allowlisted
     assert attrs["gen_ai.prompt"] == allowlisted
     assert input_value == allowlisted
@@ -660,7 +651,6 @@ def test_large_tool_io_round_trips_whole(tmp_path: Path) -> None:
     assert attrs["tool.output"] == big
     assert attrs["output.value"] == big
     assert output_value == big
-    # Mirror keys for Langfuse are not stored locally.
     assert not [key for key in attrs if key.startswith("langfuse.")]
 
 
@@ -711,7 +701,6 @@ def test_value_scan_withholds_every_copy_and_scans_each_text_once(
     db_path = tmp_path / "traces.db"
     exporter = SqliteSpanExporter(_config(db_path))
     _provider(exporter)
-    # Secret sits past the old 8 KB clip.
     secret_output = "a" * 20_000 + marker
     with trace.get_tracer("test").start_as_current_span("monkeybot.run") as span:
         span.set_attribute("tool.output", secret_output)
@@ -732,7 +721,6 @@ def test_value_scan_withholds_every_copy_and_scans_each_text_once(
 def test_value_scan_runs_before_the_write_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The scanner does network I/O; it must not run while a write transaction is open."""
     import monkeybot.observability.sqlite_exporter as sqlite_exporter_module
 
     in_transaction: list[bool] = []
@@ -757,8 +745,6 @@ def test_value_scan_runs_before_the_write_lock(
 def test_value_scan_redacts_secret_under_an_unsuspicious_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Phase 5.5: a secret embedded in prose under a key the denylist can't
-    recognize (not named *_token/*_secret/etc.) is still caught, by value."""
     import monkeybot.observability.sqlite_exporter as sqlite_exporter_module
 
     marker = "the-secret-value"
@@ -787,13 +773,10 @@ def test_value_scan_redacts_secret_under_an_unsuspicious_key(
     attrs = json.loads(attrs_json)
     assert marker not in attrs["tool.output"]
     assert attrs["tool.output"] == "[withheld: credential detected]"
-    # A clean value under a different key is untouched.
     assert attrs["tool.name"] == "read_file"
 
 
 def test_value_scan_is_noop_when_scanner_reports_no_hits(tmp_path: Path) -> None:
-    """No mocked scanner: the real SecretScanner no-ops without the app running,
-    so ordinary span persistence is unaffected in tests/CI."""
     db_path = tmp_path / "traces.db"
     exporter = SqliteSpanExporter(_config(db_path))
     _provider(exporter)

@@ -1,5 +1,3 @@
-"""Process-environment push for one scenario run."""
-
 from __future__ import annotations
 
 import os
@@ -12,7 +10,6 @@ from regression.drivers.support.tokens import _expand_tokens, _repo_tokens
 
 
 def _expand_scenario_env(env: dict[str, str], workspace: Path | None) -> None:
-    """Replace ``{workspace}`` and ``{repo_root}`` in scenario env values."""
     tokens = _repo_tokens()
     if workspace is not None:
         tokens[_WORKSPACE_TOKEN] = workspace.resolve().as_posix()
@@ -23,11 +20,6 @@ def _expand_scenario_env(env: dict[str, str], workspace: Path | None) -> None:
 
 @contextmanager
 def _pushed_env(updates: Mapping[str, str]) -> Iterator[None]:
-    """Apply ``config.env`` for the run, then put the process environment back.
-
-    Called only after :func:`build_runtime_config` has captured pins, so these
-    keys are not frozen into the process-wide pin table.
-    """
     previous = {key: os.environ.get(key) for key in updates}
     os.environ.update(updates)
     try:

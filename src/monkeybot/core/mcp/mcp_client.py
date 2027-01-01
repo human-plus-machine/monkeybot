@@ -1,13 +1,3 @@
-"""MCP client using the official ``mcp`` Python SDK (stdio and Streamable HTTP).
-
-``mcp`` (and ``httpx`` for remote URLs) are imported only inside connection helpers so
-``python -c "import monkeybot.core.mcp.mcp_client"`` succeeds without those packages installed.
-
-**call_tool result text:** Returned strings concatenate ``text`` from each content block
-whose ``type`` is ``text``. Any other block is JSON-serialized via ``model_dump``
-(``by_alias=True``) when present, otherwise :func:`str`.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,19 +38,12 @@ logger = logging.getLogger(__name__)
 
 
 def _exception_group_leaves(exc: BaseException) -> list[BaseException]:
-    """Flatten nested :class:`BaseExceptionGroup` leaves (Python 3.11+)."""
     if isinstance(exc, BaseExceptionGroup):
         return [leaf for sub in exc.exceptions for leaf in _exception_group_leaves(sub)]
     return [exc]
 
 
 def _is_scope_cancellation(exc: BaseException) -> bool:
-    """True when ``exc`` is AnyIO's cancel-scope :class:`asyncio.CancelledError`.
-
-    A caller cancelling the connect task raises :class:`asyncio.CancelledError`
-    with no scope message. The streamable HTTP client uses a scope message when
-    a background POST fails and the scope cancels the session owner.
-    """
     current: BaseException | None = exc
     seen: set[int] = set()
     while isinstance(current, asyncio.CancelledError) and id(current) not in seen:
@@ -77,7 +60,6 @@ def _is_scope_cancellation(exc: BaseException) -> bool:
 
 
 def _http_status_connection_error(name: str, exc: BaseException) -> MCPConnectionError | None:
-    """Return a connect error naming the HTTP status inside ``exc``, if there is one."""
     import httpx
     import httpx2
 
@@ -96,12 +78,6 @@ def _http_status_connection_error(name: str, exc: BaseException) -> MCPConnectio
 
 
 async def _error_from_failed_connect_close(name: str, stack: AsyncExitStack) -> Exception:
-    """Close ``stack`` and return the failure that should fail the handshake.
-
-    A 401/403/5xx on initialize cancels the session owner. The HTTP status is
-    raised later, when this stack exits the SDK task group. That exit error is
-    the connect result. A caller cancellation is left to propagate.
-    """
     try:
         await stack.aclose()
     except (KeyboardInterrupt, SystemExit):
@@ -122,7 +98,6 @@ async def _error_from_failed_connect_close(name: str, stack: AsyncExitStack) -> 
 
 
 def _mcp_runtime_teardown_noise(exc: BaseException) -> bool:
-    """True for known AnyIO/MCP streamable-HTTP races during forced shutdown (e.g. Ctrl+C)."""
     if isinstance(exc, RuntimeError):
         msg = str(exc).lower()
         return "cancel scope" in msg or "different task" in msg
@@ -130,7 +105,6 @@ def _mcp_runtime_teardown_noise(exc: BaseException) -> bool:
 
 
 def _mcp_disconnect_teardown_noise(exc: BaseException) -> bool:
-    """Whether ``exc`` is only teardown noise from the MCP SDK (safe to log and ignore)."""
     if _mcp_runtime_teardown_noise(exc):
         return True
     if type(exc) is GeneratorExit:
@@ -144,27 +118,19 @@ def _mcp_disconnect_teardown_noise(exc: BaseException) -> bool:
 
 
 class MCPConnectionError(Exception):
-    """Connecting or handshaking with an MCP server failed."""
-
     def __init__(self, server_name: str, message: str | None = None) -> None:
-        """Store ``server_name`` and a human-readable message."""
         self.server_name = server_name
         detail = message or f"MCP connection failed for server {server_name!r}"
         super().__init__(detail)
 
 
 class MCPServerNotConnectedError(Exception):
-    """Raised when :meth:`MCPClient.call_tool` references an unknown/disconnected server."""
-
     def __init__(self, server_name: str) -> None:
-        """Attach the unresolved ``server_name``."""
         self.server_name = server_name
         super().__init__(f"MCP server not connected: {server_name!r}")
 
 
 class MCPDiagnosticError(Exception):
-    """User-actionable MCP configuration or connectivity failure."""
-
     def __init__(
         self,
         server_name: str,
@@ -178,19 +144,14 @@ class MCPDiagnosticError(Exception):
 
 
 class MCPAuthError(MCPDiagnosticError):
-    """OAuth/token acquisition failed for an MCP HTTP server."""
-
     pass
 
 
 class MCPConnectivityError(MCPDiagnosticError):
-    """MCP HTTP endpoint rejected the session or could not be reached."""
-
     pass
 
 
 def _auth_error_for(server_name: str, exc: MCPAuthError) -> MCPAuthError:
-    """``exc`` attributed to ``server_name``; OAuth helpers raise before they know it."""
     if exc.server_name == server_name:
         return exc
     return MCPAuthError(server_name, str(exc), remedy=exc.remedy)
@@ -198,27 +159,16 @@ def _auth_error_for(server_name: str, exc: MCPAuthError) -> MCPAuthError:
 
 _ENV_VAR_PATTERN = re.compile(r"\$\{([^}]+)\}")
 
-# Unprefixed tool name that cloud-browser MCP servers (e.g. browser-harness) expose
-# to stop a remote session before it accrues further billing. Disconnecting the
-# stdio transport alone never reaches the remote session, so disconnect() calls
-# this tool first, best-effort, whenever a connected server exposes it.
 _BROWSER_STOP_TOOL = "browser_stop"
 _BROWSER_STOP_TIMEOUT_S = 10.0
 
 
 def interpolate_env_vars(value: Any, env: Mapping[str, str] | None = None) -> Any:
-    """Replace ``${VAR_NAME}`` with overlay+process env (missing → empty string).
-
-    ``env`` (typically a ``RuntimeConfig.env_values`` snapshot) wins over
-    ``os.environ`` so YAML-backed keys interpolate after in-process reload
-    without waiting for process env to be overwritten.
-    """
     source: Mapping[str, str] = os.environ if env is None else {**os.environ, **dict(env)}
     return _interpolate_with_source(value, source)
 
 
 def _interpolate_with_source(value: Any, source: Mapping[str, str]) -> Any:
-    """Recurse on ``value`` using a pre-merged env mapping."""
     if isinstance(value, str):
 
         def _sub(match: re.Match[str]) -> str:
@@ -233,7 +183,6 @@ def _interpolate_with_source(value: Any, source: Mapping[str, str]) -> Any:
 
 
 def mcp_file_env_refs(mcp_json_path: Path) -> frozenset[str]:
-    """Return ``${VAR}`` names in ``mcp.json`` (raw file, before interpolation)."""
     if not mcp_json_path.is_file():
         return frozenset()
     try:
@@ -249,7 +198,6 @@ def log_mcp_startup_diagnostic(
     server_name: str,
     mcp_json_path: Path,
 ) -> None:
-    """Log a high-signal multi-line banner for MCP startup failures."""
     lines = [
         "",
         "=" * 70,
@@ -269,7 +217,6 @@ _MCP_AUTH_HANDLER_CLS: type | None = None
 
 
 def _mcp_auth_handler_cls() -> Any:
-    """Lazily define :class:`httpx2.Auth` subclass so importing this module stays light."""
     global _MCP_AUTH_HANDLER_CLS
     if _MCP_AUTH_HANDLER_CLS is not None:
         return _MCP_AUTH_HANDLER_CLS
@@ -277,8 +224,6 @@ def _mcp_auth_handler_cls() -> Any:
     import httpx2
 
     class MCPAuthHandler(httpx2.Auth):
-        """OAuth2 token acquisition for Streamable HTTP MCP (client_credentials / password)."""
-
         requires_request_body = False
         requires_response_body = False
 
@@ -467,8 +412,6 @@ def _mcp_auth_handler_cls() -> Any:
 
 @dataclass
 class MCPServer:
-    """Snapshot of configured MCP stdio settings plus discovered tools for one server."""
-
     name: str
     command: str
     args: list[str]
@@ -478,13 +421,6 @@ class MCPServer:
 
 @dataclass
 class _ServerRecord:
-    """Runtime connection state per logical server.
-
-    ``task`` owns ``stack``. AnyIO cancel scopes inside the MCP transport must
-    be exited in the task that entered them, so ``disconnect`` only sets
-    ``stop`` and waits for that task to close the stack.
-    """
-
     stack: AsyncExitStack
     session: Any
     tools: list[ToolDef]
@@ -495,12 +431,6 @@ class _ServerRecord:
 
 
 async def run_cleanup(work: Awaitable[None]) -> None:
-    """Finish ``work`` when this task is already cancelled.
-
-    Startup and shutdown own MCP transports. A pending cancellation is
-    delivered at the next await, which would skip ``disconnect_all`` and leave
-    a stdio child running in its own session.
-    """
     task = asyncio.current_task()
     deferred = 0
     if task is not None:
@@ -514,7 +444,6 @@ async def run_cleanup(work: Awaitable[None]) -> None:
             task.cancel()
 
 
-# Status machine values (OpenCode-inspired; progressive-disclosure aware).
 MCP_STATUS_CONNECTED = "connected"
 MCP_STATUS_CATALOGUED = "catalogued"
 MCP_STATUS_DISCONNECTED = "disconnected"
@@ -523,7 +452,6 @@ MCP_STATUS_FAILED = "failed"
 MCP_STATUS_NEEDS_AUTH = "needs_auth"
 MCP_STATUS_CONNECTING = "connecting"
 
-# Opens one session on a stack the caller owns. Returns session, tool defs, capabilities, skills.
 _SessionOpener = Callable[
     [AsyncExitStack],
     Awaitable[tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]],
@@ -531,7 +459,6 @@ _SessionOpener = Callable[
 
 
 def _server_capabilities_snapshot(session: Any) -> dict[str, bool]:
-    """Return a flat capability map from an initialized MCP session."""
     caps = getattr(session, "server_capabilities", None)
     if caps is None:
         getter = getattr(session, "get_server_capabilities", None)
@@ -548,7 +475,6 @@ def _server_capabilities_snapshot(session: Any) -> dict[str, bool]:
 
 
 def _dump_mcp_model(obj: Any) -> dict[str, Any]:
-    """Best-effort JSON-friendly dump of an MCP SDK model / namespace."""
     if obj is None:
         return {}
     model_dump = getattr(obj, "model_dump", None)
@@ -580,7 +506,6 @@ def _dump_mcp_model(obj: Any) -> dict[str, Any]:
 
 
 def _normalize_resource_read(result: Any) -> dict[str, Any]:
-    """Flatten ``read_resource`` result into text + structured contents."""
     contents_raw = getattr(result, "contents", None) or []
     text_chunks: list[str] = []
     contents: list[dict[str, Any]] = []
@@ -592,7 +517,6 @@ def _normalize_resource_read(result: Any) -> dict[str, Any]:
             text_chunks.append(text_val)
             entry["text"] = text_val
         elif blob_val is not None:
-            # Keep a short note rather than dumping large base64 into the turn.
             mime = (
                 getattr(block, "mime_type", None)
                 or getattr(block, "mimeType", None)
@@ -612,46 +536,34 @@ def _normalize_resource_read(result: Any) -> dict[str, Any]:
 
 @runtime_checkable
 class MCPStdioHooks(Protocol):
-    """Pluggable transport/session hooks (production SDK or tests)."""
-
     def stdio_server_parameters(
         self,
         command: str,
         args: list[str],
         env: dict[str, str] | None,
-    ) -> Any:
-        """Build stdio server parameters accepted by ``stdio_client``."""
-        ...
+    ) -> Any: ...
 
-    def stdio_client(self, params: Any) -> AbstractAsyncContextManager[tuple[Any, Any]]:
-        """Return the stdio transport async context manager (read/write streams)."""
-        ...
+    def stdio_client(self, params: Any) -> AbstractAsyncContextManager[tuple[Any, Any]]: ...
 
     def client_session(
         self,
         read_stream: Any,
         write_stream: Any,
-    ) -> AbstractAsyncContextManager[Any]:
-        """Return ``ClientSession`` as an async context manager."""
-        ...
+    ) -> AbstractAsyncContextManager[Any]: ...
 
 
 class _ProductionStdioHooks:
-    """Default hooks that delegate to ``mcp`` (lazy import inside each method body)."""
-
     def stdio_server_parameters(
         self,
         command: str,
         args: list[str],
         env: dict[str, str] | None,
     ) -> Any:
-        """Instantiate SDK :class:`~mcp.StdioServerParameters`."""
         from mcp import StdioServerParameters
 
         return StdioServerParameters(command=command, args=args, env=env)
 
     def stdio_client(self, params: Any) -> AbstractAsyncContextManager[tuple[Any, Any]]:
-        """Open stdio subprocess transport."""
         from mcp.client.stdio import stdio_client
 
         return cast(
@@ -664,7 +576,6 @@ class _ProductionStdioHooks:
         read_stream: Any,
         write_stream: Any,
     ) -> AbstractAsyncContextManager[Any]:
-        """Open MCP client session over stdio pipes."""
         from mcp import ClientSession
 
         return cast(
@@ -678,11 +589,6 @@ class _ProductionStdioHooks:
 
 
 def canonical_schema(value: object) -> object:
-    """Sort object keys at every depth. Array order stays as the server sent it.
-
-    JSON object order has no meaning, but the bytes are the cache key. Two
-    listings of the same tool must serialize the same way.
-    """
     if isinstance(value, dict):
         return {key: canonical_schema(value[key]) for key in sorted(value)}
     if isinstance(value, list):
@@ -691,11 +597,6 @@ def canonical_schema(value: object) -> object:
 
 
 def _tool_input_schema(tool: object) -> dict[str, object]:
-    """Extract JSON-schema dict from an MCP ``Tool`` object across SDK revisions.
-
-    Object keys are sorted once, here, so a server that reorders them between
-    connections does not change the bytes sent to the provider.
-    """
     raw = getattr(tool, "inputSchema", None)
     if raw is None:
         raw = getattr(tool, "input_schema", None)
@@ -716,7 +617,6 @@ def _tool_input_schema(tool: object) -> dict[str, object]:
 
 
 def _tool_defs_from_listing(server_name: str, listing: Any) -> list[ToolDef]:
-    """Build prefixed ``ToolDef`` rows from an MCP ``list_tools`` result."""
     tools_raw = getattr(listing, "tools", None) or []
     defs: list[ToolDef] = []
     sorted_tools = sorted(tools_raw, key=lambda t: getattr(t, "name", "") or "")
@@ -737,7 +637,6 @@ def _tool_defs_from_listing(server_name: str, listing: Any) -> list[ToolDef]:
 
 
 def _normalize_call_tool_result(result: Any) -> str:
-    """Turn ``call_tool`` structured content into a single string."""
     if result is None:
         return ""
     content = getattr(result, "content", None)
@@ -754,60 +653,43 @@ def _normalize_call_tool_result(result: Any) -> str:
 
 
 def _unpack_streamable_http_streams(streams: Any) -> tuple[Any, Any]:
-    """Return ``(read, write)`` from an MCP 1.x 3-tuple or 2.x 2-tuple."""
     if isinstance(streams, tuple) and len(streams) in (2, 3):
         return streams[0], streams[1]
     raise TypeError(f"streamable_http_client must yield a 2-tuple or 3-tuple, got {streams!r}")
 
 
 class MCPClient:
-    """MCP SDK client (stdio subprocesses and Streamable HTTP) for :class:`monkeybot.core.mcp.ports_mcp.MCPClientPort`."""
-
     def __init__(self, *, hooks: MCPStdioHooks | None = None) -> None:
-        """Create a manager; optionally pass ``hooks`` for tests."""
         self._hooks: MCPStdioHooks = hooks if hooks is not None else _ProductionStdioHooks()
         self._servers: dict[str, _ServerRecord] = {}
-        # Catalogued mcp.json servers; connected only via enable_mcp / connect_from_catalog.
         self._catalog: dict[str, dict[str, Any]] = {}
         self._config_path: Path | None = None
-        # Catalog + ever-connected names (including ad-hoc); used for tool-list refresh.
         self._seen_servers: set[str] = set()
-        # Last-known status per server (catalogued / connected / failed / …).
         self._statuses: dict[str, dict[str, Any]] = {}
-        # Snapshot env overlay for ``${VAR}`` interpolation (YAML-backed keys).
         self._env_overlay: dict[str, str] | None = None
-        # In-flight ``load_from_config(wait=False)`` batch. None when idle.
         self._pending: asyncio.Task[None] | None = None
 
     @property
     def env_overlay(self) -> dict[str, str] | None:
-        """Copied snapshot env used for ``mcp.json`` ``${VAR}`` interpolation, or ``None``."""
         return None if self._env_overlay is None else dict(self._env_overlay)
 
     def set_env_overlay(self, env: Mapping[str, str] | None) -> dict[str, str] | None:
-        """Use a copied snapshot of env values when interpolating ``mcp.json`` ``${VAR}`` refs.
-
-        Returns the previous overlay (also a copy) so callers can restore on failure.
-        """
         prev = self.env_overlay
         self._env_overlay = None if env is None else dict(env)
         return prev
 
     def _set_status(self, name: str, status: str, **extra: Any) -> None:
-        """Record lifecycle status for ``name`` (overwrites prior entry)."""
         entry: dict[str, Any] = {"name": name, "status": status}
         entry.update({k: v for k, v in extra.items() if v is not None})
         self._statuses[name] = entry
 
     def _record_connect_failure(self, name: str, exc: BaseException) -> None:
-        """Update status after a failed connect attempt."""
         if isinstance(exc, MCPAuthError):
             self._set_status(name, MCP_STATUS_NEEDS_AUTH, error=str(exc))
         else:
             self._set_status(name, MCP_STATUS_FAILED, error=str(exc))
 
     def all_tools(self) -> list[ToolDef]:
-        """Return every MCP tool snapshot, grouped by sorted server then tool names."""
         out: list[ToolDef] = []
         for name in sorted(self._servers.keys()):
             rec = self._servers[name]
@@ -815,23 +697,15 @@ class MCPClient:
         return out
 
     def catalog_names(self) -> list[str]:
-        """Return sorted names of servers known from the last ``load_from_config``."""
         return sorted(self._catalog.keys())
 
     def known_server_names(self) -> list[str]:
-        """Return sorted catalog + ever-connected server names."""
         return sorted(self._seen_servers)
 
     def is_connected(self, name: str) -> bool:
-        """True when ``name`` has an active MCP session."""
         return name in self._servers
 
     def status(self, name: str | None = None) -> list[dict[str, Any]] | dict[str, Any]:
-        """Return server status snapshot(s).
-
-        Without ``name``, returns every tracked server sorted by name. With ``name``,
-        returns that server's entry or a synthetic ``disconnected`` stub.
-        """
         if name is not None:
             if name in self._statuses:
                 return dict(self._statuses[name])
@@ -844,10 +718,6 @@ class MCPClient:
         return [self.status(n) for n in names]  # type: ignore[misc]
 
     def split_prefixed_tool(self, prefixed_name: str) -> tuple[str, str] | None:
-        """If ``prefixed_name`` matches a connected server, return ``(server_name, tool_name)``.
-
-        Longest server name wins so ``ab__x`` matches server ``ab`` before ``a``.
-        """
         for sname in sorted(self._servers.keys(), key=len, reverse=True):
             p = f"{sname}__"
             if prefixed_name.startswith(p):
@@ -855,7 +725,6 @@ class MCPClient:
         return None
 
     def _install_connected(self, name: str, record: _ServerRecord) -> list[ToolDef]:
-        """Publish a session whose owner task is already waiting to tear it down."""
         self._servers[name] = record
         self._seen_servers.add(name)
         register_mcp_tool_names(tool.name for tool in record.tools)
@@ -874,16 +743,6 @@ class MCPClient:
         ready: asyncio.Future[_ServerRecord],
         opener: _SessionOpener,
     ) -> None:
-        """Enter ``opener``'s stack, publish the session, and close the stack on ``stop``.
-
-        The stack is always closed in this task. A failed handshake resolves
-        ``ready`` with the opener's exception and does not publish a record.
-
-        A streamable HTTP 401/403/5xx does not raise from ``initialize``. The
-        SDK cancels this task from its request task group, and the status
-        surfaces when the stack closes. That cancellation must still resolve
-        ``ready``; otherwise the caller waits forever.
-        """
         stack = AsyncExitStack()
         published = False
         try:
@@ -932,13 +791,11 @@ class MCPClient:
                 )
 
     async def _release_held_session(self, stop: asyncio.Event, task: asyncio.Task[None]) -> None:
-        """Close a session owner after this task was cancelled, then wait until it exits."""
         stop.set()
         task.cancel()
         current = asyncio.current_task()
         if current is None:
             return
-        # This task is already cancelled. Drop that request long enough to await the owner.
         if current.uncancel() > 0:
             while current.cancelling():
                 current.uncancel()
@@ -950,7 +807,6 @@ class MCPClient:
             current.cancel()
 
     async def _spawn_held_session(self, name: str, opener: _SessionOpener) -> _ServerRecord:
-        """Run ``opener`` in its own task and return once the session is published."""
         loop = asyncio.get_running_loop()
         ready: asyncio.Future[_ServerRecord] = loop.create_future()
         stop = asyncio.Event()
@@ -983,7 +839,6 @@ class MCPClient:
         args: list[str],
         env: dict[str, str],
     ) -> list[ToolDef]:
-        """Bring up ``name`` via stdio, discover tools, and register ``server__tool`` names."""
         if name in self._servers:
             await self.disconnect(name)
 
@@ -1030,7 +885,6 @@ class MCPClient:
         *,
         auth: Any | None = None,
     ) -> list[ToolDef]:
-        """Connect ``name`` to a remote MCP endpoint (Streamable HTTP); register ``server__tool`` names."""
         if name in self._servers:
             await self.disconnect(name)
 
@@ -1116,13 +970,6 @@ class MCPClient:
         return self._install_connected(name, record)
 
     async def _stop_remote_session_before_teardown(self, name: str, rec: _ServerRecord) -> None:
-        """Best-effort ``browser_stop`` call so cloud-browser billing ends on disconnect.
-
-        Closing the stdio transport only kills the local MCP subprocess; a remote
-        Browser Use Cloud session (or any other server's remote resource behind a
-        ``browser_stop`` tool) keeps running otherwise. Runs before ``stack.aclose()``
-        with a short timeout so a hung remote call never blocks shutdown.
-        """
         prefixed_stop_tool = f"{name}__{_BROWSER_STOP_TOOL}"
         if not any(t.name == prefixed_stop_tool for t in rec.tools):
             return
@@ -1138,12 +985,6 @@ class MCPClient:
             )
 
     async def disconnect(self, name: str, *, record_status: bool = True) -> None:
-        """Tear down one server session; harmless if already disconnected.
-
-        ``record_status=False`` leaves the last status in place so a follow-up
-        reconnect can set ``failed`` / ``connected`` without flashing
-        ``catalogued``.
-        """
         rec = self._servers.pop(name, None)
         if rec is None:
             return
@@ -1182,7 +1023,6 @@ class MCPClient:
                     self._set_status(name, MCP_STATUS_DISCONNECTED)
 
     async def _cancel_pending_connect(self) -> None:
-        """Cancel an in-flight background autoConnect batch and wait for it to finish."""
         pending = self._pending
         self._pending = None
         if pending is None:
@@ -1200,17 +1040,11 @@ class MCPClient:
             pending.exception()
 
     async def disconnect_all(self) -> None:
-        """Cancel a background autoConnect batch, then disconnect every server."""
         await self._cancel_pending_connect()
         for name in list(self._servers.keys()):
             await self.disconnect(name)
 
     async def wait_until_ready(self) -> None:
-        """Wait until a background autoConnect batch has finished.
-
-        Returns immediately when nothing is in flight. Connect failures are
-        already recorded on each server's status and are not re-raised.
-        """
         pending = self._pending
         if pending is None:
             return
@@ -1237,7 +1071,6 @@ class MCPClient:
         *,
         meta: Mapping[str, object] | None = None,
     ) -> str:
-        """Invoke *unprefixed* ``tool_name`` on ``server_name``; return flattened text."""
         await self.wait_until_ready()
         rec = self._servers.get(server_name)
         if rec is None:
@@ -1268,7 +1101,6 @@ class MCPClient:
         result_attr: str,
         missing_remedy: str,
     ) -> list[dict[str, Any]]:
-        """List resources/prompts/templates from connected servers that advertise ``capability``."""
         out: list[dict[str, Any]] = []
         for sname in self._connected_server_names(server_name):
             rec = self._servers[sname]
@@ -1291,7 +1123,6 @@ class MCPClient:
         return out
 
     async def list_resources(self, server_name: str | None = None) -> list[dict[str, Any]]:
-        """List MCP resources from one or all connected servers."""
         await self.wait_until_ready()
         return await self._list_capability_items(
             server_name=server_name,
@@ -1302,7 +1133,6 @@ class MCPClient:
         )
 
     async def read_resource(self, server_name: str, uri: str) -> dict[str, Any]:
-        """Read one MCP resource by ``server_name`` + ``uri``."""
         await self.wait_until_ready()
         rec = self._require_connected(server_name)
         caps = rec.capabilities or {}
@@ -1322,13 +1152,11 @@ class MCPClient:
         }
 
     def deferred_server_names(self) -> frozenset[str]:
-        """Catalogued servers whose config sets ``deferTools: true``."""
         return frozenset(
             name for name, spec in self._catalog.items() if spec.get("deferTools") is True
         )
 
     def all_skills(self) -> list[MCPSkillEntry]:
-        """Deterministic snapshot of all skills discovered across connected MCP servers."""
         out: list[MCPSkillEntry] = []
         for sname in sorted(self._servers.keys()):
             out.extend(self._servers[sname].skills)
@@ -1336,7 +1164,6 @@ class MCPClient:
         return out
 
     async def list_skills(self, server_name: str | None = None) -> list[dict[str, Any]]:
-        """List MCP skills from one or all connected servers."""
         await self.wait_until_ready()
         out: list[dict[str, Any]] = []
         for sname in self._connected_server_names(server_name):
@@ -1346,7 +1173,6 @@ class MCPClient:
         return out
 
     async def read_skill(self, server_name: str, name_or_uri: str) -> dict[str, Any]:
-        """Read and verify an MCP skill's ``SKILL.md`` via ``resources/read``."""
         await self.wait_until_ready()
         rec = self._require_connected(server_name)
         needle = name_or_uri.strip()
@@ -1387,7 +1213,6 @@ class MCPClient:
         }
 
     async def list_prompts(self, server_name: str | None = None) -> list[dict[str, Any]]:
-        """List MCP prompts from one or all connected servers."""
         await self.wait_until_ready()
         return await self._list_capability_items(
             server_name=server_name,
@@ -1403,7 +1228,6 @@ class MCPClient:
         prompt_name: str,
         arguments: Mapping[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Fetch a named MCP prompt template (with optional string arguments)."""
         await self.wait_until_ready()
         rec = self._require_connected(server_name)
         caps = rec.capabilities or {}
@@ -1427,17 +1251,9 @@ class MCPClient:
         }
 
     async def connect_from_catalog(self, name: str) -> list[ToolDef]:
-        """Connect a server previously registered by :meth:`load_from_config`.
-
-        Re-reads ``mcp.json`` so late-bound env (e.g. Monkeyapp ``BU_CDP_URL``) is
-        applied. Already-connected servers reconnect only when their resolved
-        catalog spec changed; otherwise this is a no-op that returns current tools.
-        Raises :class:`MCPDiagnosticError` when ``name`` is not in the catalog.
-        """
         await self.wait_until_ready()
         previous = dict(self._catalog[name]) if name in self._catalog else None
         if self._config_path is not None:
-            # Refresh catalog from disk without dropping other connected servers.
             await self._reload_catalog_entry(name)
         if name in self._servers:
             current = self._catalog.get(name)
@@ -1461,7 +1277,6 @@ class MCPClient:
         return defs
 
     async def _reload_catalog_entry(self, name: str) -> None:
-        """Re-parse mcp.json and replace one catalog entry (env interpolation included)."""
         path = self._config_path
         if path is None:
             return
@@ -1497,7 +1312,6 @@ class MCPClient:
         mcp_json_path: Path | None,
         raise_on_error: bool,
     ) -> list[ToolDef]:
-        """Connect stdio or Streamable HTTP from one mcpServers entry."""
         config_path = mcp_json_path if mcp_json_path is not None else Path("<unknown>")
         url = spec.get("url")
         if isinstance(url, str) and url.strip():
@@ -1513,9 +1327,6 @@ class MCPClient:
                 server_uses_browser_oauth,
             )
 
-            # A client-credentials or password grant uses the legacy token handler.
-            # Any other remote URL signs in through the browser. A client id on
-            # the entry is for that browser flow, not a client-credentials grant.
             browser_oauth = server_uses_browser_oauth(dict(spec))
             auth_handler: Any | None = None
             auth_any = spec.get("auth")
@@ -1613,13 +1424,6 @@ class MCPClient:
         mcp_json_path: Path | None,
         raise_on_error: bool,
     ) -> None:
-        """Connect every spec concurrently.
-
-        Waits for the whole batch before raising, so a failure does not cancel
-        a sibling mid-handshake. When ``raise_on_error`` is set, servers that
-        did connect are disconnected and the first failure in sorted name order
-        is re-raised.
-        """
         if not specs:
             return
         ordered = sorted(specs, key=lambda item: item[0])
@@ -1642,8 +1446,6 @@ class MCPClient:
         ]
         if not failures:
             return
-        # KeyboardInterrupt, SystemExit, and CancelledError must not be swallowed
-        # as a logged connect failure. Connection errors are Exception subclasses.
         fatal = next(
             (result for _name, result in failures if not isinstance(result, Exception)),
             None,
@@ -1661,7 +1463,6 @@ class MCPClient:
         *,
         mcp_json_path: Path | None,
     ) -> None:
-        """Background autoConnect. Failures stay on server status; this task does not raise them."""
         try:
             await self._connect_named_specs(
                 specs,
@@ -1680,34 +1481,6 @@ class MCPClient:
         raise_on_error: bool = False,
         wait: bool = True,
     ) -> None:
-        """Load Claude/Cursor ``mcpServers`` JSON; tolerate missing paths and noisy failures.
-
-        Replaces ``${ENV_NAME}`` substrings with environment values (missing → empty string).
-
-        Streamable HTTP entries may include an ``auth`` object with ``flow`` set to
-        ``client_credentials`` or ``password`` plus ``token_url`` and related fields.
-        A URL with neither of those grants uses browser OAuth when
-        ``MONKEYBOT_MCP_OAUTH_DIR`` holds a previous sign-in. Unsigned servers that
-        answer 401 are marked needs-auth instead of opening a browser.
-
-        Every server under ``mcpServers`` is registered in the catalog for
-        :meth:`connect_from_catalog` / ``enable_mcp`` unless ``"enabled": false``.
-        Catalogued servers are **not** connected at startup by default (progressive
-        disclosure — the model opts in via ``enable_mcp``). Set ``"autoConnect": true``
-        to restore eager startup connect for that server. Those connects run
-        concurrently. Remove an entry from the file to drop it from the catalog.
-
-        Args:
-            mcp_json_path: Path to ``mcp.json``.
-            raise_on_error: When True, invalid JSON or structure raises
-                :class:`MCPDiagnosticError` instead of logging and returning.
-                A failed autoConnect also raises, after the rest of the batch
-                has finished. Ignored for the connect batch when ``wait`` is False:
-                those failures are logged and recorded as status.
-            wait: When False, return after the catalog is parsed and finish
-                ``autoConnect`` servers in the background. :meth:`wait_until_ready`
-                waits for that batch. Invalid config still raises before returning.
-        """
         if not mcp_json_path.is_file():
             return
 
@@ -1761,12 +1534,6 @@ class MCPClient:
         *,
         raise_on_error: bool,
     ) -> dict[str, Any] | None:
-        """Parse interpolated ``mcpServers`` without mutating catalog/connections.
-
-        Returns ``None`` when the file is missing, unreadable, or invalid (and
-        ``raise_on_error`` is False). An empty dict means a valid file with no
-        servers.
-        """
         if not mcp_json_path.is_file():
             return None
 
@@ -1830,7 +1597,6 @@ class MCPClient:
         *,
         raise_on_error: bool,
     ) -> tuple[dict[str, dict[str, Any]], set[str]]:
-        """Split interpolated ``mcpServers`` into enabled specs and disabled names."""
         new_catalog: dict[str, dict[str, Any]] = {}
         disabled: set[str] = set()
         for server_name in sorted(servers_any.keys()):
@@ -1859,15 +1625,6 @@ class MCPClient:
         *,
         raise_on_error: bool = False,
     ) -> MCPCatalogApplyResult:
-        """Reconnect only added/changed/removed servers; leave untouched children running.
-
-        Invalid JSON, an unreadable file, or a missing file leave the live catalog
-        and connections alone. A valid empty ``mcpServers`` object disconnects
-        every catalogued server. ``reconnected`` is only previously-connected
-        servers whose spec changed and came back up; first-time connects of
-        ``added`` servers are not listed there. Failed reconnects land in
-        ``failed`` with status ``failed`` (or ``needs_auth``).
-        """
         await self.wait_until_ready()
         parsed = self._read_mcp_servers_file(mcp_json_path, raise_on_error=raise_on_error)
         if parsed is None:

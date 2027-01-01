@@ -1,5 +1,3 @@
-"""Tests for realtime dependency container."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -23,8 +21,6 @@ def test_freeze_blocks_mutation() -> None:
 
 
 class _FakeGatewayRuntime:
-    """Minimal stand-in for ``gateway.sse.app.GatewayRuntime``."""
-
     def __init__(self) -> None:
         self.inspectors = ["new-inspector"]
         self.hook_manager = "new-hooks"
@@ -53,7 +49,6 @@ def test_sync_live_slices_updates_reloadable_fields_after_freeze() -> None:
     assert deps.computer_approvals_persist == "new-persist"
     assert deps.grants_persist == "new-grants-persist"
     assert deps.verdict_mailbox == "new-mailbox"
-    # Still frozen for every other field.
     with pytest.raises(RuntimeError, match="frozen"):
         deps.storage = None
 

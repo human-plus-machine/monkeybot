@@ -1,14 +1,4 @@
 #!/usr/bin/env python3
-"""In-process baseline bench for browser-mcp tools. Not part of pytest.
-
-Serves tests/fixtures over HTTP and drives MCP tools against a local Chrome
-attached via BU_CDP_URL. Prints median wall time, harness calls, and result
-size per tool plus tool-calls-per-scenario.
-
-Usage:
-    BROWSER_MCP_PERF=1 BU_CDP_URL=http://127.0.0.1:9222 \\
-        uv run python scripts/perf_bench.py
-"""
 
 from __future__ import annotations
 

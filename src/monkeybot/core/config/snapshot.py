@@ -1,22 +1,3 @@
-"""Immutable, versioned runtime config snapshot and process-wide ``ConfigStore``.
-
-Built behind the existing env surface: ``apply_monkeybot_runtime_env`` fills
-unset ``os.environ`` keys for subprocess transport. In-process readers use
-:func:`current_env` / :func:`env_value`. Layering happens at build time, never
-import time: code defaults, merged YAML, then pinned process env.
-
-Once a snapshot is loaded (the gateway always has one), ``env_value`` does
-**not** fall through to ``os.environ``. ``_effective_env`` only contains keys
-present in YAML or pinned at first build, plus layout paths overlaid by
-``AgentLayout.export_environment``. An ENV_MAP key exported into process env
-*after* bootstrap is invisible to in-process readers. Empty store (tests /
-pre-apply) still reads ``os.environ``.
-
-Section dataclasses (``ModelConfig``, ``PathsConfig``, …) and content-file
-digests land with reload tiers. In-process readers use ``current_env`` /
-``env_flag`` against ``env_values``.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -128,10 +109,6 @@ from monkeybot.core.layout import (
 )
 from monkeybot.core.logging_utils import kv
 
-# This module imports settings + layout at load time. Those modules (and
-# settings' provider imports: gemini, ollama, sampling, vertex_claude,
-# llm.provider) plus layout → memory → sqlite must import current_env /
-# overlay_env_values lazily.
 
 logger = logging.getLogger(__name__)
 
@@ -253,8 +230,6 @@ class MemoryConfig:
 
 @dataclass(frozen=True, slots=True)
 class ConfigDiff:
-    """What changed between two snapshots. ``noop`` means digest was unchanged."""
-
     noop: bool
     changed_env_keys: frozenset[str]
     changed_content: frozenset[str]
@@ -273,7 +248,7 @@ class ConfigDiff:
 @dataclass(frozen=True, slots=True)
 class RuntimeConfig:
     revision: int
-    digest: str  # yaml + pins + content + overlaid env_values (not yaml+pins alone)
+    digest: str
     source_path: Path | None
     loaded_at: float
     model: ModelConfig
@@ -299,7 +274,6 @@ class RuntimeConfig:
 
 
 def env_field_value(cfg: RuntimeConfig, env_name: str) -> Any:
-    """Return the nested ``RuntimeConfig`` field backing an ``ENV_MAP`` key."""
     path = ENV_FIELD_PATHS[env_name]
     current: Any = cfg
     for part in path.split("."):
@@ -308,8 +282,6 @@ def env_field_value(cfg: RuntimeConfig, env_name: str) -> Any:
 
 
 class ConfigStore:
-    """Process-wide holder of the current ``RuntimeConfig`` pointer."""
-
     __slots__ = (
         "_current",
         "_config_path",
@@ -337,25 +309,12 @@ class ConfigStore:
         return cfg
 
     def current_or_none(self) -> RuntimeConfig | None:
-        """Return the current snapshot, or ``None`` when apply has not run."""
         with self._lock:
             return self._current
 
     def prepare_reload(
         self, *, config_path: Path | None = None, agent_root: Path | None = None
     ) -> tuple[RuntimeConfig, ConfigDiff]:
-        """Rebuild from disk without swapping the process pointer.
-
-        Call :meth:`commit` after live slices apply successfully so a failed
-        apply cannot poison the digest into a no-op that never retries.
-
-        Overlay-only digest changes (layout paths) do not count as a reload:
-        comparison uses the last disk-built digest, not the overlay-folded one.
-        Layout overlays are re-applied onto the rebuilt snapshot so a later
-        admin reload cannot drop ``DB_URL`` / ``AGENT_MD`` / etc. A restart-tier
-        key whose file value differs from that overlay is reported and the
-        overlay stays, so the process keeps the value it booted with.
-        """
         with self._lock:
             path = self._config_path if config_path is None else config_path
             root = self._agent_root if agent_root is None else agent_root
@@ -393,11 +352,6 @@ class ConfigStore:
         config_path: Path | None = None,
         agent_root: Path | None = None,
     ) -> RuntimeConfig:
-        """Atomically publish ``cfg`` as the process current snapshot.
-
-        Revision is minted here under the store lock so two concurrent
-        prepare/commit pairs cannot both land as N+1.
-        """
         with self._lock:
             path = self._config_path if config_path is None else config_path
             root = self._agent_root if agent_root is None else agent_root
@@ -422,7 +376,6 @@ class ConfigStore:
     def reload(
         self, *, config_path: Path | None = None, agent_root: Path | None = None
     ) -> tuple[RuntimeConfig, ConfigDiff]:
-        """Rebuild from disk. No-op (same object, no revision bump) when digest matches."""
         cfg, diff = self.prepare_reload(config_path=config_path, agent_root=agent_root)
         if not diff.noop:
             cfg = self.commit(cfg, config_path=config_path, agent_root=agent_root)
@@ -442,15 +395,6 @@ class ConfigStore:
             self._source_digest = cfg.digest
 
     def _overlay_env(self, updates: Mapping[str, str]) -> None:
-        """Merge ``updates`` into ``_current.env_values`` without bumping revision.
-
-        Recomputes digest and typed section views under the same lock as
-        ``_set``. No-op when the store is empty or when ``updates`` would not
-        change any value. Leaves ``_source_digest`` unchanged so a later
-        reload can still no-op when YAML and content files are unchanged.
-        Overlay keys persist on the store and are re-applied by
-        :meth:`prepare_reload` / :meth:`commit`.
-        """
         with self._lock:
             cfg = self._current
             if cfg is None:
@@ -481,18 +425,10 @@ _PROCESS_STORE = ConfigStore()
 
 
 def get_config_store() -> ConfigStore:
-    """Return the process-wide config store."""
     return _PROCESS_STORE
 
 
 def env_value(cfg: RuntimeConfig | None, key: str, default: str = "") -> str:
-    """Read one ENV_MAP key from a pinned snapshot, else ``os.environ``.
-
-    When ``cfg`` is set, missing snapshot keys return ``default`` and do not
-    fall through to process env — including keys exported into ``os.environ``
-    after bootstrap. An empty store (``cfg is None``) reads ``os.environ``.
-    Layout-resolved paths land in ``env_values`` via ``overlay_env_values``.
-    """
     if cfg is not None:
         val = cfg.env_values.get(key)
         return val if val is not None else default
@@ -500,7 +436,6 @@ def env_value(cfg: RuntimeConfig | None, key: str, default: str = "") -> str:
 
 
 def env_flag(cfg: RuntimeConfig | None, key: str, *, default: bool) -> bool:
-    """Boolean env flag. Opt-out keys use ``default=True``; opt-in use ``default=False``."""
     raw = env_value(cfg, key, "true" if default else "false").strip().lower()
     if default:
         return raw not in {"0", "false", "no", "off"}
@@ -508,29 +443,20 @@ def env_flag(cfg: RuntimeConfig | None, key: str, *, default: bool) -> bool:
 
 
 def current_env(key: str, default: str = "") -> str:
-    """Read an ENV_MAP key from the process snapshot, else ``os.environ``."""
     return env_value(get_config_store().current_or_none(), key, default)
 
 
 def env_value_or_current(cfg: RuntimeConfig | None, key: str, default: str = "") -> str:
-    """Read from a pinned snapshot, else the process store (else ``os.environ``).
-
-    ``env_value(None, …)`` skips the store and reads ``os.environ`` directly.
-    Call sites that used to go through ``current_env`` when unpinned should use
-    this helper so a live ``ConfigStore`` snapshot is not bypassed.
-    """
     if cfg is not None:
         return env_value(cfg, key, default)
     return current_env(key, default)
 
 
 def current_env_flag(key: str, *, default: bool) -> bool:
-    """Boolean ENV_MAP flag from the process snapshot, else ``os.environ``."""
     return env_flag(get_config_store().current_or_none(), key, default=default)
 
 
 def current_env_or_none(key: str) -> str | None:
-    """Like :func:`current_env` but missing keys are ``None`` (not a default)."""
     cfg = get_config_store().current_or_none()
     if cfg is not None:
         return cfg.env_values.get(key)
@@ -538,11 +464,6 @@ def current_env_or_none(key: str) -> str | None:
 
 
 def context_window_tokens(cfg: RuntimeConfig | None = None, default: int = 200_000) -> int:
-    """Effective ``MODEL_CONTEXT_WINDOW`` from a pinned snapshot or process env.
-
-    ``cfg is None`` consults the process store (same as :func:`current_env`),
-    unlike :func:`env_value` where ``None`` means empty store / ``os.environ``.
-    """
     if cfg is None:
         cfg = get_config_store().current_or_none()
     raw = env_value(cfg, "MODEL_CONTEXT_WINDOW", str(default)).strip()
@@ -554,22 +475,9 @@ def context_window_tokens(cfg: RuntimeConfig | None = None, default: int = 200_0
 
 
 def overlay_env_values(updates: Mapping[str, str]) -> None:
-    """Merge ``updates`` into the current snapshot without bumping revision.
-
-    Used by ``AgentLayout.export_environment`` so layout-resolved paths
-    (``SKILLS_PATH``, ``AGENT_MD``, ``DB_URL``, …) are visible to
-    ``current_env`` and the typed section views after bootstrap. No-op when
-    the store is empty.
-
-    This completes the same revision rather than a YAML reload. Digest is
-    recomputed over the new ``env_values`` so a cache keyed on digest cannot
-    serve stale layout paths. Serialized under the store lock against ``_set``.
-    """
     get_config_store()._overlay_env(updates)
 
 
-# App-owned spawn keys the admin reload endpoint may patch. Pins *and* process
-# env are updated so subprocess transport (MCP / subagent workers) inherits them.
 RELOAD_PIN_ALLOWLIST: frozenset[str] = frozenset(
     {
         "MONKEYBOT_COMPUTER_TOOLS",
@@ -578,18 +486,12 @@ RELOAD_PIN_ALLOWLIST: frozenset[str] = frozenset(
 
 
 def pinned_env_names() -> frozenset[str]:
-    """ENV_MAP (and extra) keys captured as pins on first build."""
     if _PINNED_ENV is None:
         return frozenset()
     return frozenset(_PINNED_ENV)
 
 
 def apply_reload_env_patch(patch: Mapping[str, str]) -> dict[str, str]:
-    """Update allowlisted app-owned pins. Returns the keys actually applied.
-
-    Captures operator env pins first so a patch cannot initialize ``_PINNED_ENV``
-    to ``{}`` and permanently skip :func:`_capture_pins`.
-    """
     pinned = _capture_pins()
     applied: dict[str, str] = {}
     for key, value in patch.items():
@@ -603,19 +505,11 @@ def apply_reload_env_patch(patch: Mapping[str, str]) -> dict[str, str]:
 
 
 def capture_reload_pins(keys: Iterable[str]) -> dict[str, tuple[str | None, str | None]]:
-    """Snapshot pin *and* ``os.environ`` values for ``keys`` before an env patch.
-
-    The two stores are not always in sync: an operator env var can be present
-    in ``os.environ`` while absent from ``_PINNED_ENV``. Pair with
-    :func:`restore_reload_pins` so rollback restores each independently
-    instead of ``pop``-ing a real env var that was never a pin.
-    """
     current = _PINNED_ENV or {}
     return {key: (current.get(key), os.environ.get(key)) for key in keys}
 
 
 def restore_reload_pins(prev: Mapping[str, tuple[str | None, str | None]]) -> None:
-    """Undo a previously applied :func:`apply_reload_env_patch` on failure."""
     global _PINNED_ENV
     if _PINNED_ENV is None:
         _PINNED_ENV = {}
@@ -632,7 +526,6 @@ def restore_reload_pins(prev: Mapping[str, tuple[str | None, str | None]]) -> No
 
 
 def reset_snapshot_state_for_tests() -> None:
-    """Clear the process store and pin capture (tests only)."""
     global _PINNED_ENV
     _PINNED_ENV = None
     _PROCESS_STORE._reset()
@@ -641,7 +534,6 @@ def reset_snapshot_state_for_tests() -> None:
 def load_into_store(
     *, config_path: Path | None = None, agent_root: Path | None = None
 ) -> RuntimeConfig:
-    """Build a snapshot at revision 1 and install it as the process current config."""
     cfg = build_runtime_config(config_path=config_path, agent_root=agent_root, revision=1)
     _PROCESS_STORE._set(cfg, config_path=config_path, agent_root=agent_root)
     return cfg
@@ -653,7 +545,6 @@ def build_runtime_config(
     agent_root: Path | None = None,
     revision: int = 0,
 ) -> RuntimeConfig:
-    """Layer defaults, merged YAML, and pinned process env into one snapshot."""
     pinned = _capture_pins()
     source_path, merged = _load_merged_yaml(config_path=config_path, agent_root=agent_root)
     warn_retired_tools_keys(merged)
@@ -721,14 +612,6 @@ def build_runtime_config(
 def _flag_restart_keys_hidden_by_overlay(
     diff: ConfigDiff, built: RuntimeConfig, overlays: Mapping[str, str]
 ) -> ConfigDiff:
-    """Report a restart key the file changed while the booted overlay stays.
-
-    Layout export stamps the open database back onto every reload so the
-    process does not switch stores in place. When the file names a different
-    value, the overlay still wins and the key is listed as restart-required.
-    A key the file never set is left alone: the overlay is filling it in, not
-    hiding an edit.
-    """
     hidden = frozenset(
         key
         for key, overlay in overlays.items()
@@ -844,7 +727,6 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
     if COMPUTER_ENABLED_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.REBUILD)
     if WSP_DIFF_KEY in changed_env:
-        # Both consumers read ``ctx.config.wsp`` per call; the next turn picks it up.
         tiers.add(ConfigTier.HOT)
     if MODES_DIFF_KEY in changed_env:
         tiers.add(ConfigTier.HOT)
@@ -903,7 +785,6 @@ def _resolve_yaml_value(env_key: str, env_val: str, anchor: Path) -> str:
 def _effective_env(
     flat: Mapping[str, str], pinned: Mapping[str, str], anchor: Path
 ) -> dict[str, str]:
-    """YAML (unset keys only), then pinned process env. Pins always win."""
     google_cloud_project = (pinned.get("GOOGLE_CLOUD_PROJECT") or "").strip()
     out: dict[str, str] = {}
     for env_key, env_val in flat.items():
@@ -943,12 +824,6 @@ def _hash_file(path: Path) -> str | None:
 
 
 def _hash_tree(path: Path) -> str | None:
-    """Digest a skills tree from relative path + mtime + size, not file bytes.
-
-    ``SKILLS_PATH`` is user-pointed and unbounded; reading every file on each
-    apply/reload would walk vendored deps and binaries. Metadata is enough to
-    notice edits. Caps the file count so a huge tree cannot stall startup.
-    """
     if path.is_file():
         return _hash_file(path)
     if not path.is_dir():
@@ -1033,7 +908,6 @@ def _compute_digest(
 
 
 def _digest_with_env(base_digest: str, env_values: Mapping[str, str]) -> str:
-    """Fold ``env_values`` into a YAML+pins+content digest so overlay invalidates caches."""
     payload = {"base": base_digest, "env": {k: env_values[k] for k in sorted(env_values)}}
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(blob.encode()).hexdigest()
@@ -1042,7 +916,6 @@ def _digest_with_env(base_digest: str, env_values: Mapping[str, str]) -> str:
 def _snapshot_with_env(
     cfg: RuntimeConfig, merged: dict[str, str], *, base_digest: str
 ) -> RuntimeConfig:
-    """Copy ``cfg`` with ``merged`` env_values, a folded digest, and rebuilt typed views."""
     return replace(
         cfg,
         env_values=merged,
@@ -1146,14 +1019,12 @@ _DEFAULT_DENIED_PATTERNS: tuple[str, ...] = ("rm -rf", "/etc/passwd", "DROP TABL
 
 
 def resolve_fake_provider_events(cfg: RuntimeConfig | None) -> str:
-    """Scripted-event JSON for the fake provider. Empty when the YAML key is absent."""
     if cfg is None or not cfg.model.fake_provider_events:
         return ""
     return cfg.model.fake_provider_events
 
 
 def _fake_provider_events_from_doc(doc: Mapping[str, Any]) -> str | None:
-    """Parse ``fake_provider.events_json``. ``None`` means the key was omitted."""
     section = doc.get("fake_provider")
     if not isinstance(section, dict) or "events_json" not in section:
         return None
@@ -1164,14 +1035,12 @@ def _fake_provider_events_from_doc(doc: Mapping[str, Any]) -> str | None:
 
 
 def resolve_tool_denied_patterns(cfg: RuntimeConfig | None) -> list[str]:
-    """Substring deny list. An omitted key uses the built-in list; ``()`` disables it."""
     if cfg is None or cfg.tools.denied_patterns is None:
         return list(_DEFAULT_DENIED_PATTERNS)
     return list(cfg.tools.denied_patterns)
 
 
 def _denied_patterns_from_doc(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
-    """Parse ``tools.denied_patterns``. ``None`` means the key was omitted."""
     tools = doc.get("tools")
     if not isinstance(tools, dict) or "denied_patterns" not in tools:
         return None
@@ -1187,7 +1056,6 @@ def _denied_patterns_from_doc(doc: Mapping[str, Any]) -> tuple[str, ...] | None:
 
 
 def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
-    """Parse ``compression.resume_thinking_budget``. Non-integers are ignored."""
     compression = doc.get("compression")
     if not isinstance(compression, dict) or "resume_thinking_budget" not in compression:
         return None
@@ -1205,7 +1073,6 @@ def _resume_thinking_budget_from_doc(doc: Mapping[str, Any]) -> str | None:
 
 
 def _scheduler_enabled_from_doc(doc: Mapping[str, Any]) -> str | None:
-    """Parse ``scheduler.enabled``. ``None`` means the key was omitted."""
     scheduler = doc.get("scheduler")
     if not isinstance(scheduler, dict) or "enabled" not in scheduler:
         return None
@@ -1216,7 +1083,6 @@ _TODO_LIST_OFF = frozenset({"0", "false", "no", "off"})
 
 
 def _todo_list_scalar(doc: Mapping[str, Any], key: str) -> str | None:
-    """Scalar ``todo_list`` value. ``None`` means omitted or not a scalar."""
     section = doc.get("todo_list")
     if not isinstance(section, dict) or key not in section:
         return None
@@ -1224,28 +1090,24 @@ def _todo_list_scalar(doc: Mapping[str, Any], key: str) -> str | None:
 
 
 def _todo_list_flag(raw: str | None) -> bool:
-    """Opt-out flag. Missing, or any token outside the off set, is on."""
     if raw is None:
         return True
     return raw.strip().lower() not in _TODO_LIST_OFF
 
 
 def resolve_todo_list_enabled(cfg: RuntimeConfig | None) -> bool:
-    """True unless ``todo_list.enabled`` is an off token. Missing means on."""
     if cfg is None:
         return True
     return _todo_list_flag(cfg.tools.todo_list_enabled)
 
 
 def resolve_todo_list_mirror_to_disk(cfg: RuntimeConfig | None) -> bool:
-    """True unless ``todo_list.mirror_to_disk`` is an off token. Missing means on."""
     if cfg is None:
         return True
     return _todo_list_flag(cfg.tools.todo_list_mirror_to_disk)
 
 
 def _web_search_scalar(doc: Mapping[str, Any], key: str) -> str | None:
-    """Scalar ``web_search`` value. ``None`` means omitted or not a scalar."""
     section = doc.get("web_search")
     if not isinstance(section, dict) or key not in section:
         return None
@@ -1257,7 +1119,6 @@ _DEFAULT_WEB_SEARCH_MAX_RESULTS = 5
 
 
 def resolve_web_search_backend(cfg: RuntimeConfig | None) -> str:
-    """``web_search.backend``. Omitted uses ``duckduckgo``."""
     raw = None if cfg is None else cfg.tools.web_search_backend
     if raw is None:
         return _DEFAULT_WEB_SEARCH_BACKEND
@@ -1265,7 +1126,6 @@ def resolve_web_search_backend(cfg: RuntimeConfig | None) -> str:
 
 
 def resolve_web_search_max_results(cfg: RuntimeConfig | None) -> int:
-    """``web_search.max_results``. Omitted uses 5. A non-integer raises."""
     raw = None if cfg is None else cfg.tools.web_search_max_results
     if raw is None:
         return _DEFAULT_WEB_SEARCH_MAX_RESULTS
@@ -1273,7 +1133,6 @@ def resolve_web_search_max_results(cfg: RuntimeConfig | None) -> int:
 
 
 def _computer_enabled_from_doc(doc: Mapping[str, Any]) -> str | None:
-    """Parse ``computer.enabled``. ``None`` means omitted or not a scalar."""
     computer = doc.get("computer")
     if not isinstance(computer, dict) or "enabled" not in computer:
         return None
@@ -1332,15 +1191,6 @@ def _memory_from_env(env: Mapping[str, str], *, enabled: str | None) -> MemoryCo
 def _parse_subagents(
     doc: Mapping[str, Any],
 ) -> tuple[dict[str, SubagentConfig], SubagentSettings]:
-    """Parse ``subagents:`` for the snapshot.
-
-    Invalid or legacy shapes (bare list, bad types) warn and fall back to
-    defaults so a malformed section cannot abort ``apply_monkeybot_runtime_env``
-    / ``bootstrap_agent_layout``. Duplicate persona names still raise
-    :class:`ConfigError` so bootstrap and ``prepare_reload`` fail closed —
-    last-write-wins would silently drop a persona. ``get_subagent_settings``
-    still raises when the task tool actually asks for subagents.
-    """
     try:
         section = _subagents_section(dict(doc))
         settings = _subagent_settings_from_section(section)
@@ -1352,14 +1202,6 @@ def _parse_subagents(
 
 
 def _parse_verifier(doc: Mapping[str, Any]) -> VerifierConfig:
-    """Parse ``verifier:`` for the snapshot.
-
-    Invalid shapes log at error and fall back to defaults-off so a malformed
-    section cannot abort ``apply_monkeybot_runtime_env`` / ``bootstrap_agent_layout``.
-    ``get_verifier_config`` still raises when a caller actually reads the
-    section from disk. Phase 2 should also surface this fallback in the
-    snapshot diff; until then the error log is the only operator signal.
-    """
     try:
         return _verifier_config_from_section(_verifier_section(dict(doc)))
     except ConfigError as exc:
@@ -1368,7 +1210,6 @@ def _parse_verifier(doc: Mapping[str, Any]) -> VerifierConfig:
 
 
 def _parse_goals(doc: Mapping[str, Any]) -> GoalsConfig:
-    """Parse ``goals:`` for the snapshot (invalid shapes fall back to defaults)."""
     try:
         return _goals_config_from_section(_goals_section(dict(doc)))
     except ConfigError as exc:
@@ -1377,18 +1218,10 @@ def _parse_goals(doc: Mapping[str, Any]) -> GoalsConfig:
 
 
 def _parse_wsp(doc: Mapping[str, Any]) -> WspConfig:
-    """Parse ``wsp:`` for the snapshot.
-
-    Unlike ``coding:`` / ``verifier:``, an invalid section raises
-    :class:`ConfigError`: these are safety controls, and falling back to defaults
-    would turn them off on a typo. Bootstrap fails loudly and ``prepare_reload``
-    keeps the last good snapshot, as for duplicate subagent personas.
-    """
     return _wsp_config_from_section(_wsp_section(dict(doc)))
 
 
 def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
-    """Parse ``coding:`` for the snapshot (invalid shapes fall back to defaults)."""
     try:
         return _coding_config_from_section(_coding_section(dict(doc)))
     except ConfigError as exc:
@@ -1397,17 +1230,14 @@ def _parse_coding(doc: Mapping[str, Any]) -> CodingConfig:
 
 
 def _parse_modes(doc: Mapping[str, Any], *, subagents: Mapping[str, SubagentConfig]) -> ModesConfig:
-    """Parse ``modes:`` for the snapshot (raises :class:`ConfigError` so reload fails closed)."""
     return _modes_config_from_section(_modes_section(dict(doc)), subagents=subagents)
 
 
 def _parse_plans(doc: Mapping[str, Any]) -> PlansConfig:
-    """Parse ``plans:`` for the snapshot."""
     return _plans_config_from_section(_plans_section(dict(doc)))
 
 
 def _parse_commands(doc: Mapping[str, Any], *, modes: ModesConfig) -> CommandsConfig:
-    """Parse ``commands:`` for the snapshot (raises :class:`ConfigError` on collision or bad mode)."""
     return _commands_config_from_section(_commands_section(dict(doc)), modes=modes)
 
 

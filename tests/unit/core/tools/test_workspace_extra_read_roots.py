@@ -1,6 +1,3 @@
-"""Tests for WorkspaceFileService's extra_read_roots — the read-only grant
-mechanism behind PathGrantInspector (see path_grant_inspector.py)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -39,22 +36,11 @@ class TestReadFileWithGrant:
         result = svc.read_file(str(target))
 
         assert "PDF-BYTES" in result["content"]
-        # Nothing moved: the file is exactly where it was, and the workspace
-        # gained nothing.
         assert target.exists()
         assert list(workspace.iterdir()) == []
-        # No repo-relative form exists for an external file — report the
-        # real absolute path instead of raising.
         assert result["path"] == str(target.resolve())
 
     def test_read_file_denies_a_credential_file_in_a_granted_folder(self, tmp_path: Path) -> None:
-        """Regression test: `PathGrantInspector` denies asking for a
-        credential path at grant *time*, but it isn't the only way to reach
-        an already-durable grant — `core/bootstrap.py`'s pattern-BC harness
-        runs with `inspectors=[]` while still wiring a `grants_path` into
-        this executor. `read_file`/`load_file` must apply the same
-        credential filter `glob`/`grep` apply to their results, not rely
-        entirely on the inspector having run."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         desktop = tmp_path / "Desktop"
@@ -107,7 +93,6 @@ class TestReadFileWithGrant:
         assert exc.value.code == "path_needs_grant"
 
     def test_write_file_ignores_extra_read_roots(self, tmp_path: Path) -> None:
-        """A read grant must never widen what write_file can touch."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         desktop = tmp_path / "Desktop"
@@ -120,11 +105,6 @@ class TestReadFileWithGrant:
         assert not (desktop / "new.txt").exists()
 
     def test_sync_extra_read_roots_replaces_the_granted_set(self, tmp_path: Path) -> None:
-        """The caller (``CoreToolExecutor.execute``) always passes the full
-        current set — this turn's grants plus the durable store's contents —
-        so ``sync`` assigns rather than merges: a grant revoked in Settings
-        must stop being readable on the very next call, not persist for the
-        life of the service (see ``sync_extra_read_roots`` docstring)."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         desktop = tmp_path / "Desktop"
@@ -197,9 +177,6 @@ class TestGlobAndGrepWithGrant:
         assert result["match_count"] == 1
 
     def test_glob_excludes_denied_files_in_a_granted_folder(self, tmp_path: Path) -> None:
-        """A folder grant is a directory grant by construction: granting
-        Desktop must not also expose Desktop/.env — glob must filter denied
-        entries out of its results, not just gate the granted root."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         desktop = tmp_path / "Desktop"
@@ -240,8 +217,6 @@ class TestGlobAndGrepWithGrant:
         assert result["match_count"] == 0
 
     def test_run_command_cwd_resolution_ignores_extra_read_roots(self, tmp_path: Path) -> None:
-        """_resolve_root_dir (cwd for run_command) must stay workspace-only —
-        only _resolve_read_root_dir (glob/grep) is grant-aware."""
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         desktop = tmp_path / "Desktop"

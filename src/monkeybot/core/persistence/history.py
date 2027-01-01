@@ -1,11 +1,3 @@
-"""SQLite-backed conversation history store.
-
-Durable conversation facts live here as ``Message`` rows with typed
-``ContentBlock`` JSON (not as ``AgentEvent`` rows). Tool settlement is the
-``ToolResponse`` block(s) on a user row after a tool batch; the live SSE
-``ToolCallResult`` event is the progress mirror (see ``events.is_durable_event``).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -42,30 +34,17 @@ from monkeybot.core.types.content_blocks import ContentBlock
 logger = logging.getLogger("monkeybot.core.persistence.history")
 
 _VALID_ROLES: tuple[str, ...] = ("user", "assistant", "system")
-# Stays under SQLITE_MAX_VARIABLE_NUMBER (999 on older builds) with the scope params.
 _DELETE_CHUNK = 500
-# Each archived row binds its id twice (CASE and IN) plus the position. 200 keeps
-# the statement under the 999-variable limit together with the fixed parameters.
 _ARCHIVE_CHUNK = 200
 
 
 def _validate_message(message: Message) -> None:
-    """Reject persisted shapes that SQLite/provider contracts disallow."""
     role = message.role
     if role not in _VALID_ROLES:
         raise ValueError(f"invalid role: {role!r}")
 
 
 class SQLiteHistoryStore:
-    """Append/read conversation rows keyed by ``thread_id``, scoped to ``agent_scope``.
-
-    ``agent_scope`` isolates threads when one DB_URL is shared across gateways
-    for different agent roots (e.g. a shared Postgres/Firestore backend) — without
-    it, ``list_threads`` would surface another agent's newest transcript. Defaults
-    to ``''`` (unscoped) for in-process/test callers that only ever see their own
-    rows; production gateways pass the resolved agent root.
-    """
-
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -109,9 +88,6 @@ class SQLiteHistoryStore:
             values.append(row_id)
         memory = await self._has_memory_columns()
         if memory:
-            # A rewrite re-inserts ids it just deleted. Skipping the dedupe
-            # check lets a unique collision roll the transaction back instead
-            # of dropping the row.
             if message_id and not strict:
                 cur = await self._conn.execute(
                     """
@@ -144,7 +120,6 @@ class SQLiteHistoryStore:
         turn_id: str | None = None,
         message_id: str | None = None,
     ) -> None:
-        """Validate ``message``, JSON-encode content blocks, insert one row."""
         async with self._lock:
             await self._insert_message(
                 thread_id,
@@ -164,7 +139,6 @@ class SQLiteHistoryStore:
         created_at: int | None = None,
         strict: bool = False,
     ) -> None:
-        """Insert one history row without committing (caller owns the transaction)."""
         _validate_message(message)
         payload = json.dumps(
             [b.to_dict() for b in message.content],
@@ -185,7 +159,6 @@ class SQLiteHistoryStore:
         )
 
     async def _stored_rows(self, thread_id: str) -> list[tuple[str, RowMeta]]:
-        """Rows of ``thread_id`` in load order, with the id ``load`` would report."""
         columns = await self._columns()
         row_id_sql = "row_id" if "row_id" in columns else "NULL"
         turn_sql = "turn_id" if "turn_id" in columns else "NULL"
@@ -222,7 +195,6 @@ class SQLiteHistoryStore:
         message_id: str,
         outbox: dict[str, Any],
     ) -> None:
-        """Insert history and a pending memory outbox row in one transaction."""
         from monkeybot.core.memory.outbox import insert_pending
 
         _validate_message(message)
@@ -263,11 +235,6 @@ class SQLiteHistoryStore:
 
     @with_conn_lock
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
-        """Return messages for ``thread_id`` within this store's agent scope, oldest first.
-
-        When ``limit`` is set, returns the newest ``limit`` rows. When ``None``,
-        returns the full thread (compaction owns size — do not silently slide).
-        """
         row_id_column = "row_id" if "row_id" in await self._columns() else "NULL"
         if limit is None:
             cursor = await self._conn.execute(
@@ -296,8 +263,6 @@ class SQLiteHistoryStore:
             rows = await cursor.fetchall()
             await cursor.close()
             rows_chrono = list(reversed(list(rows)))
-        # Decoding holds the GIL. Yield between rows so a long thread does not
-        # stall every other session for the whole load.
         pace = LoopYield()
         out: list[Message] = []
         for row in rows_chrono:
@@ -331,7 +296,6 @@ class SQLiteHistoryStore:
 
     @with_conn_lock
     async def last_row(self, thread_id: str) -> tuple[int, str] | None:
-        """Message count and the newest row's content JSON, without loading the thread."""
         cursor = await self._conn.execute(
             """
             SELECT
@@ -355,7 +319,6 @@ class SQLiteHistoryStore:
         return int(row[0]), str(row[1] or "")
 
     async def clear(self, thread_id: str) -> None:
-        """Delete every stored message for ``thread_id`` within this store's agent scope."""
         async with self._lock:
             await self._conn.execute(
                 "DELETE FROM conversation_history WHERE thread_id = ? AND agent_scope = ?",
@@ -365,7 +328,6 @@ class SQLiteHistoryStore:
 
     @with_conn_lock
     async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int:
-        """Delete the rows whose loaded ``row_id`` is in ``row_ids`` in one transaction."""
         stored, legacy_keys = split_row_ids(row_ids)
         legacy_ids = [int(key) for key in legacy_keys if key.isdigit()]
         has_row_id = "row_id" in await self._columns()
@@ -398,13 +360,6 @@ class SQLiteHistoryStore:
         return deleted
 
     async def reset(self, thread_id: str, messages: list[Message]) -> None:
-        """Replace the thread transcript with ``messages`` (validated like ``append``).
-
-        Delete + re-insert run in a single SQLite transaction so a crash mid-reset
-        cannot leave the thread empty or only partially rewritten. A row whose
-        ``row_id`` is already stored keeps that row's ``created_at``, ``turn_id``,
-        and ``message_id``.
-        """
         now_ms = int(time.time() * 1000)
         async with self._lock:
             await self._conn.execute("BEGIN IMMEDIATE")
@@ -458,11 +413,6 @@ class SQLiteHistoryStore:
         reason: str,
         summary_row_id: str | None,
     ) -> int:
-        """Replace the thread and keep every dropped row in the archive.
-
-        The copy and the rewrite commit together. A failure leaves both tables
-        as they were.
-        """
         archive_id = uuid.uuid4().hex
         now_ms = int(time.time() * 1000)
         async with self._lock:
@@ -580,7 +530,6 @@ class SQLiteHistoryStore:
 
     @with_conn_lock
     async def load_archive(self, thread_id: str) -> list[ArchivedRow]:
-        """Archived rows for this scope and thread, oldest rewrite first."""
         cursor = await self._conn.execute(
             """
             SELECT role, content, created_at, turn_id, message_id, row_id,
@@ -617,7 +566,6 @@ class SQLiteHistoryStore:
 
     @with_conn_lock
     async def delete_archive(self, thread_id: str) -> int:
-        """Delete this scope's archived rows for ``thread_id``."""
         cursor = await self._conn.execute(
             """
             DELETE FROM conversation_history_archive
@@ -631,24 +579,6 @@ class SQLiteHistoryStore:
 
     @with_conn_lock
     async def list_threads(self, limit: int = 50) -> list[ChatThreadSummary]:
-        """Return recent threads in this store's agent scope, ordered by last activity (newest first).
-
-        Excludes subagent transcripts (``thread_id`` prefixed
-        ``SUBAGENT_THREAD_ID_PREFIX``) and conversation branches
-        (``BRANCH_THREAD_ID_PREFIX``) — otherwise one that finishes after its
-        parent's last turn would outrank the parent as "newest," making
-        ``--continue`` resume the wrong transcript.
-        Uses ``GLOB``, not ``LIKE``: SQLite's ``LIKE`` ASCII-folds case by
-        default, so ``NOT LIKE 'subagent:%'`` would also swallow an ordinary
-        user session literally named e.g. ``Subagent:foo`` even though the
-        internal prefix (and the reserved-namespace rejection at session
-        creation) is exact-case — ``GLOB`` matches case-sensitively, like
-        Postgres's ``LIKE`` and Python's ``str.startswith`` already do.
-
-        The correlated subquery on ``last_content`` is O(threads × messages) per call.
-        For production SQLite load, add a composite index on
-        ``conversation_history(thread_id, created_at DESC, id DESC)``.
-        """
         cap = max(1, min(limit, 200))
         cursor = await self._conn.execute(
             """

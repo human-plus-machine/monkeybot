@@ -1,5 +1,3 @@
-"""REST control plane for prompt-first scheduled loops."""
-
 from __future__ import annotations
 
 import uuid
@@ -191,7 +189,6 @@ def build_scheduler_router(*, loop_port: LoopPort, registry: SessionRegistry) ->
         request: Request,
         reg_dep: SessionRegistry = Depends(_get_registry),
     ) -> dict[str, Any]:
-        """Run one agent turn synchronously (scheduler worker / internal automation)."""
         if reg_dep.get(body.session_id) is None:
             error_message = reserved_thread_id_error(body.session_id)
             if error_message is not None:

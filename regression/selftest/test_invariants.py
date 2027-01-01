@@ -1,5 +1,3 @@
-"""§5.3.2 global invariants: one positive and one negative each."""
-
 from __future__ import annotations
 
 import json
@@ -159,7 +157,6 @@ def test_no_harness_intervention_on_the_sse_wire(tmp_path: Path) -> None:
         "no_sse_intervention",
         schema_path=schema,
     )
-    # The transcript event is allowed; the wire check is gateway-only.
     _clean(_loop(HarnessIntervention(intervention="doom_loop"), TurnComplete()))
 
 

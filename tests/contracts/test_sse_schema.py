@@ -1,5 +1,3 @@
-"""T1-GW-01..04. Schema of event_to_json, lossy fields, framing, verdict wire."""
-
 from __future__ import annotations
 
 import asyncio
@@ -388,7 +386,6 @@ def _kind(frame: SseFrame) -> str | None:
 
 @pytest.mark.case("T1-GW-01")
 def test_every_kind(request: pytest.FixtureRequest) -> None:
-    """Every AgentEvent kind validates; no chat_request_id; usage has 8 keys."""
     schema = load_schema(request)
     validator = _validator(schema)
     payloads = _payloads()
@@ -417,7 +414,6 @@ def test_every_kind(request: pytest.FixtureRequest) -> None:
 
 @pytest.mark.case("T1-GW-02")
 def test_lossy_fields_pinned(request: pytest.FixtureRequest) -> None:
-    """Omitted wire fields stay omitted, and the schema rejects them."""
     schema = load_schema(request)
     validator = _validator(schema)
     started = json.loads(
@@ -491,7 +487,6 @@ def test_lossy_fields_pinned(request: pytest.FixtureRequest) -> None:
 
 @pytest.mark.case("T1-GW-03")
 async def test_framing() -> None:
-    """ActiveRequests and pings have no id; a garbage Last-Event-ID replays everything."""
     frames: list[SseFrame] = []
     async with open_gateway(script=_BASIC_SCRIPT) as gateway:
         await gateway.create_session("s1")
@@ -545,7 +540,6 @@ async def _next_chunk(stream: Any, *, timeout: float) -> bytes:
 
 @pytest.mark.case("T1-GW-04")
 def test_verdict_wire_snake_case(request: pytest.FixtureRequest) -> None:
-    """SSE VerifierVerdict is snake_case, not to_wire() camelCase."""
     schema = load_schema(request)
     validator = _validator(schema)
     event = VerifierVerdict(

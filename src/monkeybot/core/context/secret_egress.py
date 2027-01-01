@@ -1,26 +1,6 @@
-"""Outbound-to-provider secret/canary scanning (credential broker phase 5.3).
-
-The threat this closes: an agent that captured a secret via `browser_login`
-(or dumped its own environment, catching the phase 5.2 canary) must not be
-able to send it to the LLM provider — a network egress the sealed-window
-scrub and CDP deny lists (phase 1) cannot see, since it happens entirely
-inside monkeybot's own process.
-
-Only *new* assistant text (including `Thinking` blocks) and *new* tool
-results are scanned, and only those — never user-authored text. A message
-wrapping a real user Text block is left untouched; only `ToolResponse`
-blocks (tool results, which arrive wrapped in a role="user" message on the
-wire) and assistant `Text` / `Thinking` / `ToolRequest` blocks are ever
-scanned or redacted. This matches the acceptance criterion: pasting a
-saved password into a chat message manually does not trip the scanner.
-
-Scanning happens against Spaces' `/json/scan` bridge endpoint (phase 5.1) —
-the hot set of secrets and canaries never leaves the Electron main process,
-so this module holds no secret material itself, only booleans back.
-"""
-
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -47,25 +27,13 @@ logger = logging.getLogger(__name__)
 
 WITHHELD_TEXT = "[withheld: credential detected]"
 
-# Same file-path contract as browser_mcp.in_app_cdp, duplicated rather than
-# imported: monkeybot's core process does not depend on the browser-mcp
-# integration package (it is a separate, independently-installed MCP server).
 _BRIDGE_URL_FILE = Path.home() / ".monkeybot" / "runtime" / "in-app-cdp-url"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SCAN_TIMEOUT_S = 5.0
 _SCAN_MAX_BATCH_BYTES = 2 * 1024 * 1024
-# A digest confirmed clean stops being trusted after this long: the process
-# holds this cache for the life of the gateway, and a password saved (or a
-# canary generated) mid-session must eventually be caught even though its
-# exact text was scanned clean earlier in that same session.
 _CLEAN_CACHE_TTL_S = 30.0
-# After a timeout or a connection error, skip the bridge for this long. Same
-# window as the clean-text cache: that is already how stale a scan may be.
-# An HTTP response does not open this window — the bridge answered.
 _BRIDGE_DOWN_COOLDOWN_S = 30.0
 
-# Passing ProxyHandler({}) makes urllib skip its default env-based proxy
-# handler, so loopback requests never honor HTTP_PROXY (mirrors login.py).
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -95,7 +63,6 @@ def _bridge_http_origin(url_raw: str) -> str | None:
 
 
 def _bridge_http_and_token() -> tuple[str | None, str | None]:
-    """HTTP origin + bearer token for the published in-app CDP bridge only."""
     try:
         raw = _BRIDGE_URL_FILE.read_text(encoding="utf-8").strip()
     except OSError:
@@ -121,38 +88,15 @@ def _bridge_http_and_token() -> tuple[str | None, str | None]:
 
 @dataclass(frozen=True)
 class Hit:
-    """One scanned text that matched a secret or canary. Never carries the value."""
-
     index: int
-    kind: str  # "secret" | "canary"
+    kind: str
 
 
 class SecretScanner:
-    """POSTs new text to Spaces' `/json/scan` bridge endpoint.
-
-    A content-hash cache skips re-scanning text already confirmed clean, so
-    unchanged history is not re-sent every turn. Each cache entry expires
-    after `_CLEAN_CACHE_TTL_S`: this process holds the cache for the whole
-    gateway lifetime, and the bridge's hot set can grow after a digest was
-    cached (a password saved, a canary registered) — an unbounded cache would
-    never catch that text again even though it now matches. If Spaces is not
-    running (no bridge file, or the request fails), scanning is a no-op —
-    logged once at info — rather than blocking the agent: the egress gate is
-    a backstop, not a hard dependency the app must always satisfy.
-
-    A timeout or a connection error opens a breaker for that bridge URL and
-    token for ``_BRIDGE_DOWN_COOLDOWN_S``. Later scans in the window are not
-    sent and are not remembered as clean. The next scan after the window
-    tries again. A new URL or token is a different bridge, so a restarted
-    Spaces app is scanned at once.
-    """
-
     def __init__(self, *, clock: Callable[[], float] = time.monotonic) -> None:
         self._clean_digests: dict[str, float] = {}
         self._warned_no_app = False
         self._clock = clock
-        # Scans run on worker threads. The breaker is the only state those
-        # threads both read and write around the decision to skip the bridge.
         self._lock = threading.Lock()
         self._down_key: tuple[str, str] | None = None
         self._down_until = 0.0
@@ -178,12 +122,6 @@ class SecretScanner:
                 self._warned_no_app = True
             return []
 
-        # Cap is on the JSON request body, not raw UTF-8: quotes/backslashes
-        # (and ensure_ascii `\uXXXX` escapes) inflate the payload past the
-        # bridge's 2 MB 413 threshold even when the raw string fits. A text
-        # whose own `{"texts":[t]}` encoding already exceeds the cap can never
-        # be sent — fail closed without a round trip rather than letting the
-        # 413 path treat it as "unresolved" and ride out unredacted.
         oversized = [
             (i, t) for i, t in to_check if _scan_request_body_bytes([t]) > _SCAN_MAX_BATCH_BYTES
         ]
@@ -199,13 +137,8 @@ class SecretScanner:
             )
         hits: list[Hit] = [Hit(index=i, kind="secret") for i, _ in oversized]
 
-        # Both sets below are indices into the original `texts` argument
-        # (never batch-local): each batch's tuples already carry that
-        # original index, so results from every batch merge into one space.
         hit_indices: set[int] = {i for i, _ in oversized}
         scanned_indices: set[int] = set()
-        # An oversized text is still withheld: that decision does not ask the
-        # bridge. The breaker only skips the round trips.
         bridge_key = (http, token)
         if not self._breaker_is_open(bridge_key):
             saw_success = False
@@ -225,13 +158,6 @@ class SecretScanner:
                 if saw_success:
                     self._note_bridge_back(bridge_key)
 
-        # Cache only texts a batch actually confirmed clean. A batch whose
-        # request failed (or returned an unparseable body) contributes no
-        # scanned indices, so its texts are neither cached as clean nor
-        # reported as a hit — left unresolved to be retried on the next scan
-        # rather than assumed safe. An oversized text is never in
-        # `scanned_indices` either, so it is likewise never cached as clean —
-        # every future scan of the same text redacts it again.
         for original_index, text in to_check:
             if original_index in scanned_indices and original_index not in hit_indices:
                 digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
@@ -243,7 +169,6 @@ class SecretScanner:
             return self._down_key == key and self._clock() < self._down_until
 
     def _trip_breaker(self, key: tuple[str, str]) -> None:
-        """Open the breaker. Logs once per opening, not once per skipped scan."""
         with self._lock:
             now = self._clock()
             already_open = self._down_key == key and now < self._down_until
@@ -256,7 +181,6 @@ class SecretScanner:
             )
 
     def _note_bridge_back(self, key: tuple[str, str]) -> None:
-        """Clear a breaker this scan just found answering. Logs the recovery once."""
         with self._lock:
             recovered = self._down_key == key
             if recovered:
@@ -268,13 +192,6 @@ class SecretScanner:
     def _scan_batch(
         self, batch: list[tuple[int, str]], http: str, token: str
     ) -> tuple[list[Hit], set[int], set[int], bool]:
-        """Returns (hits, hit_indices, scanned_indices, bridge_down).
-
-        Indices are into the original `texts` argument passed to `scan`, via
-        `batch`'s own `(original_index, text)` tuples. `bridge_down` is true
-        only when the request timed out or the connection failed. An HTTP
-        status is an answer, so it leaves the breaker alone.
-        """
         payload = _scan_request_body([t for _, t in batch])
         req = urllib.request.Request(
             f"{http}/json/scan",
@@ -286,19 +203,12 @@ class SecretScanner:
             with _LOOPBACK_OPENER.open(req, timeout=_SCAN_TIMEOUT_S) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
         except urllib.error.HTTPError as exc:
-            # Drain the error body so the socket is not left hanging.
-            try:
+            with contextlib.suppress(Exception):
                 exc.read()
-            except Exception:
-                pass
             if getattr(exc, "code", None) == 413:
                 logger.warning(
                     "secret scan: batch rejected as too large (413); redacting without a scan"
                 )
-                # Chunking is supposed to keep us under the cap; a 413 means it
-                # didn't. Fail closed — same as the oversized-single-item path —
-                # rather than sending the batch onward unredacted. Not cached
-                # as clean (scanned_indices stays empty).
                 return (
                     [Hit(index=original_index, kind="secret") for original_index, _ in batch],
                     {original_index for original_index, _ in batch},
@@ -308,19 +218,10 @@ class SecretScanner:
             logger.warning("secret scan request failed", exc_info=True)
             return [], set(), set(), False
         except (TimeoutError, urllib.error.URLError, OSError):
-            # HTTPError is a URLError, and URLError is an OSError, so it has
-            # to be handled above. A hung bridge raises TimeoutError from
-            # getresponse(); a refused connection is a URLError. Either way
-            # the bridge did not answer.
             logger.warning("secret scan request failed", exc_info=True)
             return [], set(), set(), True
         except Exception:
             logger.warning("secret scan request failed", exc_info=True)
-            # Nothing in this batch was actually scanned — the caller must
-            # not cache any of it as clean, nor report it as a hit. A parse
-            # failure is not a dead bridge: the process answered. The
-            # sealed-window/CDP-level controls remain the primary defense
-            # regardless of this backstop's availability.
             return [], set(), set(), False
         raw_hits = body.get("hits") if isinstance(body, dict) else None
         if not isinstance(raw_hits, list):
@@ -345,7 +246,6 @@ class SecretScanner:
 
 
 def _scan_request_body(texts: Sequence[str]) -> bytes:
-    """JSON body posted to `/json/scan`. Encoding must match `_scan_batch`."""
     return json.dumps({"texts": list(texts)}).encode("utf-8")
 
 
@@ -354,12 +254,6 @@ def _scan_request_body_bytes(texts: Sequence[str]) -> int:
 
 
 def _chunk_by_bytes(items: list[tuple[int, str]], max_bytes: int) -> list[list[tuple[int, str]]]:
-    """Splits `items` into batches whose JSON request body stays under `max_bytes`.
-
-    Callers must already have filtered out any single item whose own body
-    exceeds `max_bytes`. Size is the encoded `{"texts":[...]}` payload, not
-    raw string bytes, so escaping cannot push a batch over the bridge cap.
-    """
     batches: list[list[tuple[int, str]]] = []
     current: list[tuple[int, str]] = []
     for item in items:
@@ -378,37 +272,17 @@ _scanner = SecretScanner()
 
 
 def get_scanner() -> SecretScanner:
-    """Process-wide scanner instance, so its clean-text cache persists across turns."""
     return _scanner
 
 
 @dataclass(frozen=True)
 class ScanUnit:
-    """One scannable text block, addressable back to its exact position."""
-
     message_index: int
     block_path: tuple[int, ...]
     text: str
 
 
 def extract_scan_units(messages: Sequence[Message]) -> list[ScanUnit]:
-    """Assistant `Text`/`Thinking`/`ToolRequest` blocks, and `ToolResponse`-nested
-    `Text` blocks only.
-
-    A `ToolRequest`'s `args` are scanned too: a call blocked by the phase 5.3
-    tool-argument gate (core_tool_executor.py) still leaves the model's
-    `ToolRequest` sitting in `messages` with the secret in its `args`, which
-    would otherwise ride out on the *next* provider call untouched by this
-    scan (only the tool's own dispatch was blocked, not the transcript).
-
-    `Thinking` is scanned for the same reason: Gemini/Anthropic/Bedrock
-    round-trip reasoning on the next provider call. A hit is redacted to
-    `RedactedThinking` so Anthropic's signature check is not required.
-
-    Deliberately skips any `Text` block that is not inside a `ToolResponse` or
-    an assistant message — that is real user-authored text, which must never
-    be scanned or redacted.
-    """
     units: list[ScanUnit] = []
     for m_idx, message in enumerate(messages):
         if message.role == "assistant":
@@ -435,13 +309,6 @@ def redact_units(
     units: Sequence[ScanUnit],
     hit_message_indices: set[int],
 ) -> list[Message]:
-    """Rebuilds `messages`, replacing every scanned block in a flagged message.
-
-    Redacts every scannable block in a message that had *any* hit, not only
-    the specific block that matched: a hit means this message is not safe to
-    send as-is, and partial redaction risks leaving a second copy of the
-    secret in an adjacent block the scan happened to miss.
-    """
     if not hit_message_indices:
         return list(messages)
     out = list(messages)
@@ -457,16 +324,8 @@ def redact_units(
             if len(path) == 1:
                 block = new_content[path[0]]
                 if isinstance(block, ToolRequest):
-                    # Keep `id`/`name` intact — a later `ToolResponse` in this
-                    # same delta correlates back to this call's `id`, and the
-                    # provider rejects a tool_use/tool_result pair that
-                    # doesn't match up.
                     new_content[path[0]] = replace(block, args={"redacted": WITHHELD_TEXT})
                 elif isinstance(block, Thinking):
-                    # Drop the signed thinking payload. Replacing `thinking`
-                    # in place would break Anthropic's signature check;
-                    # RedactedThinking is the wire type that path already
-                    # knows how to send (Gemini/Bedrock omit it).
                     new_content[path[0]] = RedactedThinking(data=WITHHELD_TEXT)
                 else:
                     new_content[path[0]] = Text(text=WITHHELD_TEXT)
@@ -494,14 +353,6 @@ class ScanOutcome:
 def scan_and_redact(
     messages: Sequence[Message], scanner: SecretScanner | None = None
 ) -> ScanOutcome:
-    """Scans `messages` (the delta since the last provider call) and redacts hits.
-
-    `messages` should be exactly the new messages since the last call to this
-    function for a given turn stream — callers own tracking that offset
-    (mirrors `_write_transcript_provider_request`'s own delta bookkeeping in
-    turn_loop.py, kept as a separate counter so a scan always runs
-    independent of whether transcript writing is enabled).
-    """
     scanner = scanner or get_scanner()
     units = extract_scan_units(messages)
     if not units:
@@ -509,8 +360,6 @@ def scan_and_redact(
     try:
         hits = scanner.scan([u.text for u in units])
     except Exception:
-        # A scanner that throws did not clear the text. Withhold every unit in
-        # this call so the secret cannot ride out on the next provider request.
         logger.warning(
             "secret scan raised; withholding %d unscanned text(s)",
             len(units),

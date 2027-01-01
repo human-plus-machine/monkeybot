@@ -1,5 +1,3 @@
-"""Assert-based self-check for regression/t4/runner.py SSE telemetry parsing (mocked transport, no network)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -174,7 +172,7 @@ def test_tool_call_ok_parsed_from_result_payload() -> None:
         ("read_file", True),
         ("replace_in_file", False),
     ]
-    assert calls[0].error is None  # ok:false is a result, not a tool error
+    assert calls[0].error is None
     assert calls[3].error == "boom"
     assert calls[1].call_id == "c2"
 

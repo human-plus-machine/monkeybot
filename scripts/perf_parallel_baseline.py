@@ -1,11 +1,3 @@
-"""Reproducible CPU & memory baseline benchmark for parallel monkeybot agents.
-
-Zero network calls. Uses scripted providers, local SQLite, and local temp dirs.
-
-Usage:
-    .venv/bin/python scripts/perf_parallel_baseline.py --json /tmp/baseline.json
-"""
-
 from __future__ import annotations
 
 # ruff: noqa: E402
@@ -439,7 +431,6 @@ async def bench_parallel_loops() -> dict[str, Any]:
 async def bench_retention_and_buffers() -> dict[str, Any]:
     out: dict[str, Any] = {}
 
-    # 1. SubagentSupervisor retention (60 runs: 40 awaited, 20 unawaited)
     async def _fake_inline(**kwargs: object) -> dict[str, Any]:
         return {
             "ok": True,
@@ -497,7 +488,6 @@ async def bench_retention_and_buffers() -> dict[str, Any]:
         "retained_kib": round(max(0, after_cur - base_cur) / 1024.0, 1),
     }
 
-    # 2. SessionJobs settled handles
     with tempfile.TemporaryDirectory() as tmp:
         gc.collect()
         tracemalloc.start()
@@ -525,7 +515,6 @@ async def bench_retention_and_buffers() -> dict[str, Any]:
         }
         await jobs.aclose("done")
 
-    # 3. GoalLedger idle workers (50 threads)
     class _FakeLedgerStore:
         async def list_entries(self, thread_id: str) -> list[Any]:
             del thread_id
@@ -562,7 +551,6 @@ async def bench_retention_and_buffers() -> dict[str, Any]:
     }
     ledger.close()
 
-    # 4. TerminalExecutor 12 MiB stdout burst
     term = TerminalExecutor()
     gc.collect()
     tracemalloc.start()
@@ -582,7 +570,6 @@ async def bench_retention_and_buffers() -> dict[str, Any]:
         "truncated_marker": "[Output truncated at 1MB limit]" in res.stdout,
     }
 
-    # 5. WorkspaceFileService.read_file on 12 MiB file
     with tempfile.TemporaryDirectory() as tmp:
         big = Path(tmp) / "big.txt"
         line = ("x" * 120) + "\n"
@@ -603,7 +590,6 @@ async def bench_retention_and_buffers() -> dict[str, Any]:
             "next_offset": rf.get("next_offset"),
         }
 
-    # 6. MemoryGuard 8 concurrent pollers calling default ps reader
     ps_calls = 0
     real_run = subprocess.run
 

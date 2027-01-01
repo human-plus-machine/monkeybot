@@ -1,5 +1,3 @@
-"""Startup connection warm-up uses the cached client and does not complete a chat."""
-
 from __future__ import annotations
 
 import asyncio
@@ -136,7 +134,6 @@ async def test_warm_swallows_probe_errors(monkeypatch: pytest.MonkeyPatch) -> No
 
 @pytest.mark.asyncio
 async def test_hung_models_list_does_not_block_warm(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A models list that never returns must not stall startup past the warm cap."""
     monkeypatch.setattr("monkeybot.providers._openai_compat._WARM_TIMEOUT_S", 0.05)
 
     async def _list(**_kwargs: Any) -> list[object]:

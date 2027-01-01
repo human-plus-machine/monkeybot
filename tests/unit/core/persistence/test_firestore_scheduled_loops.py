@@ -1,5 +1,3 @@
-"""Unit tests for scheduled-loop document mapping and Firestore claim races."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -280,7 +278,6 @@ async def test_firestore_defer_tick_rejects_invalid_interval(
 async def test_firestore_release_stale_skips_renewed_heartbeat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Query sees stale claimed_at; transactional re-check sees renewed lease."""
     _install_fake_transactional(monkeypatch)
     client = _FakeClient()
     _seed_in_flight(client, worker_id="worker-a", claimed_at_ms=1)
@@ -288,7 +285,6 @@ async def test_firestore_release_stale_skips_renewed_heartbeat(
 
     import monkeybot.core.persistence.firestore_scheduled_loops as mod
 
-    # now_ms = 100_000; cutoff = 99_000 → claimed_at_ms=1 matches the query.
     cutoff = 99_000
     monkeypatch.setattr(mod.time, "time", lambda: 100.0)
     client.get_in_txn_hooks["loop-1"] = lambda: client.docs["loop-1"].__setitem__(
@@ -333,9 +329,6 @@ def _seed_due(
 
 @pytest.mark.asyncio
 async def test_firestore_list_due_skips_malformed_doc() -> None:
-    """A single doc with an invalid interval_ms must not stall list_due for
-    every other loop (would otherwise raise inside the scheduler poll loop
-    before any due loop gets claimed)."""
     client = _FakeClient()
     _seed_due(client, "loop-good")
     _seed_due(client, "loop-bad", interval_ms=0)

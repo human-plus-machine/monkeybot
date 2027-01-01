@@ -1,10 +1,3 @@
-"""Disk persistence for eval suite runs and baselines.
-
-One JSON file per run under ``regression/t4/runs/`` (gitignored). Baselines are the same shape
-minus full turn text, committed under ``regression/t4/baselines/``. ``schema_version`` lets the
-report command evolve fields without breaking old baselines.
-"""
-
 from __future__ import annotations
 
 import json
@@ -21,14 +14,9 @@ BASELINES_DIR = Path(__file__).resolve().parent / "baselines"
 
 
 class TurnLog(BaseModel):
-    """Prompt/response pair kept in run files (gitignored) so a slip can be diffed to the
-    exact turn that caused it (``python -m regression.t4.diff``). Stripped from baselines."""
-
     input: str
     output: str
     duration_ms: int = 0
-    # ``TurnComplete`` events seen for this turn's request (T4-GW-01). ``None`` in run files
-    # written before the runner counted them; those turns are not checked.
     turn_completes: int | None = None
 
 
@@ -36,7 +24,7 @@ class ScenarioAggregate(BaseModel):
     scenario_id: str
     description: str = ""
     tags: list[str] = Field(default_factory=list)
-    status: str = "errored"  # passed | failed | errored
+    status: str = "errored"
     messages_count: int = 0
     quality_scores: dict[str, float] = Field(default_factory=dict)
     quality_reasons: dict[str, str] = Field(default_factory=dict)
@@ -109,9 +97,6 @@ def build_suite_aggregate(scenarios: list[ScenarioAggregate]) -> SuiteAggregate:
     errored = sum(1 for s in scenarios if s.status == "errored")
     latencies = sorted(s.latency_ms_total for s in scenarios)
     mean_latency = sum(latencies) / len(latencies) if latencies else 0.0
-    # Nearest-rank index, not a true percentile interpolation (e.g. ~86th rank on 7 scenarios).
-    # Fine for a 7-scenario smoke suite; switch to statistics.quantiles if a larger suite needs
-    # real interpolated percentiles.
     p95_latency = latencies[int(0.95 * (len(latencies) - 1))] if latencies else 0.0
     total_tokens = sum(s.input_tokens + s.output_tokens for s in scenarios)
     total_cost = sum(s.cost_usd for s in scenarios)
@@ -170,13 +155,11 @@ def baseline_from_run(record: RunRecord) -> BaselineFile:
         git_sha=record.git_sha,
         suite=record.suite,
         suite_aggregate=record.suite_aggregate,
-        # Baselines are committed; keep them aggregate-only (no turn text).
         scenarios=[s.model_copy(update={"turns": []}) for s in record.scenarios],
     )
 
 
 def git_metadata(repo_root: Path | None = None) -> dict[str, Any]:
-    """Best-effort ``git_sha`` / ``git_branch`` / ``dirty_worktree`` for the run record."""
     import subprocess
 
     cwd = str(repo_root) if repo_root else None

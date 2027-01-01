@@ -1,18 +1,3 @@
-"""Run several T4 suites at once, each on its own gateway.
-
-P5-02 writes baselines with ``--update-baseline``. P5-03's release-gate compare
-is the same command without that flag, so it checks the suites side by side
-instead of one after another. Trials inside one suite stay serial: they share
-that suite's gateway.
-
-Each suite gets a private agent home (config, memory, workspace, database) so
-it does not touch the home another suite is using. ``REGRESSION_AGENT_ROOT``
-points the trial runner's managed gateways at that same home.
-
-Smoke is omitted here when it is already running on the shared agent. Pass
-``--include-smoke`` to run it too.
-"""
-
 from __future__ import annotations
 
 import os
@@ -29,7 +14,6 @@ FIXTURE_MCP = REPO / "regression" / "fixtures" / "mcp" / "fixture_mcp_server.py"
 HOMES = Path("/tmp/p502/iso")
 LOGS = Path("/tmp/p502/parallel")
 
-# (home name, suite, --config, EVAL_VERIFIER_CONFIG filename or "")
 JOBS: tuple[tuple[str, str, str, str], ...] = (
     ("coding", "coding", "", ""),
     ("coding_hard", "coding_hard", "", ""),
@@ -49,12 +33,6 @@ def _link(src: Path, dest: Path) -> None:
 
 
 def prepare_home(name: str) -> Path:
-    """A private agent root at the same depth as ``regression/t4/agent``.
-
-    ``mcp.json`` reaches the fixture server through ``../../fixtures/...`` from
-    the real agent root. Homes live under ``/tmp`` and the copied ``mcp.json``
-    uses the absolute fixture path instead.
-    """
     home = HOMES / name
     config = home / "monkeybot_config"
     if config.exists():

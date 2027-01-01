@@ -1,11 +1,3 @@
-"""Conversation branches. Each branch is its own linear history thread.
-
-The root branch's thread is the session id itself. Other branches store a
-copied prefix under ``branch:{session_id}:{branch_id}``, which ``list_threads``
-hides. Copied rows keep their ``row_id``, so a branch locates where it left its
-parent by id, whatever compaction has done to either thread since.
-"""
-
 from __future__ import annotations
 
 import builtins
@@ -21,7 +13,6 @@ from monkeybot.core.persistence.thread_summary import BRANCH_THREAD_ID_PREFIX
 
 ROOT_BRANCH_ID = "root"
 
-# Stays under SQLite's bound-parameter limit.
 _IN_CHUNK = 500
 
 BRANCH_COLUMNS: tuple[str, ...] = (
@@ -38,14 +29,11 @@ BRANCH_COLUMNS: tuple[str, ...] = (
 
 
 def branch_thread_id(session_id: str, branch_id: str) -> str:
-    """History thread id for a non-root branch."""
     return f"{BRANCH_THREAD_ID_PREFIX}{session_id}:{branch_id}"
 
 
 @dataclass(frozen=True)
 class BranchRecord:
-    """One branch of a session's conversation tree."""
-
     branch_id: str
     session_id: str
     thread_id: str
@@ -75,11 +63,6 @@ def root_record(session_id: str, *, is_active: bool, now: int | None = None) -> 
 
 
 def implicit_root(first: BranchRecord) -> BranchRecord:
-    """Root row written alongside a session's first branch.
-
-    The root predates every branch, so it sorts first, and it was the active
-    branch until ``first`` was created.
-    """
     return replace(
         root_record(first.session_id, is_active=False, now=0),
         last_active_at=first.created_at,
@@ -87,7 +70,6 @@ def implicit_root(first: BranchRecord) -> BranchRecord:
 
 
 def record_from_mapping(row: Any) -> BranchRecord:
-    """Build a record from a row keyed by :data:`BRANCH_COLUMNS` names."""
     parent = row["parent_branch_id"]
     fork_row_id = row["fork_row_id"]
     op = row["op"]
@@ -106,38 +88,22 @@ def record_from_mapping(row: Any) -> BranchRecord:
 
 @runtime_checkable
 class BranchStore(Protocol):
-    """Durable branch lineage for one storage backend and agent scope."""
-
-    async def list(self, session_id: str) -> builtins.list[BranchRecord]:
-        """Every branch of ``session_id``, oldest first. Empty until the first branch."""
-        ...
+    async def list(self, session_id: str) -> builtins.list[BranchRecord]: ...
 
     async def get_active(self, session_id: str) -> BranchRecord | None: ...
 
-    async def create(self, record: BranchRecord) -> BranchRecord:
-        """Store ``record`` as the session's active branch, creating the root first."""
-        ...
+    async def create(self, record: BranchRecord) -> BranchRecord: ...
 
-    async def set_active(self, session_id: str, branch_id: str) -> BranchRecord | None:
-        """Make ``branch_id`` active. ``None`` if the session has no such branch."""
-        ...
+    async def set_active(self, session_id: str, branch_id: str) -> BranchRecord | None: ...
 
-    async def touch(self, session_id: str, branch_id: str) -> None:
-        """Bump ``last_active_at`` so the sidebar sorts the session by branch activity."""
-        ...
+    async def touch(self, session_id: str, branch_id: str) -> None: ...
 
-    async def active_non_root(self, session_ids: Sequence[str]) -> dict[str, BranchRecord]:
-        """Active branch per session, for sessions whose active branch is not the root."""
-        ...
+    async def active_non_root(self, session_ids: Sequence[str]) -> dict[str, BranchRecord]: ...
 
-    async def delete_session(self, session_id: str) -> builtins.list[BranchRecord]:
-        """Delete the session's branch rows and return them."""
-        ...
+    async def delete_session(self, session_id: str) -> builtins.list[BranchRecord]: ...
 
 
 class SQLiteBranchStore:
-    """SQLite-backed branch lineage."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,

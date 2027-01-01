@@ -1,5 +1,3 @@
-"""VerifierInspector read_only gate and request-scoped block expiry."""
-
 from __future__ import annotations
 
 from dataclasses import replace

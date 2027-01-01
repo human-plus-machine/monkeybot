@@ -1,5 +1,3 @@
-"""T1-SUB-01: the worker's real build_context omits parent-only tools."""
-
 from __future__ import annotations
 
 import io

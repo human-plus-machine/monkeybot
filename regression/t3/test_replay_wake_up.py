@@ -1,20 +1,3 @@
-"""T3-MEM-01: recorded ``load_index()`` lines for a palace snapshot match byte for byte.
-
-``regression/t3/memory/wake_up_snapshot.json`` holds a palace snapshot (identity text and
-drawers) and, for two settings of "share memory across chats", the lines that
-``MemorySubsystem.load_index()`` returned from a local run of a real MemPalace (Chroma)
-palace. No model and no network: the drawers are written with fixed vectors, so the
-embedder never loads.
-
-* Sharing on: the lines come from MemPalace's own ``MemoryStack`` over the Chroma
-  collection. Replay rebuilds that collection, so it needs the optional ``memory`` extra.
-* Sharing off: the lines come from ``format_thread_wake_up`` over the palace's drawers.
-  Replay feeds the snapshot's drawers to the real adapter, so it needs nothing optional.
-
-``--update-golden`` re-records the snapshot (refused when ``CI`` is set); without it, a fresh
-local run must equal the committed file.
-"""
-
 from __future__ import annotations
 
 import json
@@ -36,8 +19,6 @@ _SHARE_ENV = "MONKEYBOT_MEMORY_SHARE_THREADS"
 _VECTOR = [0.0] * 384
 
 _LONG = "L" + "o" * 260 + "ng drawer, cut at two hundred characters."
-# (id, content, wing, thread, filed_at). Two chats, one chat-less line, a second wing,
-# a multi-line line and a long one, so scoping, wing and snippet rules all show.
 _DRAWERS: list[tuple[str, str, str, str, str]] = [
     (
         "d1",
@@ -55,7 +36,6 @@ _DRAWERS: list[tuple[str, str, str, str, str]] = [
 
 @pytest.fixture(autouse=True)
 def _isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """MemPalace keeps its write locks under the home directory. Keep that in tmp."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.delenv("MONKEYBOT_WORKSPACE_ID", raising=False)
     monkeypatch.delenv(_SHARE_ENV, raising=False)
@@ -90,7 +70,6 @@ def _subsystem(palace: MemPalaceAdapter, tmp_path: Path) -> MemorySubsystem:
 def _chroma_palace(
     root: Path, drawers: list[dict[str, Any]], identity: str | None
 ) -> MemPalaceAdapter:
-    """A real MemPalace palace holding ``drawers``, written with fixed vectors."""
     pytest.importorskip("mempalace", reason="T3-MEM-01 sharing-on lines need the memory extra")
     root.mkdir(parents=True, exist_ok=True)
     if identity is not None:
@@ -107,8 +86,6 @@ def _chroma_palace(
 
 
 class _SnapshotPalace(MemPalaceAdapter):
-    """The real adapter, listing the snapshot's drawers instead of opening Chroma."""
-
     def __init__(self, root: Path, drawers: list[dict[str, Any]], identity: str) -> None:
         root.mkdir(parents=True, exist_ok=True)
         (root / "identity.txt").write_text(identity, encoding="utf-8")
@@ -197,7 +174,6 @@ async def test_the_recorded_scoping_differs_between_the_two_settings() -> None:
 
 
 async def _record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """One local run of a real MemPalace palace, read through ``load_index``."""
     drawers = [
         {"drawer_id": item[0], "content": item[1], "metadata": _metadata(item)} for item in _DRAWERS
     ]

@@ -1,5 +1,3 @@
-"""UTC time-bucket helpers for usage series (hour / day / week)."""
-
 from __future__ import annotations
 
 import time
@@ -10,12 +8,10 @@ from monkeybot.core.llm.usage import UsageGranularity
 
 VALID_GRANULARITIES: frozenset[str] = frozenset(get_args(UsageGranularity))
 
-# Maximum ``since`` window for ``bucket=hour`` (168 buckets per model).
 HOUR_BUCKET_MAX_LOOKBACK_MS = 7 * 24 * 60 * 60 * 1000
 
 
 def coerce_granularity(raw: str | None) -> UsageGranularity:
-    """Return a valid granularity, defaulting empty/None to ``day``."""
     if raw is None or raw == "":
         return "day"
     if raw in VALID_GRANULARITIES:
@@ -29,7 +25,6 @@ def validate_hour_bucket_window(
     *,
     now_ms: int | None = None,
 ) -> None:
-    """Reject hour-bucket requests without ``since`` or with an oversized window."""
     if granularity != "hour":
         return
     if since_ms is None:
@@ -40,7 +35,6 @@ def validate_hour_bucket_window(
 
 
 def utc_bucket_key(created_at_ms: int, granularity: UsageGranularity) -> str:
-    """Format a UTC timestamp into a sortable bucket key."""
     dt = datetime.fromtimestamp(created_at_ms / 1000.0, tz=UTC)
     if granularity == "hour":
         return dt.strftime("%Y-%m-%dT%H")
@@ -51,7 +45,6 @@ def utc_bucket_key(created_at_ms: int, granularity: UsageGranularity) -> str:
 
 
 def sqlite_bucket_sql(granularity: UsageGranularity) -> str:
-    """SQLite expression producing the same keys as :func:`utc_bucket_key`."""
     epoch = "created_at / 1000.0"
     if granularity == "hour":
         return f"strftime('%Y-%m-%dT%H', {epoch}, 'unixepoch')"
@@ -64,11 +57,6 @@ def sqlite_bucket_sql(granularity: UsageGranularity) -> str:
 
 
 def postgres_bucket_sql(granularity: UsageGranularity) -> str:
-    """Postgres expression intended to match :func:`utc_bucket_key`.
-
-    Format strings are pinned in ``tests/unit/core/persistence/test_usage.py``; SQLite behavioural
-    tests cover runtime parity for the SQLite path.
-    """
     utc = "(to_timestamp(created_at / 1000.0) AT TIME ZONE 'UTC')"
     if granularity == "hour":
         return f"to_char({utc}, 'YYYY-MM-DD\"T\"HH24')"

@@ -1,5 +1,3 @@
-"""Unit tests for monkeybot.core.persistence.transcript."""
-
 from __future__ import annotations
 
 import json
@@ -57,7 +55,6 @@ async def test_ensure_manifest_is_idempotent(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_manifest_not_rewritten_across_new_writer_instances(tmp_path: Path) -> None:
-    """Manifest is line 1 only; a second writer for the same session must not duplicate it."""
     w1 = TranscriptWriter("sess-1", workspace_root=tmp_path)
     await w1.ensure_manifest(model="gpt-5")
 
@@ -201,7 +198,6 @@ async def test_file_created_under_dot_monkeybot_transcripts(tmp_path: Path) -> N
 
 @pytest.mark.asyncio
 async def test_transcript_path_sanitizes_session_id(tmp_path: Path) -> None:
-    """Path traversal in session_id must not escape the transcripts directory."""
     malicious = "../../../../tmp/pwned"
     writer = TranscriptWriter(malicious, workspace_root=tmp_path)
     await writer.ensure_manifest(model="gpt-5")
@@ -217,7 +213,6 @@ async def test_transcript_path_sanitizes_session_id(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_transcript_reuses_legacy_glob_session_dir(tmp_path: Path) -> None:
-    """Pre-sanitization transcript folders must still be found after glob rewrite."""
     transcripts = tmp_path / ".monkeybot" / "transcripts"
     legacy = transcripts / "20260101T000000Z_sess*1"
     legacy.mkdir(parents=True)
@@ -238,7 +233,6 @@ async def test_second_writer_reuses_existing_session_dir(tmp_path: Path) -> None
 
 @pytest.mark.asyncio
 async def test_second_writer_continues_seq_from_existing_file(tmp_path: Path) -> None:
-    """Resumed writers must not emit duplicate seq evidence pointers."""
     w1 = TranscriptWriter("sess-reuse", workspace_root=tmp_path)
     await w1.ensure_manifest(model="gpt-5")
     await w1.write_user_message(request_id="r1", content="hello")
@@ -258,7 +252,6 @@ async def test_second_writer_continues_seq_from_existing_file(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_manifest_documents_every_pointer_the_writer_emits(tmp_path: Path) -> None:
-    """A reviewing agent opening the file cold must be able to resolve the stubs."""
     writer = TranscriptWriter("sess-format", workspace_root=tmp_path)
     await writer.ensure_manifest(model="gpt-5")
 
@@ -381,7 +374,6 @@ async def test_system_message_points_at_system_prompt_snapshot(tmp_path: Path) -
 
     lines = _read_lines(writer.path)
     snap = lines[0]
-    # Stubbing is per block, so the original message shape survives replay.
     assert lines[1]["messages"][0] == {
         "role": "system",
         "content": [{"type": "text", "text_seq": snap["seq"], "chars": len(prompt)}],
@@ -393,7 +385,6 @@ async def test_system_message_points_at_system_prompt_snapshot(tmp_path: Path) -
 async def test_context_tail_points_at_its_event_and_stays_out_of_the_message(
     tmp_path: Path,
 ) -> None:
-    """The tail is a per-call field, not a block later calls would still be sending."""
     writer = TranscriptWriter("sess-scu", workspace_root=tmp_path)
     injected = "## System context update\n" + "\n".join(f"fact {i}" for i in range(60))
     await writer.write_event(
@@ -439,7 +430,6 @@ async def test_context_tail_points_at_its_event_and_stays_out_of_the_message(
 
 @pytest.mark.asyncio
 async def test_replayed_message_points_at_earlier_request(tmp_path: Path) -> None:
-    """A new user turn replays history at offset 0; bodies are written once."""
     writer = TranscriptWriter("sess-replay", workspace_root=tmp_path)
     reply = {"role": "assistant", "content": [{"type": "text", "text": "x" * 500}]}
     await writer.write_provider_request(
@@ -465,7 +455,6 @@ async def test_replayed_message_points_at_earlier_request(tmp_path: Path) -> Non
         "content_index": 1,
         "chars": len(json.dumps(reply["content"], ensure_ascii=False)),
     }
-    # Short bodies stay inline — a pointer would cost more than the text.
     assert second["messages"][0]["content"] == "hi"
     assert second["messages"][2]["content"] == "more"
 
@@ -474,7 +463,6 @@ async def test_replayed_message_points_at_earlier_request(tmp_path: Path) -> Non
 async def test_tool_call_result_must_be_written_before_provider_request_stub(
     tmp_path: Path,
 ) -> None:
-    """Stubbing is reference-based: the result record must already be in this file."""
     writer = TranscriptWriter("sess-order", workspace_root=tmp_path)
     messages = [
         {
@@ -596,7 +584,6 @@ async def test_snapshot_sections_remain_when_the_text_is_unchanged(tmp_path: Pat
 
 @pytest.mark.asyncio
 async def test_text_seq_points_at_anchor_not_changed_false_stub(tmp_path: Path) -> None:
-    """text_seq must cite a record that still has a ``text`` field."""
     writer = TranscriptWriter("sess-text-seq-anchor", workspace_root=tmp_path)
     prompt = "# Identity\n" + "\n".join(f"rule {i}" for i in range(100))
     await writer.write_event(SystemPromptSnapshot(request_id="r1", inner_turn=1, text=prompt))
@@ -638,7 +625,6 @@ async def test_drifting_system_prompt_written_as_diff_against_anchor(tmp_path: P
 
 
 def _apply_unified_diff(base: str, diff: list[str]) -> str:
-    """Minimal unified-diff applier — what a reviewing agent does with ``base_seq``."""
     base_lines = base.split("\n")
     out: list[str] = []
     cursor = 0
@@ -662,10 +648,8 @@ def _apply_unified_diff(base: str, diff: list[str]) -> str:
 
 @pytest.mark.asyncio
 async def test_system_prompt_diff_reconstructs_original_text(tmp_path: Path) -> None:
-    """The transcript stays replay-grade: every stub resolves to the exact bytes."""
     writer = TranscriptWriter("sess-rebuild", workspace_root=tmp_path)
     body = "\n".join(f"line {i}" for i in range(200))
-    # Real system prompts end with a newline, which ``str.splitlines`` would drop.
     texts = [
         f"# Agent\n\n{body}\n\n## Current request\nfirst\n",
         f"# Agent\n\n{body}\n\n## Current request\nsecond\n",

@@ -1,10 +1,3 @@
-"""MCP Skills Extension (``io.modelcontextprotocol/skills``, SEP-2640) client helpers.
-
-Parses ``skills/list`` and ``skills/get`` manifests, checks server capability
-negotiation, and verifies SHA-256 digests when reading skill files via
-``resources/read``.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -37,7 +30,6 @@ _RAW_DICT_ADAPTER: TypeAdapter[dict[str, Any]] = TypeAdapter(dict[str, Any])
 
 
 def server_supports_skills(server_capabilities: Any) -> bool:
-    """True when ``server_capabilities`` advertises ``io.modelcontextprotocol/skills``."""
     if server_capabilities is None:
         return False
     extensions = getattr(server_capabilities, "extensions", None)
@@ -73,7 +65,6 @@ def _parse_skill_file(raw: Any) -> MCPSkillFile | None:
 
 
 def parse_skill_entry(server_name: str, raw: Any) -> MCPSkillEntry | None:
-    """Parse one skill entry from a ``skills/list`` or ``skills/get`` response."""
     if not isinstance(raw, Mapping):
         return None
     name = raw.get("name")
@@ -101,7 +92,6 @@ def parse_skill_entry(server_name: str, raw: Any) -> MCPSkillEntry | None:
 
 
 def parse_skills_list_response(server_name: str, payload: Any) -> list[MCPSkillEntry]:
-    """Parse ``skills/list`` payload into deterministically sorted :class:`MCPSkillEntry` rows."""
     if isinstance(payload, BaseModel):
         payload = payload.model_dump(mode="json", by_alias=True, exclude_none=True)
     if not isinstance(payload, Mapping):
@@ -119,7 +109,6 @@ def parse_skills_list_response(server_name: str, payload: Any) -> list[MCPSkillE
 
 
 def parse_skills_get_response(server_name: str, payload: Any) -> MCPSkillEntry | None:
-    """Parse ``skills/get`` payload into a single :class:`MCPSkillEntry`."""
     if isinstance(payload, BaseModel):
         payload = payload.model_dump(mode="json", by_alias=True, exclude_none=True)
     if not isinstance(payload, Mapping):
@@ -135,10 +124,6 @@ def verify_skill_digest(
     server_name: str,
     uri: str,
 ) -> None:
-    """Validate ``sha256:<hex>`` digest when declared in the skill manifest.
-
-    Raises ``ValueError`` on mismatch so callers can convert it to a diagnostic error.
-    """
     if not expected_digest:
         return
     normalized = expected_digest.strip().lower()
@@ -155,7 +140,6 @@ def verify_skill_digest(
 
 
 def skill_entry_file(skill: MCPSkillEntry, rel_path: str = "SKILL.md") -> MCPSkillFile | None:
-    """Return the manifest entry for ``rel_path`` (default ``SKILL.md``), or the first file."""
     target = rel_path.strip().lower()
     for f in skill.files:
         if f.path.strip().lower() == target:
@@ -164,8 +148,6 @@ def skill_entry_file(skill: MCPSkillEntry, rel_path: str = "SKILL.md") -> MCPSki
 
 
 async def fetch_session_skills(session: Any, server_name: str) -> list[MCPSkillEntry]:
-    """Call ``skills/list`` on a connected MCP session using ``io.modelcontextprotocol/skills``."""
-    # Test doubles may expose a direct ``list_skills`` coroutine.
     direct = getattr(session, "list_skills", None)
     if callable(direct):
         raw = await direct()
@@ -195,7 +177,6 @@ async def fetch_session_skills(session: Any, server_name: str) -> list[MCPSkillE
 
 
 async def fetch_session_skill(session: Any, server_name: str, uri: str) -> MCPSkillEntry | None:
-    """Call ``skills/get`` for one skill URI on a connected MCP session."""
     direct = getattr(session, "get_skill", None)
     if callable(direct):
         raw = await direct(uri)
@@ -225,7 +206,6 @@ async def fetch_session_skill(session: Any, server_name: str, uri: str) -> MCPSk
 
 
 def serialize_skill_entry(skill: MCPSkillEntry) -> dict[str, Any]:
-    """JSON-serializable summary of an MCP skill entry."""
     return {
         "server": skill.server,
         "name": skill.name,

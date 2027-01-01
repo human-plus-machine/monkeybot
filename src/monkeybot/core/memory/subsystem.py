@@ -1,5 +1,3 @@
-"""MemPalace memory subsystem: wake-up, L2 recall, and outbox writer."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,19 +28,13 @@ from monkeybot.core.memory.writer import MemoryWriter
 logger = logging.getLogger(__name__)
 
 
-class MemoryConfigurationError(RuntimeError):
-    """Operator-facing misconfiguration; the process must not start without memory."""
+class MemoryConfigurationError(RuntimeError): ...
 
 
 _SHARE_OFF = frozenset({"0", "false", "no", "off"})
 
 
 def _share_across_threads() -> bool:
-    """Chats in one project share saved lines unless the switch is explicitly off.
-
-    Unset, ``1``, ``true``, ``yes``, and ``on`` share. ``0``, ``false``, ``no``,
-    and ``off`` keep each chat's lines in that chat.
-    """
     raw = os.environ.get("MONKEYBOT_MEMORY_SHARE_THREADS", "").strip().lower()
     return raw not in _SHARE_OFF
 
@@ -65,8 +57,6 @@ def _shared_outbox_backend(storage: Any) -> bool:
 
 
 class MemorySubsystem:
-    """Owns the per-agent MemPalace root, durable outbox, and writer."""
-
     def __init__(
         self,
         *,
@@ -279,11 +269,6 @@ class MemorySubsystem:
         await self._start_writer()
 
     async def load_index(self, thread_id: str | None = None) -> list[str]:
-        """L0+L1 wake-up lines for the system prompt.
-
-        When chats are not shared, ``thread_id`` drops every other chat's drawers
-        from the briefing. Sharing on ignores ``thread_id`` and lists the wing.
-        """
         await self.wait_until_ready()
         timer = Timer()
         wing = conversation_wing(workspace_id_from_env())

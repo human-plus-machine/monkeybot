@@ -8,6 +8,14 @@ repos:
         files: \.py$
         pass_filenames: true
 
+      - id: check-comments
+        name: check comments
+        entry: uv run --no-sync python scripts/check_comments.py
+        language: system
+        files: \.py$
+        exclude: ^regression/fixtures/workspaces/
+        pass_filenames: true
+
       - id: mypy
         name: mypy (src/monkeybot)
         entry: uv run --no-sync mypy src/monkeybot

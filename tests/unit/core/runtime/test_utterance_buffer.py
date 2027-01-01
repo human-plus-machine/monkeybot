@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.runtime.utterance_buffer``."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.realtime_provider import AudioFormat, RealtimeToolCall
@@ -60,7 +58,6 @@ class TestUtteranceBuffer:
         buf.add_assistant_tool_call(
             RealtimeToolCall(call_id="c1", name="read_file", args={"path": "x"})
         )
-        # User barges in before the tool is dispatched.
         buf.add_user_text(" never mind, what about")
         buf.add_user_text(" something else")
         spoken = buf.interrupt()
@@ -91,7 +88,6 @@ class TestUtteranceBuffer:
         buf.apply_final_user_transcript("hello from speech")
         assert buf.current_user_text() == "hello from speech"
         assert buf.consume_user_text_for_commit() == "hello from speech"
-        # Second assistant boundary must not re-commit the same utterance.
         assert buf.consume_user_text_for_commit() == ""
 
     def test_consume_user_text_for_commit_is_once_per_utterance(self) -> None:
@@ -105,12 +101,6 @@ class TestUtteranceBuffer:
         assert buf.consume_user_text_for_commit() == "next turn"
 
     def test_typed_text_tool_then_prose_commits_user_once(self) -> None:
-        """Typed turns must finalize before assistant tool/prose boundaries.
-
-        Without mark_user_turn_boundary(), in_user_turn stays true and
-        consume_user_text_for_commit() re-returns the same text on every
-        assistant boundary (tool-call then follow-up prose).
-        """
         buf = UtteranceBuffer()
         buf.add_user_text("list files in workspace")
         buf.mark_user_turn_boundary()
@@ -126,7 +116,6 @@ class TestUtteranceBuffer:
         buf.add_assistant_text("Here are the files.")
         prose_turn = buf.mark_assistant_turn_boundary()
         assert prose_turn.text == "Here are the files."
-        # Second boundary must not re-commit the typed user utterance.
         assert buf.consume_user_text_for_commit() == ""
 
     def test_empty_consume_allows_late_transcript(self) -> None:

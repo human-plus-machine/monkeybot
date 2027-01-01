@@ -1,5 +1,3 @@
-"""T1-CFG-01..06. Config precedence, tiers, retired sections, validation, aliases, paths."""
-
 from __future__ import annotations
 
 import os
@@ -78,7 +76,6 @@ def _apply_case(root: Path, case: dict[str, Any], monkeypatch: pytest.MonkeyPatc
 
 @pytest.mark.case("T1-CFG-01")
 def test_precedence_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Env beats YAML and includes; includes beat the base file; model.* is YAML-only."""
     document = yaml.safe_load(_TABLE.read_text(encoding="utf-8"))
     cases = document["cases"]
     assert cases, "config precedence table is empty"
@@ -105,7 +102,6 @@ def test_precedence_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 @pytest.mark.case("T1-CFG-02")
 def test_every_env_key_has_one_tier() -> None:
-    """Every ENV_MAP key maps to exactly one ConfigTier."""
     env_names = list(ENV_MAP.values())
     assert len(env_names) == len(set(env_names))
     assert set(env_names) == set(ENV_SPEC)
@@ -122,7 +118,6 @@ def test_retired_sections_warned_and_ignored(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """knowledge: and context_curation: are warned once and do not become settings."""
     monkeypatch.chdir(tmp_path)
     cfg = tmp_path / "monkeybot_config"
     cfg.mkdir()
@@ -147,7 +142,6 @@ def test_retired_sections_warned_and_ignored(
 
 @pytest.mark.case("T1-CFG-04")
 def test_memory_backend_s3_rejected() -> None:
-    """memory.backend: s3 is rejected by YAML validation."""
     with pytest.raises(ConfigError, match="memory.backend"):
         validate_monkeybot_yaml_doc({"memory": {"backend": "s3"}, "model": {"provider": "fake"}})
 
@@ -155,14 +149,12 @@ def test_memory_backend_s3_rejected() -> None:
 @pytest.mark.case("T1-CFG-04")
 @pytest.mark.parametrize("provider", ["not-a-real-provider", "azure_openai"])
 def test_unknown_provider_ids_rejected(provider: str) -> None:
-    """Unknown model.provider ids are rejected."""
     with pytest.raises(ConfigError, match="not supported"):
         validate_monkeybot_yaml_doc({"model": {"provider": provider}})
 
 
 @pytest.mark.case("T1-CFG-04")
 def test_model_provider_fake_rejected_by_get_provider_config() -> None:
-    """MODEL_PROVIDER=fake is rejected by get_provider_config."""
     with pytest.raises(ValueError, match="MODEL_PROVIDER=fake"):
         get_provider_config(provider="fake")
 
@@ -178,13 +170,11 @@ def test_model_provider_fake_rejected_by_get_provider_config() -> None:
     ],
 )
 def test_provider_aliases(alias: str, canonical: str) -> None:
-    """YAML provider aliases normalize to the canonical provider id."""
     assert normalize_model_provider(alias) == canonical
 
 
 @pytest.mark.case("T1-CFG-06")
 def test_relative_paths_anchor_agent_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """sqlite:///x.db and a memory URI resolve against the agent root, not the cwd."""
     agent_root = tmp_path / "agent"
     agent_root.mkdir()
     elsewhere = tmp_path / "elsewhere"

@@ -1,5 +1,3 @@
-"""Tests for hook settlement barrier (P1.2)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +53,6 @@ async def test_drain_settlement_timeout_logs_without_raising(
 
 @pytest.mark.asyncio
 async def test_turn_complete_waits_for_post_tool_settlement() -> None:
-    """POST_TOOL side effects finish before TurnComplete is yielded."""
     order: list[str] = []
     mgr = HookManager()
 

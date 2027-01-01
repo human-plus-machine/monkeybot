@@ -1,5 +1,3 @@
-"""Background command jobs: registry, terminal, sandbox, and tool handlers."""
-
 from __future__ import annotations
 
 import json
@@ -92,8 +90,7 @@ def test_registry_cap_and_cursor(tmp_path: Path) -> None:
 
 def test_read_log_from_pages_without_splitting_utf8(tmp_path: Path) -> None:
     path = tmp_path / "log.txt"
-    path.write_bytes(("a" + "é" * 4).encode("utf-8"))  # 1 + 4*2 bytes
-    # 4-byte window ends mid-character: the cursor stops before the partial "é".
+    path.write_bytes(("a" + "é" * 4).encode("utf-8"))
     text, cursor = read_log_from(path, 0, max_bytes=4)
     assert text == "aé"
     assert cursor == 3
@@ -124,7 +121,6 @@ def test_read_log_from_clamps_cursor_and_missing_file(tmp_path: Path) -> None:
 
 
 def test_executors_implement_background_protocol() -> None:
-    """SF adapter overrides must match this surface (see command_executor.py)."""
     required = (
         "execute",
         "start_background",
@@ -240,7 +236,6 @@ async def test_terminal_background_ceiling_message(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_sandbox_background_launch_complete_stays_running(tmp_path: Path) -> None:
-    """A background ``execution_complete`` means the process started, not that it exited."""
     execution = MagicMock()
     execution.id = "exec-bg"
     execution.exit_code = None
@@ -357,7 +352,6 @@ async def test_sandbox_background_poll_renew_and_lost_status(tmp_path: Path) -> 
     with patch.dict(sys.modules, _opensandbox_sys_modules(opened)):
         job = await running.start_background("python3", ["-c", "print(1)"], log_dir=tmp_path)
         stopped = await running.get_status(job.job_id)
-        # Unknown status: the remote process is interrupted, not left running.
         assert stopped.status is JobStatus.KILLED
         assert "status endpoint missing" in (stopped.error or "")
         sandbox.commands.interrupt.assert_awaited_with("exec-1")
@@ -681,7 +675,6 @@ async def test_run_command_background_argument_errors(
     assert not_bool.error is not None
     assert "background must be a boolean" in not_bool.error
 
-    # An injected terminal without start_background gets a tool error, not AttributeError.
     executor._terminal = SimpleNamespace()  # type: ignore[assignment]
     unsupported = await executor.execute(
         call=ToolCall(
@@ -719,7 +712,6 @@ async def test_turn_guard_nudges_then_allows_finish() -> None:
 
         def running_background_jobs(self) -> list[SimpleNamespace]:
             self.calls += 1
-            # Call 1: pre-stream check; call 2: the turn-end check that nudges.
             if self.calls > 2:
                 return []
             return [SimpleNamespace(job_id="job1", command="python3 build")]
@@ -749,7 +741,6 @@ async def test_turn_guard_nudges_then_allows_finish() -> None:
     assert "await_command" in blob
     assert "job1" in blob
     assert not any(isinstance(event, Error) and "kills them" in event.error for event in events)
-    # The blocked "started" reply never reaches the client; only the real answer does.
     streamed = "".join(e.delta for e in events if isinstance(e, AssistantDelta))
     assert streamed == "build finished"
     assert any(isinstance(event, TurnComplete) for event in events)
@@ -795,6 +786,5 @@ async def test_turn_guard_fails_closed_when_job_check_raises() -> None:
         for i, event in enumerate(events)
         if isinstance(event, Error) and event.error == jobs_check_failed_error()
     )
-    # Held text is released before the error so the user still sees the reply.
     assert "AssistantDelta" in kinds[:error_at]
     assert any(isinstance(event, TurnComplete) for event in events)

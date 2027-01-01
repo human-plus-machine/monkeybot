@@ -1,9 +1,3 @@
-"""Branch store and branch-related history contract, run against every backend.
-
-SQLite always runs. Postgres runs when ``MONKEYBOT_TEST_POSTGRES_URL`` is set;
-Firestore runs when ``FIRESTORE_EMULATOR_HOST`` is set.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -112,8 +106,6 @@ async def test_branch_store_contract(backend: Any) -> None:
 async def test_concurrent_creates_leave_one_active(backend: Any) -> None:
     store = backend.branches()
     session = f"s-{uuid.uuid4().hex}"
-    # Routes serialize ops with the turn lock; this checks that contention
-    # never commits two active branches. Firestore may abort some attempts.
     results = await asyncio.gather(
         *(store.create(_record(session, f"b{i}")) for i in range(4)), return_exceptions=True
     )

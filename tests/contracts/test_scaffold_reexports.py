@@ -1,5 +1,3 @@
-"""T1-OPS-01. monkeybot.scaffold re-exports names that exist on monkeybot_cli.scaffold."""
-
 from __future__ import annotations
 
 import ast
@@ -12,11 +10,6 @@ import monkeybot
 
 
 def _shim_exports() -> list[str]:
-    """Names ``monkeybot.scaffold`` re-exports, read without executing the import.
-
-    Importing the shim raises when a listed name is missing, which would hide the
-    missing name behind a "CLI not installed" error. The contract is the name list.
-    """
     path = Path(monkeybot.__file__).resolve().parent / "scaffold" / "__init__.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
     for node in tree.body:
@@ -33,7 +26,6 @@ def _shim_exports() -> list[str]:
 
 @pytest.mark.case("T1-OPS-01")
 def test_scaffold_reexports_exist_on_cli() -> None:
-    """Every name monkeybot.scaffold re-exports exists on monkeybot_cli.scaffold."""
     names = _shim_exports()
     assert names
     missing = [name for name in names if not hasattr(cli, name)]

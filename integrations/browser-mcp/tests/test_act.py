@@ -1,5 +1,3 @@
-"""Unit tests for browser_act validation, stop-on-error, and shared do_* helpers."""
-
 from __future__ import annotations
 
 import json
@@ -120,7 +118,6 @@ def test_act_stop_on_error_returns_completed_and_observation() -> None:
 
 
 def test_act_goto_opens_tab_when_page_info_has_no_page() -> None:
-    """Empty in-app browser must not abort act/goto."""
     helpers = MagicMock()
     helpers.list_tabs.return_value = []
     helpers.current_tab.return_value = None

@@ -7,6 +7,7 @@ local agent under ``~/.monkeybot/agents/``.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import shutil
@@ -40,7 +41,6 @@ def _monkeybot_home() -> Path:
 
 
 def discover_local_agent_roots(*, include: Path | None = None) -> list[Path]:
-    """Return agent roots that look like monkeybot agents (have monkeybot_config/)."""
     roots: list[Path] = []
     seen: set[Path] = set()
 
@@ -95,7 +95,6 @@ def _rewrite_text_file(path: Path, replacements: tuple[tuple[str, str], ...]) ->
 
 
 def _is_scaffold_only(dest: Path) -> bool:
-    """True when ``dest`` only has ensure_memory scaffold (no real notes)."""
     if not dest.is_dir():
         return False
     try:
@@ -107,7 +106,6 @@ def _is_scaffold_only(dest: Path) -> bool:
                 continue
             if rel == "INDEX.md":
                 continue
-            # Any other file (a real note under typed folders, raw logs, etc.)
             return False
         return True
     except OSError:
@@ -115,15 +113,12 @@ def _is_scaffold_only(dest: Path) -> bool:
 
 
 def _merge_legacy_into_dest(legacy: Path, dest: Path) -> None:
-    """Copy missing files from legacy into dest, then remove legacy."""
     for src in legacy.rglob("*"):
         if not src.is_file():
             continue
         rel = src.relative_to(legacy)
         target = dest / rel
         if target.exists():
-            # Prefer legacy note content over empty scaffold INDEX when both exist
-            # only if dest file is a scaffold placeholder INDEX with no entries.
             if rel.as_posix() == "INDEX.md":
                 try:
                     dest_text = target.read_text(encoding="utf-8")
@@ -139,12 +134,10 @@ def _merge_legacy_into_dest(legacy: Path, dest: Path) -> None:
 
 
 def _acquire_migrate_lock(agent_root: Path) -> Path | None:
-    """Exclusive lock file; returns lock path or None if another migrator holds it."""
     lock_path = agent_root / _LOCK_NAME
     try:
         fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
     except FileExistsError:
-        # Stale lock older than 5 minutes → steal; else skip.
         try:
             age = time.time() - lock_path.stat().st_mtime
         except OSError:
@@ -176,7 +169,6 @@ def _release_migrate_lock(lock_path: Path | None) -> None:
 
 
 def _move_legacy_memory_dir(agent_root: Path) -> str | None:
-    """Move ``data/memory`` → ``memory``. Returns action label or None."""
     legacy = (agent_root / _LEGACY_REL).resolve()
     dest = (agent_root / _CANONICAL_REL).resolve()
     if not legacy.is_dir():
@@ -193,7 +185,6 @@ def _move_legacy_memory_dir(agent_root: Path) -> str | None:
         return "skipped_locked"
 
     try:
-        # Re-check under lock (TOCTOU).
         if not legacy.is_dir():
             return None
         if dest.exists():
@@ -249,7 +240,6 @@ def _move_legacy_memory_dir(agent_root: Path) -> str | None:
 
 
 def migrate_agent_memory_layout(agent_root: Path) -> dict[str, Any]:
-    """Migrate one agent root. Idempotent."""
     root = agent_root.expanduser().resolve()
     result: dict[str, Any] = {
         "agent_root": str(root),
@@ -293,12 +283,6 @@ def migrate_agent_memory_layout(agent_root: Path) -> dict[str, Any]:
 def migrate_all_local_agent_memory_layouts(
     *, include: Path | None = None, migrate_all: bool | None = None
 ) -> list[dict[str, Any]]:
-    """Migrate agents.
-
-    When ``migrate_all`` is false (default unless ``MONKEYBOT_MIGRATE_ALL_AGENTS=1``),
-    only ``include`` is migrated — avoids concurrent Mac/CLI/gateway touching every
-    agent under ``~/.monkeybot/agents/``.
-    """
     if migrate_all is None:
         migrate_all = os.environ.get("MONKEYBOT_MIGRATE_ALL_AGENTS", "").strip() in (
             "1",
@@ -311,8 +295,6 @@ def migrate_all_local_agent_memory_layouts(
         if migrate_all
         else ([include.expanduser().resolve()] if include is not None else [])
     )
-    # When migrate_all is false but include lacks monkeybot_config, still try it
-    # if it looks like an agent root (has data/memory or memory).
     if not migrate_all and include is not None:
         root = include.expanduser().resolve()
         if root not in roots:
@@ -345,12 +327,6 @@ def migrate_all_local_agent_memory_layouts(
 
 
 def migrate_host_memory_volume(legacy: Path | str, dest: Path | str) -> dict[str, Any]:
-    """Migrate an absolute host memory dir (docker-compose upgrade path).
-
-    When ``legacy`` exists and ``dest`` is missing or empty, move legacy contents
-    into ``dest``. Used by the sandbox compose entrypoint so upgrades do not
-    orphan ``/tmp/monkeybot-data/memory``.
-    """
     legacy_path = Path(legacy).expanduser()
     dest_path = Path(dest).expanduser()
     result: dict[str, Any] = {
@@ -384,11 +360,8 @@ def migrate_host_memory_volume(legacy: Path | str, dest: Path | str) -> dict[str
         for item in legacy_path.iterdir():
             target = dest_path / item.name
             shutil.move(str(item), str(target))
-        try:
+        with contextlib.suppress(OSError):
             legacy_path.rmdir()
-        except OSError:
-            # Non-empty leftovers (e.g. stuck file) — leave for operator.
-            pass
     except OSError as exc:
         logger.warning("Failed host memory migrate %s → %s: %r", legacy_path, dest_path, exc)
         result["action"] = "move_failed"
@@ -401,7 +374,6 @@ def migrate_host_memory_volume(legacy: Path | str, dest: Path | str) -> dict[str
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI for docker-compose host volume migration."""
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)

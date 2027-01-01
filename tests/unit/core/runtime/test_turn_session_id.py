@@ -1,5 +1,3 @@
-"""A turn whose history thread differs from its chat session (a conversation branch)."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence

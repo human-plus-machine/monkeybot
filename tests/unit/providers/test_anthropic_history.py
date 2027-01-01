@@ -1,5 +1,3 @@
-"""Unit tests for Anthropic message conversion (typed ContentBlock → API shape)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

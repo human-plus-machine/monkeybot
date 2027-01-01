@@ -1,9 +1,3 @@
-"""In-memory repair for broken tool-call turns before provider replay.
-
-Repairs are applied on every harness turn after ``history.load()`` and are never
-persisted. Structured warnings are logged for Langfuse / log aggregation.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -188,16 +182,6 @@ def _settle_user_message(
     request_by_id: dict[str, ToolRequest],
     answered: set[str],
 ) -> tuple[Message | None, list[ToolResponse]]:
-    """Pair ``user_msg`` with the immediately previous assistant's tool requests.
-
-    A response matches only when its id is in ``request_by_id``. A repeated id in
-    this message is dropped. A response whose id was already answered by an
-    earlier turn, and is not one of these requests, is dropped. Anything else
-    is an orphan and is returned so the caller can synthesize a request.
-
-    Missing request ids get a synthetic error result. Returns ``None`` when the
-    message would be empty.
-    """
     kept: list[ContentBlock] = []
     orphans: list[ToolResponse] = []
     seen: set[str] = set()
@@ -237,11 +221,6 @@ def _settle_user_message(
 
 
 def repair_tool_turn_integrity(messages: Sequence[Message]) -> list[Message]:
-    """Return a copy of ``messages`` with tool-turn structural issues synthesized away.
-
-    A tool result pairs only with a request in the immediately previous assistant
-    message. A second result for an id that already has one is dropped.
-    """
     if not messages:
         return []
 

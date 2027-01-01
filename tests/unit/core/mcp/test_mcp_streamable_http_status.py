@@ -1,10 +1,3 @@
-"""Streamable HTTP connect must fail fast when initialize returns an HTTP error.
-
-A 401/403/5xx is raised on the SDK's background POST task. That cancels the
-session owner; the status shows up only when the owner's stack closes. The
-connect call has to surface that status instead of waiting out the read timeout.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,8 +24,6 @@ async def _serve(status: int, reason: str, *, stall: bool = False) -> tuple[asyn
             await asyncio.wait_for(reader.read(65536), 2)
         try:
             if stall:
-                # Stay open until the client aborts. A fixed sleep would pin
-                # server.wait_closed after the connect task is cancelled.
                 await reader.read(1)
                 return
             writer.write(_http_response(status, reason, b'{"message":"no"}'))
@@ -84,7 +75,6 @@ async def test_http_error_on_initialize_fails_the_connect(status: int, reason: s
 
 @pytest.mark.asyncio
 async def test_http_404_on_initialize_is_session_terminated() -> None:
-    """404 on initialize (no session yet) maps to Not Found in mcp 2.x."""
     server, port = await _serve(404, "Not Found")
     client = MCPClient()
     try:

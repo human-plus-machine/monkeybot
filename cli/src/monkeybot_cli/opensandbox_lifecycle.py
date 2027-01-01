@@ -1,5 +1,3 @@
-"""Start OpenSandbox server for ``monkeybot chat`` when sandbox is enabled in config."""
-
 from __future__ import annotations
 
 import hashlib
@@ -13,7 +11,6 @@ import httpx
 
 _DEFAULT_SERVER_IMAGE = "opensandbox/server:latest"
 _DEFAULT_CONTAINER = "monkeybot-opensandbox"
-# Docker Desktop / first image pull can take well over a few seconds.
 _DEFAULT_DOCKER_WAIT_SECS = 60.0
 _DEFAULT_HEALTH_WAIT_SECS = 60.0
 
@@ -68,12 +65,6 @@ def _health_ok(host_port: int) -> bool:
 
 
 def _server_image() -> str:
-    """OpenSandbox *control plane* image (not the session/worker ``SANDBOX_IMAGE``).
-
-    ``sandbox.image`` / ``SANDBOX_IMAGE`` is the container image for agent
-    ``run_command`` sessions. Reusing it here starts a worker that exits
-    immediately and then burns the full health-wait timeout.
-    """
     for key in ("SANDBOX_SERVER_IMAGE", "OPENSANDBOX_SERVER_IMAGE"):
         raw = os.environ.get(key, "").strip()
         if raw:
@@ -91,7 +82,6 @@ def _wait_healthy(
     while time.monotonic() < deadline:
         if _health_ok(host_port):
             return True
-        # Dead container will never become healthy — don't burn the full wait.
         if container and _container_exists(container) and not _container_running(container):
             return False
         time.sleep(0.5)
@@ -116,7 +106,6 @@ def _docker_available() -> bool:
 
 
 def _wait_docker_available(*, timeout_secs: float) -> bool:
-    """Retry ``docker info`` until the daemon is up (Docker Desktop cold start)."""
     if timeout_secs <= 0:
         return _docker_available()
     if _docker_available():
@@ -225,13 +214,6 @@ def ensure_opensandbox_for_agent(
     docker_wait_secs: float | None = None,
     health_wait_secs: float | None = None,
 ) -> bool:
-    """Ensure OpenSandbox server is reachable; start docker container when needed.
-
-    Returns True when health check passes or sandbox is skipped/disabled upstream.
-
-    Pass a small ``docker_wait_secs`` (e.g. 2) from ``monkeybot run`` so missing
-    Docker Desktop cannot block gateway startup for tens of seconds.
-    """
     if skip is None:
         skip = os.environ.get("SKIP_OPENSANDBOX", "").strip() == "1"
     if skip:

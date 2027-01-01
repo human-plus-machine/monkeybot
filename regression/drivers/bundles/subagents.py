@@ -1,5 +1,3 @@
-"""Subagent event publisher, child ledger, and cancel held until the child runs."""
-
 from __future__ import annotations
 
 import asyncio
@@ -16,7 +14,6 @@ from testkit.verifier import ScriptedClassifier
 
 
 def _script_spawns_task(scenario: object) -> bool:
-    """True when the script asks the real executor to run ``task``."""
     script = getattr(scenario, "script", None)
     if script is None:
         return False
@@ -34,11 +31,6 @@ def _open_task_goal_ledger(
     backend: SQLiteStorageBackend,
     env: Mapping[str, str],
 ) -> GoalLedger | None:
-    """Ledger for a task spawn the verifier bundle did not already install.
-
-    Scripted classifier rows win. With none, the user message is the active
-    goal so ``format_subagent_context`` has a parent ledger to forward.
-    """
     store = backend.goal_ledger()
     if store is None:
         return None
@@ -49,7 +41,6 @@ def _open_task_goal_ledger(
 
 
 def _task_cancel_step(scenario: object) -> bool:
-    """True when cancel is tied to the task tool's ``ToolCallStarted``."""
     for step in getattr(scenario, "steps", ()):
         if not isinstance(step, CancelStep):
             continue
@@ -61,12 +52,6 @@ def _task_cancel_step(scenario: object) -> bool:
 
 
 class _HeldCancel(asyncio.Event):
-    """Cancel flag that can ignore ``set`` until the child is actually running.
-
-    A ``task`` chunk checks the flag after ``ToolCallStarted`` and before
-    ``execute``. Setting it on that event makes the chunk refuse to start.
-    """
-
     def __init__(self) -> None:
         super().__init__()
         self.hold = False
@@ -85,7 +70,6 @@ class _HeldCancel(asyncio.Event):
 
 
 async def _release_when_child_running(workspace: Path, gate: _HeldCancel) -> None:
-    """Set cancel once the hang child has written ``subagent.pgid``."""
     marker = workspace / "subagent.pgid"
     loop = asyncio.get_running_loop()
     deadline = loop.time() + 10.0
@@ -98,8 +82,6 @@ async def _release_when_child_running(workspace: Path, gate: _HeldCancel) -> Non
 
 
 class _SubagentPublisher:
-    """Append nested subagent events to the run the assertions read."""
-
     def __init__(
         self,
         events: list[object],
@@ -129,7 +111,6 @@ class _SubagentPublisher:
 
 
 def _subagent_run_dir(workspace: Path | None) -> Path | None:
-    """Scratch directory that holds ``progress.jsonl`` / ``output.json``."""
     if workspace is None:
         return None
     root = workspace / ".monkeybot" / "subagent-runs"

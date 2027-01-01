@@ -1,5 +1,3 @@
-"""Subagent worker resolves config paths from project root, not workspace cwd."""
-
 from __future__ import annotations
 
 import io
@@ -136,11 +134,6 @@ async def _run_worker_capturing_vertex_google_search(
     *,
     subagent_flag: bool,
 ) -> bool:
-    """Runs ``_async_main`` with fakes and returns the ``vertex_google_search`` value
-
-    the (fake) run_loop actually received, so the scoping test below can assert the
-    subagent path only ever reflects its own config, never the main agent's.
-    """
     from monkeybot.core.subagents import subagent_worker
 
     project = tmp_path
@@ -256,11 +249,6 @@ async def test_subagent_vertex_google_search_scoped_to_own_config(
     monkeypatch: pytest.MonkeyPatch,
     subagent_flag: bool,
 ) -> None:
-    """subagent_worker.py must pass its own ``subagents.vertex_google_search`` config
-
-    into the run loop, and must never consult the main agent's
-    ``web_search.vertex_google_search`` config function while doing so.
-    """
     received = await _run_worker_capturing_vertex_google_search(
         tmp_path, monkeypatch, subagent_flag=subagent_flag
     )
@@ -291,7 +279,6 @@ async def _run_worker_capture_thread_id(
     *,
     envelope: SubagentEnvelope,
 ) -> str:
-    """Run worker with fakes; return the ``thread_id`` passed to ``build_context``."""
     from monkeybot.core.subagents import subagent_worker
 
     project = tmp_path

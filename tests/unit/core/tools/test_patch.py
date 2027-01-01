@@ -1,5 +1,3 @@
-"""Unit tests for Codex-style apply_patch parse / derive / apply."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -95,7 +93,6 @@ def test_plan_and_apply_multi_file_fail_closed(tmp_path: Path) -> None:
     (tmp_path / "keep.txt").write_text("keep\n", encoding="utf-8")
     (tmp_path / "old.txt").write_text("old\n", encoding="utf-8")
 
-    # Bad update path should leave disk unchanged.
     bad = [
         AddHunk(path="new.txt", contents="n"),
         UpdateHunk(
@@ -142,7 +139,6 @@ def test_apply_move(tmp_path: Path) -> None:
 
 
 def test_derive_context_pure_insertion() -> None:
-    """@@ context + only '+' lines inserts after the anchor, not at EOF."""
     original = "def a():\n  x\ndef b():\n  y\n"
     chunks = (
         UpdateChunk(
@@ -165,7 +161,6 @@ def test_derive_pure_insertion_without_context_goes_to_eof() -> None:
 def test_move_delete_failure_rolls_back_dest(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """If move's delete_file(src) fails after writing dest, dest must be cleaned up."""
     ws = WorkspaceFileService(tmp_path)
     (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
     patch = """*** Begin Patch
@@ -207,7 +202,6 @@ def test_mid_apply_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
 *** End Patch
 """
     )
-    # Force failure on the second write by wrapping write_file.
     real_write = ws.write_file
     calls = {"n": 0}
 
@@ -220,7 +214,6 @@ def test_mid_apply_rollback(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(ws, "write_file", flaky_write)
     with pytest.raises(PatchError, match="disk full"):
         plan_and_apply_patch(ws, planned_ok)
-    # First add rolled back; originals preserved.
     assert not (tmp_path / "new.txt").exists()
     assert (tmp_path / "old.txt").read_text(encoding="utf-8") == "old\n"
     assert (tmp_path / "keep.txt").read_text(encoding="utf-8") == "keep\n"
@@ -351,7 +344,6 @@ def test_add_after_delete_same_path_allowed(tmp_path: Path) -> None:
 def test_move_rollback_lists_successful_half(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """When only one half of a move rollback fails, report the other as reverted."""
     ws = WorkspaceFileService(tmp_path)
     (tmp_path / "src.txt").write_text("from\n", encoding="utf-8")
 
@@ -370,14 +362,12 @@ def test_move_rollback_lists_successful_half(
 
     def flaky_write(path: str, content: str):
         write_calls["n"] += 1
-        # First write is the move destination during apply; second is source restore.
         if path == "src.txt" and write_calls["n"] >= 2:
             raise WorkspaceError("restore blocked", code="write_failed")
         return real_write(path, content)
 
     monkeypatch.setattr(ws, "write_file", flaky_write)
 
-    # Force a mid-apply failure after the move dest write by failing delete of src.
     real_delete = ws.delete_file
 
     def flaky_delete(path: str):
@@ -391,11 +381,9 @@ def test_move_rollback_lists_successful_half(
         plan_and_apply_patch(ws, hunks)
     err = ei.value
     assert err.code == "rollback_failed"
-    # Dest delete succeeded during rollback; source restore failed.
     assert err.details["reverted_paths"] == ["dest.txt"]
     assert err.details["dirty_paths"] == ["src.txt"]
     assert not (tmp_path / "dest.txt").exists()
-    # Source was never deleted (apply failed on delete), and restore rewrite also failed.
     assert (tmp_path / "src.txt").read_text(encoding="utf-8") == "from\n"
 
 
@@ -476,8 +464,6 @@ def test_parse_empty_update_hunk_rejected() -> None:
     assert ei.value.code == "empty_hunk"
 
 
-# --- Finding 7: an ambiguous @@ header silently picks the first match --------------
-
 _TWO_INITS = (
     "class A:\n    def __init__(self):\n        pass\n"
     "class B:\n    def __init__(self):\n        pass\n"
@@ -506,9 +492,6 @@ def test_patch_header_ambiguous_but_body_unique_still_applies() -> None:
         derive_new_contents("f.py", chunks, original)
         == "def f():\n    a = 1\ndef f():\n    b = 3\n"
     )
-
-
-# --- Finding 8: trailing blanks dropped before *** End of File ---------------------
 
 
 def test_patch_end_of_file_chunk_keeps_trailing_blank() -> None:

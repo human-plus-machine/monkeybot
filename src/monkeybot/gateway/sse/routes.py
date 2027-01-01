@@ -1,7 +1,3 @@
-"""
-FastAPI routes and app factory for the v2 SSE gateway.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -105,7 +101,6 @@ logger = logging.getLogger(__name__)
 
 
 def get_registry(request: Request) -> SessionRegistry:
-    """FastAPI dependency returning the process-local session registry."""
     return cast(SessionRegistry, request.app.state.registry)
 
 
@@ -114,7 +109,6 @@ def _attachment_store(request: Request) -> AttachmentStore | None:
 
 
 def _rewrite_effects() -> VerifierRewriteEffects:
-    """Goal ledger and progress tracker of the live gateway runtime."""
     from monkeybot.gateway.sse.app import gateway_runtime
 
     return VerifierRewriteEffects(
@@ -123,7 +117,6 @@ def _rewrite_effects() -> VerifierRewriteEffects:
 
 
 def _default_loop_port(registry: SessionRegistry) -> LoopPort:
-    """Fallback loop that only clears busy state (no events); wire a real LoopPort in production."""
 
     class _DefaultLoop:
         async def start_turn(
@@ -161,13 +154,6 @@ async def clear_session_todo_list(
     workspace_root: Path,
     realtime: Any | None,
 ) -> None:
-    """Empty the session todo list in memory and on the debug mirror.
-
-    A live chat store is cleared in place so its id counter survives. When the
-    chat has no store yet, the list is rebuilt from ``todos.json`` and then
-    cleared, and attached to the bus so the next turn keeps that counter.
-    A voice store for the same session is cleared too.
-    """
     if realtime is not None:
         await realtime.clear_todo_store(session_id)
     store = bus.todo_store if bus is not None else None
@@ -205,10 +191,6 @@ async def _try_acquire_turn(
     request_id: str,
     busy_is_error: bool,
 ) -> bool:
-    """Acquire the session turn lock. Return True if acquired.
-
-    When ``busy_is_error`` is True, raise ``SESSION_BUSY`` instead of returning False.
-    """
     if storage is None:
         if bus.current_request_id is not None:
             if busy_is_error:
@@ -234,12 +216,6 @@ async def _try_acquire_turn(
 
 
 def _block_voice_calls(request: Request, session_id: str) -> None:
-    """Refuse new voice calls until :func:`_unblock_voice_calls`.
-
-    409 ``SESSION_BUSY`` when a call is connecting or live, or another history
-    change is running: a call writes history without the turn lock and keeps
-    the thread it resolved at connect.
-    """
     realtime = getattr(request.app.state, "realtime_manager", None)
     if realtime is not None and not realtime.begin_rewrite(session_id):
         raise APIError(
@@ -282,7 +258,6 @@ def render_command_prompt(
     active_plan_path: str | None = None,
     mode: str | None = None,
 ) -> str:
-    """Single-pass literal placeholder expansion for declarative command prompts."""
     values = {
         "args": args,
         "active_plan_path": (
@@ -440,7 +415,6 @@ def _schedule_turn(
     user_content: list[ContentBlock],
     provenance: str = "human",
 ) -> None:
-    """Background a turn and drain follow-up queue when it finishes."""
 
     async def _turn() -> None:
         try:
@@ -461,10 +435,6 @@ def _schedule_turn(
             session_jobs = getattr(bus, "session_jobs", None)
             if session_jobs is not None:
                 await session_jobs.wake_if_idle()
-            # Steers drain only at the top of each inner turn. A promote during
-            # the final inner turn would otherwise sit in `_steer` until a later
-            # turn (or vanish on cancel). Put those items back on the follow-up
-            # FIFO so they still start their own turn.
             bus.admission.restore_promoted_steers()
             await _drain_follow_up(
                 bus=bus,
@@ -484,11 +454,6 @@ def _schedule_turn(
 
 
 def _harness_wake_still_needed(item: FollowUpItem, supervisor: Any, session_jobs: Any) -> bool:
-    """True when a harness follow-up still has a run or a job the model has not awaited.
-
-    An empty id list on one side does not count. A job-only wake used to be
-    dropped because an empty run list looks like "nothing left to report".
-    """
     runs = item.harness_run_ids
     jobs = item.harness_job_ids
     if not runs and not jobs:
@@ -518,24 +483,11 @@ async def _drain_follow_up(
     storage: Any,
     session_id: str,
 ) -> None:
-    """Start the next queued follow-up if the session is idle.
-
-    Queues are process-local (same as ``SessionBus``); multi-replica gateways
-    do not share steer/follow-up state across instances.
-
-    When the durable turn lock cannot be acquired (e.g. held by another replica
-    or a crashed claim that has not yet gone stale), the item is requeued and a
-    delayed retry is scheduled. After waiting longer than the session-turn stale
-    window the item is dropped so the queue cannot wedge permanently.
-    """
     if bus.current_request_id is not None:
         return
     item = bus.admission.pop_follow_up()
     if item is None:
         return
-    # Between pop and the lock acquire below, DELETE can mark this id dropped.
-    # finish_follow_up_drain / requeue_follow_up_front honor that so we do not
-    # start a turn after returning 204.
     if storage is not None:
         acquired = await storage.session_turns().try_acquire(session_id, item.request_id)
         if not acquired:
@@ -554,7 +506,6 @@ async def _drain_follow_up(
                     ),
                 )
                 bus.admission.finish_follow_up_drain(item.request_id)
-                # Continue with the next queued item (if any).
                 await _drain_follow_up(
                     bus=bus,
                     loop_ref=loop_ref,
@@ -638,7 +589,6 @@ async def _drain_follow_up(
 
 
 def _follow_up_lock_retry_s() -> float:
-    """Delay between follow-up drain retries when the turn lock is held."""
     raw = os.environ.get("MONKEYBOT_FOLLOW_UP_LOCK_RETRY_S", "").strip()
     if not raw:
         return 1.0
@@ -649,11 +599,6 @@ def _follow_up_lock_retry_s() -> float:
 
 
 def _follow_up_lock_wait_ms() -> int:
-    """Max time to retry a follow-up blocked on the durable turn lock.
-
-    Defaults to the session-turn stale window so a crashed claim can expire and
-    be released on the next ``try_acquire`` before we give up.
-    """
     raw = os.environ.get("MONKEYBOT_FOLLOW_UP_LOCK_WAIT_MS", "").strip()
     if raw:
         try:
@@ -675,11 +620,6 @@ def _schedule_follow_up_retry(
     storage: Any,
     session_id: str,
 ) -> None:
-    """Schedule a single delayed ``_drain_follow_up`` (deduped per bus).
-
-    When called from inside the active retry task (lock still held after a drain
-    attempt), replace that task so another delay is scheduled after we return.
-    """
     existing = bus.follow_up_retry_task
     current = asyncio.current_task()
     if existing is not None and not existing.done() and existing is not current:
@@ -727,8 +667,6 @@ async def _publish_admission_accepted(
 
 
 class _StaticUsagePort:
-    """UsagePort that returns zeroed aggregates (Story 7 placeholder)."""
-
     async def session_usage(
         self,
         session_id: str,
@@ -763,7 +701,6 @@ class _StaticUsagePort:
 
 
 async def _ping_loop(bus: SessionBus) -> None:
-    """Emit `: ping N` heartbeats every 0.5s until cancelled."""
     n = 0
     try:
         while True:
@@ -775,13 +712,6 @@ async def _ping_loop(bus: SessionBus) -> None:
 
 
 def _validate_since(since: str | None, request_id: str) -> None:
-    """Reject a malformed ``since`` query param instead of silently ignoring it.
-
-    ``since`` is expected to be a unix-ms timestamp; anything else (e.g. a
-    negative number, empty string, or non-numeric text) would otherwise be
-    swallowed by the downstream ``str.isdigit()`` check and cause the filter
-    to be silently dropped rather than surfacing the caller's mistake.
-    """
     if since is not None and not since.isdigit():
         raise APIError(
             400,
@@ -792,7 +722,6 @@ def _validate_since(since: str | None, request_id: str) -> None:
 
 
 def _validate_bucket(bucket: str | None, request_id: str) -> UsageGranularity:
-    """Reject an unknown ``bucket`` query param instead of silently defaulting."""
     try:
         return coerce_granularity(bucket)
     except ValueError as exc:
@@ -804,7 +733,6 @@ def _validate_hour_bucket_window(
     granularity: UsageGranularity,
     request_id: str,
 ) -> None:
-    """Reject hour-bucket requests without ``since`` or with an oversized window."""
     since_ms = int(since) if since is not None and since.isdigit() else None
     try:
         validate_hour_bucket_window(since_ms, granularity)
@@ -823,13 +751,11 @@ def _parse_last_event_id(request: Request) -> int | None:
 
 
 def _workspace_api_enabled() -> bool:
-    """Opt out with ``MONKEYBOT_WORKSPACE_API=0`` (or ``false`` / ``no`` / ``off``)."""
     v = os.environ.get("MONKEYBOT_WORKSPACE_API", "1").strip().lower()
     return v not in ("0", "false", "no", "off")
 
 
 def _api_workspace_root() -> Path:
-    """Workspace root for listing/reads from ``paths.workspace_root`` in monkeybot.yaml."""
     return resolve_agent_workspace_root()
 
 
@@ -841,17 +767,11 @@ def _workspace_exc_to_api(exc: WorkspaceError) -> APIError:
 
 
 def _chat_history_api_enabled() -> bool:
-    """Opt out with ``MONKEYBOT_CHAT_HISTORY_API=0``."""
     v = os.environ.get("MONKEYBOT_CHAT_HISTORY_API", "1").strip().lower()
     return v not in ("0", "false", "no", "off")
 
 
 def _chat_title_provider(request: Request) -> Any:
-    """Chat provider for a title call.
-
-    Startup stores the runtime on the serving app. Tests can set the same
-    attribute. When it is missing, use the process runtime the gateway built.
-    """
     runtime = getattr(request.app.state, "gateway_runtime", None)
     if runtime is None:
         from monkeybot.gateway.sse.app import gateway_runtime as runtime
@@ -881,11 +801,6 @@ def create_app(
     registry: SessionRegistry | None = None,
     lifespan: Lifespan | None = None,
 ) -> FastAPI:
-    """
-    Build a FastAPI app with v2 SSE routes.
-
-    For tests, pass FakeLoopPort / custom UsagePort. Story 8 wires the real loop.
-    """
     reg = registry or SessionRegistry(workspace_root=resolve_agent_workspace_root())
     loop = loop_port or _default_loop_port(reg)
     usage = usage_port or _StaticUsagePort()
@@ -925,7 +840,6 @@ def create_app(
         body: CreateSessionRequest,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> CreateSessionResponse:
-        """Create a session and its event bus."""
         created_at_ms = int(time.time() * 1000)
         sid = body.session_id or str(uuid.uuid4())
         if body.session_id:
@@ -1008,7 +922,6 @@ def create_app(
         body: WarmPrefixRequest | None = None,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> WarmPrefixResponse:
-        """Schedule a background local-Ollama KV prefix pre-warm."""
         from monkeybot.gateway.sse.app import gateway_runtime
 
         bus = reg_dep.get(body.session_id) if body and body.session_id else None
@@ -1025,13 +938,6 @@ def create_app(
         session_id: str,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> DeleteSessionResponse:
-        """End a session: cancel pending work and free its in-process state.
-
-        Idempotent — deleting an unknown or already-deleted session_id returns
-        ``deleted=false`` rather than a 404, since the end state (no session) is
-        identical. When transcripts were enabled for the session, returns
-        ``transcript_dir`` (the folder containing ``transcript.ndjson``).
-        """
         result = await reg_dep.remove_async(session_id)
         ChangeStore(_api_workspace_root()).delete_session(session_id)
         return DeleteSessionResponse(
@@ -1045,7 +951,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> dict[str, bool]:
-        """Drop the session todo list. Idempotent when it is already empty."""
         await clear_session_todo_list(
             session_id=session_id,
             bus=reg_dep.get(session_id),
@@ -1059,7 +964,6 @@ def create_app(
         session_id: str,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> SessionModeResponse:
-        """Return the active mode and available configured modes for a session."""
         bus = _require_bus(reg_dep, session_id)
         return _mode_response(bus, _current_modes_config())
 
@@ -1070,7 +974,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> SessionModeResponse:
-        """Switch a session's active operating mode while idle."""
         bus = _require_bus(reg_dep, session_id)
         modes_cfg = _current_modes_config()
         target = _validate_mode_name(modes_cfg, body.mode)
@@ -1168,7 +1071,6 @@ def create_app(
 
     @api.get("/commands", response_model=CommandsListResponse)
     async def list_commands() -> CommandsListResponse:
-        """Return configured declarative slash commands from monkeybot.yaml."""
         cmds_cfg = _current_commands_config()
         return CommandsListResponse(
             commands=[
@@ -1187,7 +1089,6 @@ def create_app(
         session_id: str,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> SessionPlansResponse:
-        """List workspace markdown plans and the session's active plan selection."""
         bus = _require_bus(reg_dep, session_id)
         ws_root = bus.workspace_root or _api_workspace_root()
         return _plans_response(bus, _current_plans_config(), ws_root)
@@ -1198,7 +1099,6 @@ def create_app(
         body: SetActivePlanRequest,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> SessionPlansResponse:
-        """Pin or clear the active workspace plan file for a session."""
         bus = _require_bus(reg_dep, session_id)
         plans_cfg = _current_plans_config()
         ws_root = bus.workspace_root or _api_workspace_root()
@@ -1226,7 +1126,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> ReplyResponse:
-        """Expand a declarative slash command and schedule a turn."""
         bus = _require_bus(reg_dep, session_id)
         cmd_cfg = _current_commands_config().get(name)
         if cmd_cfg is None:
@@ -1315,7 +1214,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> ReplyResponse:
-        """Accept a user message and schedule the agent loop in the background."""
         bus = _require_bus(reg_dep, session_id)
         modes_cfg = _current_modes_config()
         target_mode = _validate_mode_name(modes_cfg, body.mode) if body.mode is not None else None
@@ -1370,12 +1268,7 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> AdmissionAcceptedResponse:
-        """Enqueue mid-turn user text; injected after the current tool batch."""
         bus = _require_bus(reg_dep, session_id)
-        # Capture once: subsequent awaits (parsing, enqueue) may cross a turn
-        # boundary if the in-flight turn completes concurrently, so the id
-        # reported back to the caller must reflect the turn that was busy at
-        # acceptance time, not whatever is current when we respond.
         current_request_id = bus.current_request_id
         if current_request_id is None:
             raise APIError(
@@ -1416,7 +1309,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> AdmissionAcceptedResponse:
-        """Enqueue a follow-up, or start immediately when the session is idle."""
         bus = _require_bus(reg_dep, session_id)
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
         storage = getattr(request.app.state, "storage", None)
@@ -1456,9 +1348,6 @@ def create_app(
                 str(exc),
                 uuid.uuid4().hex,
             ) from exc
-        # Idle locally but durable lock held elsewhere: schedule retries so the
-        # queue cannot sit forever waiting for a turn-complete that never comes
-        # on this replica.
         _schedule_follow_up_retry(
             bus=bus,
             loop_ref=request.app.state.loop,
@@ -1482,11 +1371,6 @@ def create_app(
         request_id: str,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> AdmissionAcceptedResponse:
-        """Promote a queued follow-up into the in-flight turn's steer queue.
-
-        Only meaningful while a turn is live. Idle sessions drain follow-ups
-        automatically; promoting then returns 409 ``SESSION_IDLE``.
-        """
         bus = _require_bus(reg_dep, session_id)
         current_request_id = bus.current_request_id
         if current_request_id is None:
@@ -1548,7 +1432,6 @@ def create_app(
         request_id: str,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> Response:
-        """Drop a queued follow-up so it will not drain or promote."""
         bus = _require_bus(reg_dep, session_id)
         try:
             bus.admission.drop_follow_up(request_id)
@@ -1628,7 +1511,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> StreamingResponse:
-        """SSE stream with replay, ActiveRequests snapshot, and ping heartbeats."""
         bus = reg_dep.get(session_id)
         if bus is None:
             raise APIError(
@@ -1678,7 +1560,6 @@ def create_app(
         body: CancelRequest,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> Response:
-        """Record cancel intent for the agent loop (integration in a later story)."""
         bus = reg_dep.get(session_id)
         if bus is None:
             raise APIError(
@@ -1862,7 +1743,6 @@ def create_app(
 
     @api.get("/sessions/{session_id}/changes")
     async def list_changes(session_id: str) -> dict[str, Any]:
-        """Recorded workspace writes for this session, oldest first."""
         try:
             changes = ChangeStore(_api_workspace_root()).list_changes(session_id)
         except ValueError as exc:
@@ -1871,7 +1751,6 @@ def create_app(
 
     @api.get("/sessions/{session_id}/changes/{change_id}/content")
     async def change_content(session_id: str, change_id: str) -> dict[str, Any]:
-        """Before/after text for one change. Binary and oversized files omit bodies."""
         try:
             payload = ChangeStore(_api_workspace_root()).content(session_id, change_id)
         except ValueError as exc:
@@ -1887,7 +1766,6 @@ def create_app(
         request: Request,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> dict[str, Any]:
-        """Restore files to their pre-image. 409 when the file changed since the edit."""
         rid = uuid.uuid4().hex
         if not body.change_ids and not body.request_id:
             raise APIError(
@@ -1939,7 +1817,6 @@ def create_app(
         since: str | None = None,
         reg_dep: SessionRegistry = Depends(get_registry),
     ) -> SessionUsageResponse:
-        """Return token/cost aggregates for the session (UsagePort backend)."""
         _validate_since(since, uuid.uuid4().hex)
         if reg_dep.get(session_id) is None:
             raise APIError(
@@ -1958,7 +1835,6 @@ def create_app(
         since: str | None = None,
         bucket: str | None = None,
     ) -> AgentUsageResponse:
-        """Return agent-wide totals and spend split by model / time bucket."""
         rid = uuid.uuid4().hex
         _validate_since(since, rid)
         granularity = _validate_bucket(bucket, rid)
@@ -1971,7 +1847,6 @@ def create_app(
     async def workspace_tree(
         path: str | None = None,
     ) -> dict[str, Any]:
-        """List one directory under the gateway workspace (repo-relative ``path``)."""
         if not _workspace_api_enabled():
             raise APIError(
                 404,
@@ -1994,7 +1869,6 @@ def create_app(
         offset: int = 1,
         limit: int | None = 200,
     ) -> dict[str, Any]:
-        """Read a text slice from a file under the gateway workspace (numbered lines)."""
         if not _workspace_api_enabled():
             raise APIError(
                 404,
@@ -2028,7 +1902,6 @@ def create_app(
         request: Request,
         limit: int = 50,
     ) -> dict[str, Any]:
-        """List recent persisted chat threads."""
         if not _chat_history_api_enabled():
             raise APIError(
                 404,
@@ -2061,7 +1934,6 @@ def create_app(
         request: Request,
         limit: int = 200,
     ) -> dict[str, Any]:
-        """Return the active branch's persisted turns plus its branch navigator points."""
         if not _chat_history_api_enabled():
             raise APIError(
                 404,
@@ -2085,11 +1957,6 @@ def create_app(
 
     @api.post("/api/chat-title")
     async def chat_title(body: ChatTitleRequest, request: Request) -> dict[str, Any]:
-        """Name a chat from its first user message and the first assistant reply.
-
-        ``title`` is null when the reply has not landed yet, or the model call
-        fails. Callers retry. A failure here must not surface as a 500.
-        """
         if not _chat_history_api_enabled():
             raise APIError(
                 404,
@@ -2136,12 +2003,6 @@ def create_app(
         session_id: str,
         request: Request,
     ) -> dict[str, bool]:
-        """Clear one transcript, its branches, and any backend-specific thread summary.
-
-        The ``deleted`` response is an idempotent wipe acknowledgment, not an
-        indication that a persisted thread previously existed. 409 while a turn
-        or voice call is running, since either could write after the wipe.
-        """
         if not _chat_history_api_enabled():
             raise APIError(
                 404,
@@ -2193,7 +2054,6 @@ def create_app(
 
     @app.get("/health", response_model=HealthResponse)
     async def health(request: Request) -> HealthResponse:
-        """Liveness probe without authentication."""
         raw = getattr(request.app.state, "memory_status", "unknown")
         memory = cast(
             Literal["enabled", "disabled", "unavailable", "unknown"],

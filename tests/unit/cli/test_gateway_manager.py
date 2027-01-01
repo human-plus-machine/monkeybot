@@ -1,5 +1,3 @@
-"""Tests for the CLI gateway manager."""
-
 from __future__ import annotations
 
 from pathlib import Path

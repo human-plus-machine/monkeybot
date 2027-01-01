@@ -1,5 +1,3 @@
-"""Turn-context builders shared across test modules."""
-
 from __future__ import annotations
 
 from pathlib import Path

@@ -1,5 +1,3 @@
-"""Tests for session-scoped todo_list store, tool, and prompt injection."""
-
 from __future__ import annotations
 
 import gc
@@ -170,10 +168,7 @@ async def test_todo_list_mirror_to_disk_false_skips_write(tmp_path: Path) -> Non
 
 @pytest.mark.asyncio
 async def test_todo_list_store_records_mirror_error_on_disk_failure(tmp_path: Path) -> None:
-    """Memory stays authoritative when the debug mirror write fails; the failure
-    is recorded on ``mirror_error`` instead of raising or being fully silent."""
     store = TodoListStore("sess-mirror-fail", workspace_root=tmp_path)
-    # Point the mirror at a path that cannot be created (parent is a file, not a dir).
     blocker = tmp_path / "blocked"
     blocker.write_text("not a directory", encoding="utf-8")
     store._session_dir = blocker / "session"
@@ -181,7 +176,6 @@ async def test_todo_list_store_records_mirror_error_on_disk_failure(tmp_path: Pa
     item = await store.add("Ship it")
     assert not isinstance(item, str)
     assert store.mirror_error is not None
-    # In-memory state is unaffected by the mirror failure.
     assert store.items[0].text == "Ship it"
 
 
@@ -230,7 +224,7 @@ async def test_todo_list_tool_add_many_atomic(tmp_path: Path) -> None:
         )
     )
     assert added["ok"] is True
-    assert "item" not in added  # bulk: use added + items, not a misleading first item
+    assert "item" not in added
     assert [item["text"] for item in added["added"]] == [
         "Review PR 473",
         "Review PR 554",
@@ -239,7 +233,6 @@ async def test_todo_list_tool_add_many_atomic(tmp_path: Path) -> None:
     assert [item["id"] for item in added["items"]] == ["t1", "t2", "t3"]
     assert len(store.items) == 3
 
-    # Capacity checked against the whole batch before any mutation.
     store_full = TodoListStore("sess-cap", workspace_root=tmp_path, mirror_to_disk=False)
     for i in range(49):
         item = await store_full.add(f"keep-{i}")
@@ -396,7 +389,6 @@ async def test_todo_list_start_keeps_one_in_progress_and_clear(tmp_path: Path) -
     assert cleared["ok"] is True
     assert cleared["items"] == []
     assert store.items == ()
-    # Issued ids are not reused after a clear.
     added = json.loads(await tool.execute({"action": "add", "text": "Next"}))
     assert added["item"]["id"] == "t4"
 
@@ -421,9 +413,6 @@ async def test_todo_list_hydrates_in_progress(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_ids_survive_clear_remove_and_reconnect(tmp_path: Path) -> None:
-    """The id counter is list state. A new store hydrated from disk must not
-    reissue an id that clear or remove already retired.
-    """
     cleared = TodoListStore("sess-clear", workspace_root=tmp_path)
     await cleared.add("A")
     await cleared.add("B")
@@ -569,9 +558,6 @@ async def test_todo_reminder_ignores_missing_store() -> None:
 
 @pytest.mark.asyncio
 async def test_todo_reminder_is_scoped_to_the_store_not_only_the_thread(tmp_path: Path) -> None:
-    """Chat and voice keep separate lists on one thread. Touching the empty
-    list must not restart the open list's stale count.
-    """
     open_store = TodoListStore("chat", workspace_root=tmp_path, mirror_to_disk=False)
     other_store = TodoListStore("voice", workspace_root=tmp_path, mirror_to_disk=False)
     await open_store.add("Draft notes")
@@ -600,9 +586,6 @@ async def test_todo_reminder_is_scoped_to_the_store_not_only_the_thread(tmp_path
 
 @pytest.mark.asyncio
 async def test_todo_reminder_starts_over_when_the_store_is_replaced(tmp_path: Path) -> None:
-    """A reconnect builds a new store. Its timer must not keep the old count,
-    including when the freed store's memory address is reused.
-    """
     reminder = TodoListReminder(stale_after=1)
     mgr = HookManager()
     reminder.register(mgr)

@@ -1,5 +1,3 @@
-"""T1-GW-08: Session mode HTTP endpoints, SSE SessionModeChanged, idle gating, and unconfigured no-op."""
-
 from __future__ import annotations
 
 import asyncio
@@ -73,14 +71,12 @@ async def test_session_mode_get_put_create_reply_and_busy_gate() -> None:
     async with open_gateway(script=_SIMPLE_SCRIPT, config=config) as gateway:
         _write_mode_prompts(gateway.agent_root)
 
-        # Bad mode on create rejected cleanly
         bad_create = await gateway.client.post(
             "/sessions", json={"session_id": "s-bad", "mode": "nope"}
         )
         assert bad_create.status_code == 400
         assert error_code(bad_create) == "INVALID_MODE"
 
-        # Default mode resolved from config
         create_default = await gateway.client.post("/sessions", json={"session_id": "s-mode"})
         assert create_default.status_code == 201
         get_resp = await gateway.client.get("/sessions/s-mode/mode")
@@ -90,7 +86,6 @@ async def test_session_mode_get_put_create_reply_and_busy_gate() -> None:
         assert [m["name"] for m in body["available_modes"]] == ["agent", "plan"]
         assert body["available_modes"][1]["tools"] == "read_only"
 
-        # Create with explicit mode
         create_plan = await gateway.client.post(
             "/sessions", json={"session_id": "s-explicit", "mode": "plan"}
         )
@@ -99,7 +94,6 @@ async def test_session_mode_get_put_create_reply_and_busy_gate() -> None:
         assert get_plan.status_code == 200
         assert get_plan.json()["mode"] == "plan"
 
-        # Switch mode when idle publishes SessionModeChanged
         async with listening(gateway, "s-mode") as reader:
             await reader.until("ActiveRequests")
             put_resp = await gateway.client.put(
@@ -114,7 +108,6 @@ async def test_session_mode_get_put_create_reply_and_busy_gate() -> None:
             assert evt["mode"] == "plan"
             assert evt["reason"] == "user"
 
-            # Reply with optional mode switches atomically before running turn
             reply_resp = await gateway.client.post(
                 "/sessions/s-mode/reply",
                 json={"request_id": "r1", "message": "go", "mode": "agent"},
@@ -127,12 +120,10 @@ async def test_session_mode_get_put_create_reply_and_busy_gate() -> None:
             assert mode_evts[0]["mode"] == "agent"
             assert mode_evts[0]["reason"] == "reply"
 
-        # Unknown mode returns 400
         unknown_put = await gateway.client.put("/sessions/s-mode/mode", json={"mode": "invalid"})
         assert unknown_put.status_code == 400
         assert error_code(unknown_put) == "INVALID_MODE"
 
-    # Busy turn returns 409 SESSION_BUSY on PUT /mode
     async with open_gateway(script=_ASK_SCRIPT, config=config) as gateway:
         _write_mode_prompts(gateway.agent_root)
         await gateway.create_session("s-busy")
@@ -153,7 +144,6 @@ async def test_session_mode_get_put_create_reply_and_busy_gate() -> None:
             await reader.until("TurnComplete")
             await wait_turn(gateway, "s-busy")
 
-        # Once idle, mode switch succeeds
         ok_put = await gateway.client.put("/sessions/s-busy/mode", json={"mode": "plan"})
         assert ok_put.status_code == 200
         assert ok_put.json()["mode"] == "plan"

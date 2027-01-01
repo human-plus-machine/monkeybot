@@ -1,15 +1,3 @@
-"""Load ``monkeybot_config/monkeybot.yaml`` into ``os.environ`` for unset keys only.
-
-Precedence: existing process environment (including ``.env`` via dotenv) wins
-for ``ENV_MAP`` keys except ``YAML_ONLY_ENV_KEYS`` (``model.*``), which are
-YAML-only — leftover process env is ignored (and warned once). If leftover
-``MODEL_PROVIDER`` is set and YAML has no ``model.provider``, load fails.
-Discovery: ``MONKEYBOT_CONFIG`` if set, else the nearest parent directory with
-``monkeybot_config/monkeybot.yaml``. Relative ``paths.*`` values are anchored
-at the agent root, never the process working directory.
-Optional ``includes``: list of paths relative to the primary config file's directory.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -23,11 +11,8 @@ import yaml
 
 logger = logging.getLogger(__name__)
 
-# (section, key) -> os.environ name
-# YAML gcp/anthropic_vertex project ids map here; prefer GOOGLE_CLOUD_PROJECT when set in .env.
 _GCP_PROJECT_ENV_KEYS = frozenset({"VERTEX_AI_PROJECT_ID", "ANTHROPIC_VERTEX_PROJECT_ID"})
 
-# Public alias for CLI / validation (stable API).
 ENV_MAP: dict[tuple[str, str], str] = {
     ("runtime", "log_level"): "LOG_LEVEL",
     ("runtime", "port"): "PORT",
@@ -64,15 +49,8 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("gateway", "sse_nested_replay_max"): "SSE_NESTED_REPLAY_MAX",
     ("gateway", "graceful_shutdown_timeout_sec"): "GRACEFUL_SHUTDOWN_TIMEOUT_SEC",
     ("gateway", "cors_allow_origins"): "MONKEYBOT_CORS_ALLOW_ORIGINS",
-    # memory.enabled is YAML-only (see MEMORY_ENABLED_DIFF_KEY). No env override.
-    # tools.denied_patterns is YAML-only (see TOOLS_DENIED_PATTERNS_DIFF_KEY).
-    # fake_provider.events_json is YAML-only (see FAKE_PROVIDER_EVENTS_DIFF_KEY).
-    # compression.resume_thinking_budget is YAML-only (see RESUME_THINKING_BUDGET_DIFF_KEY).
-    # web_search.backend / max_results are YAML-only (see WEB_SEARCH_*_DIFF_KEY).
     ("memory", "backend"): "MEMPALACE_BACKEND",
     ("memory", "embedding_model"): "MEMPALACE_EMBEDDING_MODEL",
-    # todo_list.enabled / mirror_to_disk are YAML-only (see TODO_LIST_*_DIFF_KEY).
-    # computer.enabled is YAML-only (see COMPUTER_ENABLED_DIFF_KEY).
     ("paths", "approvals_config"): "MONKEYBOT_APPROVALS_CONFIG",
     ("sandbox", "enabled"): "SANDBOX_ENABLED",
     ("sandbox", "server_url"): "SANDBOX_SERVER_URL",
@@ -85,7 +63,6 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ("sandbox", "await_default_wait_seconds"): "SANDBOX_AWAIT_DEFAULT_WAIT_SECONDS",
     ("sandbox", "await_max_wait_seconds"): "SANDBOX_AWAIT_MAX_WAIT_SECONDS",
     ("sandbox", "prewarm"): "SANDBOX_PREWARM",
-    # scheduler.enabled is YAML-only (see SCHEDULER_ENABLED_DIFF_KEY). No env override.
     ("emission", "style"): "MONKEYBOT_EMISSION_STYLE",
     ("harness", "mode"): "MONKEYBOT_HARNESS_MODE",
     ("realtime", "websocket.enabled"): "MONKEYBOT_REALTIME_WS_ENABLED",
@@ -110,9 +87,6 @@ ENV_MAP: dict[tuple[str, str], str] = {
     ): "MONKEYBOT_REALTIME_METRICS_EMIT_SUMMARY_ON_CLOSE",
 }
 
-# Flattened into snapshot ``env_values`` but never pinned from process env and
-# never written back to ``os.environ``. Leftover values are warned and ignored.
-# Derived from ENV_MAP so a new model.* key cannot silently regain env override.
 YAML_ONLY_ENV_KEYS: frozenset[str] = frozenset(
     env for (section, _), env in ENV_MAP.items() if section == "model"
 )
@@ -129,23 +103,17 @@ _todo_list_mirror_env_warned = False
 _computer_tools_env_warned = False
 _retired_sections_warned: set[str] = set()
 
-# Backward-compatible alias for internal/tests.
 _ENV_MAP = ENV_MAP
 
 
 class ConfigTier(StrEnum):
-    """Reload action for one ``ENV_MAP`` key. Every mapped key has exactly one tier."""
-
     HOT = "hot"
     REBUILD = "rebuild"
     RECONNECT_MCP = "reconnect_mcp"
     RESTART = "restart"
 
 
-# env var -> (reload tier, dotted RuntimeConfig path). Must cover ``ENV_MAP`` 1:1
-# (enforced in tests). One map so a new setting cannot get a path without a tier.
 ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
-    # HOT — next turn reads the new snapshot.
     "MODEL_NAME": (ConfigTier.HOT, "model.name"),
     "MAX_TURNS": (ConfigTier.HOT, "model.max_turns"),
     "PROVIDER_MAX_RETRIES": (ConfigTier.HOT, "model.provider_max_retries"),
@@ -157,7 +125,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     "LOG_LEVEL": (ConfigTier.HOT, "gateway.log_level"),
     "AGENT_MD": (ConfigTier.HOT, "paths.agent_md"),
     "SKILLS_PATH": (ConfigTier.HOT, "paths.skills_path"),
-    # REBUILD — swap a GatewayRuntime slice (provider, inspectors, web search, memory hook).
     "MODEL_PROVIDER": (ConfigTier.REBUILD, "model.provider"),
     "MODEL_TEMPERATURE": (ConfigTier.REBUILD, "model.temperature"),
     "MODEL_MAX_TOKENS": (ConfigTier.REBUILD, "model.max_tokens"),
@@ -186,9 +153,7 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
     ),
     "SANDBOX_AWAIT_MAX_WAIT_SECONDS": (ConfigTier.REBUILD, "tools.sandbox_await_max_wait_seconds"),
     "SANDBOX_PREWARM": (ConfigTier.REBUILD, "tools.sandbox_prewarm"),
-    # RECONNECT_MCP — diff-based MCP reconnect; path *or* file content.
     "MCP_CONFIG": (ConfigTier.RECONNECT_MCP, "paths.mcp_config"),
-    # RESTART — do not attempt in-process (identity, bind, storage, realtime).
     "DB_URL": (ConfigTier.RESTART, "paths.db_url"),
     "MONKEYBOT_WORKSPACE_ROOT": (ConfigTier.RESTART, "paths.workspace_root"),
     "MONKEYBOT_AGENT_ID": (ConfigTier.RESTART, "paths.agent_id"),
@@ -237,7 +202,6 @@ ENV_SPEC: dict[str, tuple[ConfigTier, str]] = {
 ENV_TIERS: dict[str, ConfigTier] = {name: spec[0] for name, spec in ENV_SPEC.items()}
 ENV_FIELD_PATHS: dict[str, str] = {name: spec[1] for name, spec in ENV_SPEC.items()}
 
-# Content-addressed files tracked by digest, mapped to the ENV_MAP key whose tier applies.
 CONTENT_DIGEST_TIERS: dict[str, str] = {
     "agent_md": "AGENT_MD",
     "skills": "SKILLS_PATH",
@@ -246,42 +210,24 @@ CONTENT_DIGEST_TIERS: dict[str, str] = {
     "permission_config": "PERMISSION_CONFIG",
 }
 
-# Synthetic diff key for ``subagents.personas`` (not in ENV_MAP). Always REBUILD.
 SUBAGENTS_DIFF_KEY = "subagents.*"
-# Synthetic diff key for ``verifier:`` (not in ENV_MAP). Always REBUILD.
 VERIFIER_DIFF_KEY = "verifier.*"
-# Synthetic diff key for ``coding:`` (not in ENV_MAP). Always REBUILD.
 CODING_DIFF_KEY = "coding.*"
-# Synthetic diff key for YAML ``memory.enabled`` (not in ENV_MAP). Always REBUILD.
 MEMORY_ENABLED_DIFF_KEY = "memory.enabled"
-# Synthetic diff key for YAML ``tools.denied_patterns`` (not in ENV_MAP). Always REBUILD.
 TOOLS_DENIED_PATTERNS_DIFF_KEY = "tools.denied_patterns"
-# Synthetic diff key for YAML ``fake_provider.events_json`` (not in ENV_MAP). Always REBUILD.
 FAKE_PROVIDER_EVENTS_DIFF_KEY = "fake_provider.events_json"
-# Synthetic diff key for YAML ``scheduler.enabled`` (not in ENV_MAP). Always REBUILD.
 SCHEDULER_ENABLED_DIFF_KEY = "scheduler.enabled"
-# Synthetic diff key for YAML ``compression.resume_thinking_budget`` (not in ENV_MAP). Always HOT.
 RESUME_THINKING_BUDGET_DIFF_KEY = "compression.resume_thinking_budget"
-# Synthetic diff keys for YAML ``web_search.backend`` / ``max_results`` (not in ENV_MAP). Always REBUILD.
 WEB_SEARCH_BACKEND_DIFF_KEY = "web_search.backend"
 WEB_SEARCH_MAX_RESULTS_DIFF_KEY = "web_search.max_results"
-# Synthetic diff key for YAML ``todo_list.enabled`` (not in ENV_MAP). Always HOT.
 TODO_LIST_ENABLED_DIFF_KEY = "todo_list.enabled"
-# Synthetic diff key for YAML ``todo_list.mirror_to_disk`` (not in ENV_MAP). Always HOT.
 TODO_LIST_MIRROR_DIFF_KEY = "todo_list.mirror_to_disk"
-# Synthetic diff key for YAML ``computer.enabled`` (not in ENV_MAP). Always REBUILD.
 COMPUTER_ENABLED_DIFF_KEY = "computer.enabled"
-# Synthetic diff key for ``wsp:`` (not in ENV_MAP). Always HOT: read per call from ctx.config.
 WSP_DIFF_KEY = "wsp.*"
-# Synthetic diff key for ``modes:`` (not in ENV_MAP). Always HOT: read per turn from ctx.config.
 MODES_DIFF_KEY = "modes.*"
-# Synthetic diff key for ``plans:`` (not in ENV_MAP). Always REBUILD: PlanContextHook registers on HookManager.
 PLANS_DIFF_KEY = "plans.*"
-# Synthetic diff key for ``commands:`` (not in ENV_MAP). Always HOT: read per request from RuntimeConfig.
 COMMANDS_DIFF_KEY = "commands.*"
 
-# YAML keys that used to map to env but are retired. Still accepted in the file
-# (no unknown-key rejection), but warn so configs are not silently ignored.
 RETIRED_TOOLS_KEYS: frozenset[str] = frozenset(
     {
         "spill_min_chars",
@@ -295,7 +241,6 @@ _SPILL_SIZING_RETIRED_MSG = (
     "model.context_window (see docs/spill-dynamic-design.md)"
 )
 
-# Per-key overrides for keys whose replacement isn't the shared spill-sizing message.
 _RETIRED_TOOLS_WARNINGS_OVERRIDES: dict[str, str] = {
     "read_default_lines": (
         "tools.read_default_lines is retired and ignored — read_file defaults to 2000 lines; "
@@ -305,7 +250,6 @@ _RETIRED_TOOLS_WARNINGS_OVERRIDES: dict[str, str] = {
 
 
 def warn_retired_tools_keys(doc: Mapping[str, Any]) -> list[str]:
-    """Log one warning per retired YAML key; return the keys found."""
     found: list[str] = []
     tools = doc.get("tools")
     if isinstance(tools, dict):
@@ -354,7 +298,6 @@ RETIRED_SECTIONS: dict[str, str] = {
 
 
 def warn_retired_sections(doc: Mapping[str, Any]) -> None:
-    """Warn once per process for each leftover retired top-level YAML section."""
     for section, message in RETIRED_SECTIONS.items():
         if section in doc and section not in _retired_sections_warned:
             _retired_sections_warned.add(section)
@@ -362,11 +305,6 @@ def warn_retired_sections(doc: Mapping[str, Any]) -> None:
 
 
 def check_yaml_only_model_env(merged: Mapping[str, Any] | None = None) -> list[str]:
-    """Ignore leftover YAML-only model env; fail load if provider is env-only.
-
-    Warns once when process env still has retired model overlay keys. Leftover
-    ``MODEL_PROVIDER`` with no YAML ``model.provider`` raises ``ConfigError``.
-    """
     global _yaml_only_model_env_warned
     found = [name for name in sorted(YAML_ONLY_ENV_KEYS) if name in os.environ]
     if not found:
@@ -391,11 +329,6 @@ def check_yaml_only_model_env(merged: Mapping[str, Any] | None = None) -> list[s
 
 
 def warn_ignored_memory_hook_env() -> None:
-    """Warn once when a leftover memory-hook env var is set.
-
-    ``memory.enabled`` is YAML-only. The old ``MONKEYBOT_MEMORY_HOOK_ENABLED``
-    override is not read.
-    """
     global _memory_hook_env_warned
     if _memory_hook_env_warned or "MONKEYBOT_MEMORY_HOOK_ENABLED" not in os.environ:
         return
@@ -406,11 +339,6 @@ def warn_ignored_memory_hook_env() -> None:
 
 
 def warn_ignored_tool_denied_patterns_env() -> None:
-    """Warn once when a leftover tool-deny env var is set.
-
-    ``tools.denied_patterns`` is YAML-only. ``MONKEYBOT_TOOL_DENIED_PATTERNS``
-    is not read.
-    """
     global _tool_denied_patterns_env_warned
     if _tool_denied_patterns_env_warned or "MONKEYBOT_TOOL_DENIED_PATTERNS" not in os.environ:
         return
@@ -421,11 +349,6 @@ def warn_ignored_tool_denied_patterns_env() -> None:
 
 
 def warn_ignored_resume_thinking_budget_env() -> None:
-    """Warn once when a leftover resume-thinking-budget env var is set.
-
-    ``compression.resume_thinking_budget`` is YAML-only.
-    ``MONKEYBOT_RESUME_THINKING_BUDGET`` is not read.
-    """
     global _resume_thinking_budget_env_warned
     if _resume_thinking_budget_env_warned or "MONKEYBOT_RESUME_THINKING_BUDGET" not in os.environ:
         return
@@ -437,11 +360,6 @@ def warn_ignored_resume_thinking_budget_env() -> None:
 
 
 def warn_ignored_scheduler_enabled_env() -> None:
-    """Warn once when a leftover scheduler-enabled env var is set.
-
-    ``scheduler.enabled`` is YAML-only. ``MONKEYBOT_SCHEDULER_ENABLED``
-    is not read.
-    """
     global _scheduler_enabled_env_warned
     if _scheduler_enabled_env_warned or "MONKEYBOT_SCHEDULER_ENABLED" not in os.environ:
         return
@@ -452,10 +370,6 @@ def warn_ignored_scheduler_enabled_env() -> None:
 
 
 def warn_ignored_computer_tools_env() -> None:
-    """Warn once when a leftover computer-tools env var is set.
-
-    ``computer.enabled`` is YAML-only. ``MONKEYBOT_COMPUTER_TOOLS`` is not read.
-    """
     global _computer_tools_env_warned
     if _computer_tools_env_warned or "MONKEYBOT_COMPUTER_TOOLS" not in os.environ:
         return
@@ -464,11 +378,6 @@ def warn_ignored_computer_tools_env() -> None:
 
 
 def warn_ignored_fake_provider_events_env() -> None:
-    """Warn once when a leftover fake-provider events env var is set.
-
-    ``fake_provider.events_json`` is YAML-only. ``MONKEYBOT_FAKE_PROVIDER_EVENTS``
-    is not read.
-    """
     global _fake_provider_events_env_warned
     if _fake_provider_events_env_warned or "MONKEYBOT_FAKE_PROVIDER_EVENTS" not in os.environ:
         return
@@ -480,11 +389,6 @@ def warn_ignored_fake_provider_events_env() -> None:
 
 
 def warn_ignored_web_search_env() -> None:
-    """Warn once per leftover web-search env var.
-
-    ``web_search.backend`` and ``web_search.max_results`` are YAML-only.
-    ``WEB_SEARCH_BACKEND`` and ``WEB_SEARCH_MAX_RESULTS`` are not read.
-    """
     global _web_search_backend_env_warned, _web_search_max_results_env_warned
     if not _web_search_backend_env_warned and "WEB_SEARCH_BACKEND" in os.environ:
         _web_search_backend_env_warned = True
@@ -497,12 +401,6 @@ def warn_ignored_web_search_env() -> None:
 
 
 def warn_ignored_todo_list_env() -> None:
-    """Warn once per leftover todo-list env var.
-
-    ``todo_list.enabled`` and ``todo_list.mirror_to_disk`` are YAML-only.
-    ``MONKEYBOT_TODO_LIST_ENABLED`` and ``MONKEYBOT_TODO_LIST_MIRROR_TO_DISK``
-    are not read.
-    """
     global _todo_list_enabled_env_warned, _todo_list_mirror_env_warned
     if not _todo_list_enabled_env_warned and "MONKEYBOT_TODO_LIST_ENABLED" in os.environ:
         _todo_list_enabled_env_warned = True
@@ -518,7 +416,6 @@ def warn_ignored_todo_list_env() -> None:
 
 
 def reset_runtime_env_state_for_tests() -> None:
-    """Clear the process ConfigStore and pin capture (tests only)."""
     global _yaml_only_model_env_warned, _memory_hook_env_warned, _tool_denied_patterns_env_warned
     global _resume_thinking_budget_env_warned, _scheduler_enabled_env_warned
     global _fake_provider_events_env_warned
@@ -650,13 +547,6 @@ def _merge_with_includes(primary_path: Path, root: dict[str, Any]) -> dict[str, 
 def apply_monkeybot_runtime_env(
     *, config_path: Path | None = None, agent_root: Path | None = None
 ) -> Path | None:
-    """Apply YAML-backed defaults to ``os.environ`` (unset ``ENV_MAP`` keys only).
-
-    Always (re)loads the process ``RuntimeConfig`` snapshot. Unchanged files are
-    a digest no-op (same revision). Already-set env keys are never overwritten —
-    ``os.environ`` stays the subprocess transport, not the in-process store.
-    YAML-only ``model.*`` keys stay in the snapshot and are not copied to process env.
-    """
     from monkeybot.core.config.snapshot import (
         get_config_store,
         load_into_store,
@@ -685,7 +575,6 @@ def apply_monkeybot_runtime_env(
     ]
     for env_key in yaml_keys:
         env_val = cfg.env_values[env_key]
-        # Existing process env wins; WORKSPACE_ROOT blocks YAML workspace_root.
         if env_key in os.environ or (
             env_key == "MONKEYBOT_WORKSPACE_ROOT" and os.environ.get("WORKSPACE_ROOT")
         ):
@@ -707,7 +596,6 @@ def apply_monkeybot_runtime_env(
 
 
 def _warn_if_config_path_ignored(loaded: Path | None, config_path: Path | None) -> None:
-    """Warn when a later apply asks for a different YAML than the loaded snapshot."""
     if config_path is None:
         return
     requested = config_path.expanduser().resolve()

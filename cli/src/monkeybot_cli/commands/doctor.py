@@ -1,5 +1,3 @@
-"""monkeybot doctor — environment readiness checks."""
-
 from __future__ import annotations
 
 import argparse
@@ -38,7 +36,6 @@ from monkeybot_cli.runtime_python import (
 
 
 def _runtime_python_version(runtime) -> tuple[int, int, int]:
-    """Ask the runtime interpreter for its version (major, minor, micro)."""
     ok, text = _probe(
         runtime,
         "import sys; print(sys.version_info[0], sys.version_info[1], sys.version_info[2])",
@@ -55,7 +52,6 @@ def _runtime_python_version(runtime) -> tuple[int, int, int]:
 
 
 def _agent_defines_project_extra(agent_root: Path, extra: str) -> bool:
-    """True when the agent ``pyproject.toml`` declares ``extra`` as a project optional."""
     path = agent_root / "pyproject.toml"
     if not path.is_file():
         return False
@@ -71,17 +67,10 @@ def _agent_defines_project_extra(agent_root: Path, extra: str) -> bool:
 
 
 def _cli_overrides_file() -> Path:
-    """Pillow floor shipped next to this package.
-
-    ``uv tool install`` does not read ``[tool.uv] override-dependencies``.
-    browser-harness pins Pillow 12, so a bare install resolves core 3.10
-    instead of a core that requires Pillow 13.
-    """
     return Path(__file__).resolve().parents[1] / "overrides.txt"
 
 
 def _extra_remediation(extra: str, agent_root: Path, runtime) -> str:
-    """Remediation text pointing at the agent project, not the CLI env."""
     if runtime.source in {"cli", MANAGED_RUNTIME_SOURCE}:
         refresh = (
             ", then re-run the agent to refresh the managed runtime"
@@ -104,7 +93,6 @@ def _extra_remediation(extra: str, agent_root: Path, runtime) -> str:
 
 
 def _storage_kind(uri: str) -> str:
-    """Render storage kind without leaking URL credentials or filesystem details."""
     if "://" not in uri:
         return "unknown"
     scheme, remainder = uri.split("://", 1)
@@ -213,7 +201,6 @@ _OLLAMA_REASONING_TAGS = ("qwen3", "gemma4", "gemma-4", "deepseek-r1", "qwq", "m
 
 
 def _is_local_ollama_provider(provider: str) -> bool:
-    """True for ollama-local and legacy ``ollama`` (not ollama-cloud)."""
     key = provider.strip().lower().replace("_", "-")
     return key in {"ollama-local", "ollama"}
 
@@ -233,7 +220,6 @@ def _parse_int(raw: object) -> int | None:
 
 
 def _strict_positive_int(raw: object) -> tuple[int | None, bool]:
-    """Return ``(value, invalid)``. Unset is ``(None, False)``; garbage or ``<1`` is invalid."""
     if raw is None or raw == "":
         return None, False
     if isinstance(raw, bool) or not isinstance(raw, int):
@@ -250,12 +236,6 @@ def _add_reasoning_effort_check(
     provider: str = "",
     model_name: str = "",
 ) -> None:
-    """Note a YAML effort value.
-
-    Severity stays ``warning``: the doctor schema has no ``info`` level, and a
-    passing check does not increment the warning summary. A non-Claude Bedrock
-    model fails this check because the Converse path does not send the field.
-    """
     text = normalize_reasoning_effort(reasoning_effort) or ""
     converse = (
         normalize_model_provider(provider) in {"aws_bedrock", "bedrock"}
@@ -303,7 +283,6 @@ def _add_ollama_local_checks(
     thinking_budget: object,
     num_ctx: object,
 ) -> None:
-    """Warn on local-Ollama prefix-cache traps. Always emit the four check ids."""
     local = _is_local_ollama_provider(provider)
     mlx = "-mlx" in model_name.lower()
     check(

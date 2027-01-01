@@ -1,11 +1,3 @@
-"""Live scenario loading for the T4 runner: a thin wrapper over ``regression/schema``.
-
-Parsing and validation belong to the unified schema (§5.2): ``case`` is required, unknown keys
-and assertion keys outside ``mode: live`` are errors, and ``verifier_on`` / ``verifier_off``
-are a load error while ``EVAL_VERIFIER_MODE`` is unset. This module turns a validated scenario
-into the runner's :class:`regression.t4.models.Scenario` and copies workspace fixtures.
-"""
-
 from __future__ import annotations
 
 import os
@@ -25,16 +17,12 @@ from regression.t4.models import Scenario
 
 EVAL_ROOT = Path(__file__).resolve().parent
 SCENARIOS_ROOT = EVAL_ROOT / "scenarios"
-# Fixture repos and overlays. ``workspace_fixture`` and ``workspace_overlays`` are
-# relative to this directory (``calc_repo``, ``overlays/bug_discount``).
 FIXTURES_ROOT = EVAL_ROOT.parent / "fixtures" / "workspaces"
-# The running agent's default workspace (the agent project under ``regression/t4/agent``).
 _AGENT_WORKSPACE = EVAL_ROOT / "agent" / "workspace"
 _DEFAULT_SESSION_PAUSE_SEC = 5.0
 
 
 def parse_scenario_yaml(text: str, *, sid: str | None) -> Scenario:
-    """Validate one live scenario's YAML text; ``sid`` is its id (the path under ``scenarios/``)."""
     data = yaml.safe_load(text) or {}
     if not isinstance(data, dict):
         raise ValueError("YAML must be a mapping at the top level")
@@ -47,7 +35,6 @@ def parse_scenario_yaml(text: str, *, sid: str | None) -> Scenario:
 
 
 def load_scenario_file(path: Path, root: Path = SCENARIOS_ROOT) -> Scenario:
-    """Load one scenario file; its id is the path under ``root`` without ``.yaml``."""
     return _live(load_scenario(path, root=root))
 
 
@@ -100,18 +87,12 @@ def _relative_under_fixtures(raw: str, key: str) -> str:
 
 
 def load_disk_scenarios(root: Path = SCENARIOS_ROOT) -> list[Scenario]:
-    """Load every scenario under ``root`` (``file/``, ``memory/``, ...).
-
-    A scenario id is its path relative to ``scenarios/`` without the ``.yaml``
-    extension (e.g. ``file/core_read``), matching how ``regression/t4/suites/*.yaml`` reference them.
-    """
     if not root.is_dir():
         return []
     return [load_scenario_file(path, root) for path in sorted(root.rglob("*.yaml"))]
 
 
 def load_scenarios_by_id(scenario_ids: list[str], root: Path = SCENARIOS_ROOT) -> list[Scenario]:
-    """Load exactly the scenarios named in a suite manifest, in that order."""
     missing = [sid for sid in scenario_ids if not (root / f"{sid}.yaml").is_file()]
     if missing:
         raise KeyError(f"Unknown scenario id(s) in suite manifest: {missing}")
@@ -123,13 +104,6 @@ _SUITE_KEYS = frozenset({"id", "scenarios", "python", "verifier_mode"})
 
 
 class SuiteManifest(BaseModel):
-    """One ``regression/t4/suites/<id>.yaml``.
-
-    ``python`` names test files under ``regression/t4/python`` that ``pytest --suite`` also
-    runs; the ``python -m regression.t4`` CLI runs scenarios only. ``verifier_mode`` is the
-    ``EVAL_VERIFIER_MODE`` the suite runs with when the environment does not set one.
-    """
-
     id: str
     scenarios: list[str]
     python: list[str] = Field(default_factory=list)
@@ -164,13 +138,11 @@ def load_suite_manifest(path: Path) -> SuiteManifest:
 
 
 def load_suite(path: Path) -> tuple[str, list[str]]:
-    """Parse a suite manifest YAML; returns ``(suite_id, scenario_ids)``."""
     manifest = load_suite_manifest(path)
     return manifest.id, list(manifest.scenarios)
 
 
 def agent_workspace_root() -> Path:
-    """Workspace root of the running eval agent (``MONKEYBOT_AGENT_WORKSPACE`` or the agent project's)."""
     raw = os.environ.get("MONKEYBOT_AGENT_WORKSPACE", "").strip()
     return Path(raw).expanduser() if raw else _AGENT_WORKSPACE
 
@@ -180,7 +152,6 @@ def fixture_source(scenario: Scenario) -> Path | None:
 
 
 def fixture_file(scenario: Scenario, rel: str) -> Path | None:
-    """Pristine copy of ``rel`` as the agent first saw it: the last overlay that has it, else the fixture."""
     for overlay in reversed(scenario.workspace_overlays):
         candidate = FIXTURES_ROOT / overlay / rel
         if candidate.is_file():
@@ -192,19 +163,12 @@ def fixture_file(scenario: Scenario, rel: str) -> Path | None:
 
 
 def workspace_subdir_name(scenario: Scenario) -> str:
-    """Per-scenario directory name inside the agent workspace (``eval-<id>``, slashes flattened)."""
     return "eval-" + scenario.id.replace("/", "-")
 
 
 def materialize_workspace(
     scenario: Scenario, workspace_root: Path | None = None
 ) -> tuple[Scenario, Path | None]:
-    """Copy the scenario's fixture into the agent workspace; return the scenario with
-    ``{workspace_subdir}`` substituted into its messages, plus the copied directory.
-
-    Scenarios without a ``workspace_fixture`` are returned unchanged with ``None``.
-    The copy is recreated on every run so a previous run's edits never leak in.
-    """
     source = fixture_source(scenario)
     if source is None:
         return scenario, None

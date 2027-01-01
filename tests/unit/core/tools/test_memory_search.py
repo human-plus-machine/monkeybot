@@ -1,5 +1,3 @@
-"""memory_search is read-only recall through mempalace search."""
-
 from __future__ import annotations
 
 import json

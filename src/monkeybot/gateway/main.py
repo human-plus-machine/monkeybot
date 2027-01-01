@@ -1,11 +1,3 @@
-"""
-Gateway server entrypoint (SSE harness).
-
-Run locally with:
-
-    python -m monkeybot.gateway.main
-"""
-
 from __future__ import annotations
 
 import logging
@@ -19,7 +11,6 @@ __all__ = ["app"]
 
 
 def _configure_runtime() -> None:
-    """Load the selected agent only when this module is executed as an entrypoint."""
     layout = ensure_gateway_runtime_env()
     logging.basicConfig(
         level=normalize_log_level(current_env("LOG_LEVEL") or None),

@@ -1,5 +1,3 @@
-"""Tests for extras catalog + ``monkeybot new --with`` parsing."""
-
 from __future__ import annotations
 
 import os

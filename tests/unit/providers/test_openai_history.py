@@ -1,5 +1,3 @@
-"""OpenAI chat history conversion (`_messages_to_openai`, block-native)."""
-
 from __future__ import annotations
 
 import base64
@@ -23,7 +21,6 @@ from testkit.conversations import (
 
 
 def _pdf_bytes(text: str | None = "Hello World") -> bytes:
-    """Build a minimal real one-page PDF, with a text layer unless *text* is None."""
     from pypdf import PdfWriter
     from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -116,7 +113,6 @@ async def test_openai_assistant_toolrequest_only() -> None:
 
 
 async def test_openai_skips_thinking_blocks() -> None:
-    """Ollama/HF must not crash when history contains Thinking from a prior turn."""
     m = Message(
         role="assistant",
         content=[
@@ -146,7 +142,6 @@ async def test_openai_skips_thinking_blocks() -> None:
 
 
 async def test_openai_tool_response_image_promotes_pixels_to_synthetic_user_row() -> None:
-    """Tool rows are text-only; the pixels ride a synthetic user row appended after."""
     from monkeybot.core.types.content_blocks import Image
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -185,7 +180,6 @@ async def test_openai_tool_response_image_promotes_pixels_to_synthetic_user_row(
 
 
 async def test_openai_tool_response_fan_out_promotes_one_merged_row() -> None:
-    """Two image tool results in one message must not insert a user row between the tool rows."""
     from monkeybot.core.types.content_blocks import Image
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -219,7 +213,6 @@ async def test_openai_tool_response_fan_out_promotes_one_merged_row() -> None:
 
 
 async def test_openai_user_image_becomes_image_url() -> None:
-    """User-attached images must convert to a Chat Completions image_url block, not raise."""
     from monkeybot.core.types.content_blocks import Image
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -238,7 +231,6 @@ async def test_openai_user_image_becomes_image_url() -> None:
 
 
 async def test_openai_user_file_becomes_text_placeholder() -> None:
-    """Unparseable file bytes must not raise; falls back to the can't-read placeholder."""
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -257,14 +249,11 @@ async def test_openai_user_file_becomes_text_placeholder() -> None:
     assert "isn't supported here instead of guessing" in content[1]["text"]
     assert "a.pdf" in content[1]["text"]
     assert "cGRm" not in content[1]["text"]
-    # Must not reuse tool-result media wording, which invites the model to
-    # "describe" content it was never actually given.
     assert "describe" not in content[1]["text"].lower()
     assert "already shown in the ui" not in content[1]["text"].lower()
 
 
 async def test_openai_user_pdf_with_text_layer_sends_extracted_text() -> None:
-    """A real PDF with a text layer must reach the model as actual text, not a placeholder."""
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -287,7 +276,6 @@ async def test_openai_user_pdf_with_text_layer_sends_extracted_text() -> None:
 
 
 async def test_openai_tool_response_pdf_with_text_layer_sends_extracted_text() -> None:
-    """A model-initiated load_file on a PDF must also get real text, not the media placeholder."""
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -314,7 +302,6 @@ async def test_openai_tool_response_pdf_with_text_layer_sends_extracted_text() -
 
 
 async def test_openai_user_pdf_without_text_layer_falls_back_to_placeholder() -> None:
-    """A scanned/image-only PDF (no text layer) must fall back to the can't-read placeholder."""
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -331,11 +318,10 @@ async def test_openai_user_pdf_without_text_layer_falls_back_to_placeholder() ->
 
 
 async def test_extract_pdf_text_truncates_long_text() -> None:
-    """Without a workspace, a huge PDF is inlined up to the ceiling and says so."""
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import _extract_pdf_text
 
-    long_text = "word " * 30_000  # 150k chars, over the 128k no-workspace inline ceiling
+    long_text = "word " * 30_000
     block = File(mime_type="application/pdf", data=_pdf_b64(long_text))
     result = await _extract_pdf_text(block)
     assert result is not None
@@ -345,7 +331,6 @@ async def test_extract_pdf_text_truncates_long_text() -> None:
 
 
 async def test_extract_pdf_text_sizes_from_window_without_workspace() -> None:
-    """A known small window caps the inline extract even when nothing can spill."""
     from monkeybot.core.llm.provider import ProviderCallHints
     from monkeybot.core.tools.spill_inventory import spill_budgets_from_window
     from monkeybot.core.types.content_blocks import File
@@ -362,14 +347,13 @@ async def test_extract_pdf_text_sizes_from_window_without_workspace() -> None:
 
 
 async def test_extract_pdf_text_spills_and_reuses_path(tmp_path) -> None:
-    """A PDF over the inline budget spills once; a second extract reuses that file."""
     import os
 
     from monkeybot.core.llm.provider import ProviderCallHints
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import _extract_pdf_text
 
-    body = "word " * 1_500  # 7.5k chars: over an 8k-window inline budget, under the read cap
+    body = "word " * 1_500
     block = File(mime_type="application/pdf", data=_pdf_b64(body))
     hints = ProviderCallHints(
         session_id="sess",
@@ -380,7 +364,7 @@ async def test_extract_pdf_text_spills_and_reuses_path(tmp_path) -> None:
     (spill_file,) = tmp_path.glob(".monkeybot/spill/**/*.txt")
     os.utime(spill_file, ns=(1_000_000_000, 1_000_000_000))
     second = await _extract_pdf_text(block, hints)
-    assert spill_file.stat().st_mtime_ns == 1_000_000_000  # not rewritten
+    assert spill_file.stat().st_mtime_ns == 1_000_000_000
     assert first is not None
     assert first == second
     assert "Full output at:" in first
@@ -396,7 +380,6 @@ async def test_extract_pdf_text_spills_and_reuses_path(tmp_path) -> None:
 
 
 async def test_openai_user_image_only_message() -> None:
-    """Single-block image-only user message (no leading Text) must not collapse to a bare string."""
     from monkeybot.core.types.content_blocks import Image
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -409,7 +392,6 @@ async def test_openai_user_image_only_message() -> None:
 
 
 async def test_openai_user_file_only_message() -> None:
-    """Single-block file-only user message (no leading Text) must not raise."""
     from monkeybot.core.types.content_blocks import File
     from monkeybot.providers._openai_compat import messages_to_openai
 
@@ -440,9 +422,6 @@ async def test_openai_canonical_four_turn() -> None:
 
 
 async def test_openai_token_count_bounded_for_promoted_image() -> None:
-    """A promoted image_url must not be tokenized as JSON text — that would count a
-    1MB screenshot's base64 data URL at ~1 token per 4 chars (~340K tokens) and
-    trigger spurious compaction."""
     import tiktoken
 
     from monkeybot.providers._openai_compat import openai_messages_token_count
@@ -463,9 +442,6 @@ async def test_openai_token_count_bounded_for_promoted_image() -> None:
 
 
 async def test_openai_canonical_four_turn_image_tool_result_inserts_promoted_row() -> None:
-    """The canonical four-turn shape, but the tool result is an image: five OpenAI
-    rows (one more than the text-result variant) because the promoted media row
-    is appended after the tool row, before the closing assistant turn."""
     msgs = typed_messages_four_turn_image_tool_result()
     _sys, rows = await _messages_to_openai(msgs)
     assert [r["role"] for r in rows] == ["user", "assistant", "tool", "user", "assistant"]

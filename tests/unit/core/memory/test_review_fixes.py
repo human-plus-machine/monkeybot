@@ -1,5 +1,3 @@
-"""P1/P2 review coverage for MemPalace isolation, durability, and lifecycle."""
-
 from __future__ import annotations
 
 import asyncio

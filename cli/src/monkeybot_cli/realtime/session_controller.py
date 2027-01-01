@@ -1,5 +1,3 @@
-"""WebSocket session controller that emits ChatUiEvent for the shared TUI."""
-
 from __future__ import annotations
 
 import asyncio
@@ -51,8 +49,6 @@ VoiceState = Literal["listening", "muted", "ptt_held", "speaking"]
 
 
 class RealtimeSessionController:
-    """Owns the realtime WebSocket loop; emits UI events; never writes stdout."""
-
     turn_based: bool = False
 
     def __init__(
@@ -100,7 +96,6 @@ class RealtimeSessionController:
         self._emit_fn(ChatUiEvent(kind=kind, payload=payload))
 
     def set_emit(self, emit: EmitFn) -> None:
-        """Replace the UI event sink (used when the TUI takes ownership)."""
         self._emit_fn = emit
 
     @property
@@ -112,7 +107,6 @@ class RealtimeSessionController:
         return self._reconnecting
 
     def set_ptt_held(self, held: bool) -> None:
-        """In-TUI Space PTT (SSH-safe alternative to global pynput)."""
         self._tui_ptt_held = bool(held)
         self._emit_voice_state()
 
@@ -130,7 +124,6 @@ class RealtimeSessionController:
             return False
         if self.push_to_talk is not None or self._tui_ptt_held:
             return self._ptt_held()
-        # No PTT configured: open mic when audio enabled (open-mic mode).
         return self.audio_enabled
 
     def _compute_voice_state(self, *, level_db: float | None = None) -> VoiceState:
@@ -385,7 +378,6 @@ class RealtimeSessionController:
             self._emit("error", message=f"Send failed: {exc}")
 
     def _spawn_background(self, coro: Any, *, name: str) -> None:
-        """Schedule ``coro`` and retain the task so it is not GC'd mid-flight."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:

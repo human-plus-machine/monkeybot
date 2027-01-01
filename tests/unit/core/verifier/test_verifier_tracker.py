@@ -1,5 +1,3 @@
-"""ProgressTracker edit-tool signals: every real write tool must be tracked."""
-
 from __future__ import annotations
 
 import pytest

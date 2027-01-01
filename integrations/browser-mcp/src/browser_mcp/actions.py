@@ -1,9 +1,3 @@
-"""Shared action bodies for single tools and ``browser_act``.
-
-Tool wrappers in ``server.py`` resolve a tab, call these helpers, then attach
-an observation. ``browser_act`` runs the same helpers in a loop.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -52,8 +46,6 @@ WAIT_IDLE_NOTE = "network idle is only available on the focused tab; DOM settle 
 
 @dataclass
 class ActContext:
-    """Mutable handle plus tab callbacks so the executor can switch tabs."""
-
     helpers: Any
     handle: TabHandle
     for_action: Callable[[str | None], TabHandle]
@@ -360,7 +352,6 @@ def _step_error(index: int, message: str) -> dict[str, Any]:
 
 
 def validate_steps(steps: Any) -> dict[str, Any] | list[dict[str, Any]]:
-    """Return normalized steps, or ``{ok:false, error, step_index}``."""
     if not isinstance(steps, list):
         return _step_error(0, "steps must be a list of objects")
     if len(steps) > MAX_ACT_STEPS:

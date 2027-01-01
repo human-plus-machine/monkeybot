@@ -1,5 +1,3 @@
-"""Bedrock token estimation fallback."""
-
 from __future__ import annotations
 
 from monkeybot.core.types.content_blocks import IMAGE_TOKEN_ESTIMATE
@@ -28,7 +26,6 @@ def test_estimate_uses_conservative_chars_per_token() -> None:
         messages=[],
         tools=None,
     )
-    # 300 chars / 3 = 100 (not / 4 = 75)
     assert n == 100
 
 

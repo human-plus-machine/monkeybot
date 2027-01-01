@@ -1,5 +1,3 @@
-"""SQLite durable per-session turn locks for multi-replica gateway deployments."""
-
 from __future__ import annotations
 
 import asyncio
@@ -25,8 +23,6 @@ def session_turn_stale_ms() -> int:
 
 
 class SQLiteSessionTurnLockStore:
-    """SQLite-backed exclusive turn lock per session."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -54,14 +50,6 @@ class SQLiteSessionTurnLockStore:
 
     @with_conn_lock
     async def release_all_claims(self) -> int:
-        """Clear every held claim and return how many were held.
-
-        Call once at gateway startup, before any turn can start. A SQLite
-        database belongs to one gateway process, so a claim still held when a
-        new process opens it was left by a process that was killed mid-turn and
-        never ran ``release``. Without this, that session answers every reply
-        with ``SESSION_BUSY`` until the claim goes stale.
-        """
         cursor = await self._conn.execute(
             """
             UPDATE session_turn_locks

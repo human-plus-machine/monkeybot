@@ -1,5 +1,3 @@
-"""Tests for Anthropic cache_control markers and cache usage field mapping."""
-
 from __future__ import annotations
 
 import copy
@@ -111,9 +109,6 @@ def _expected_cached_system() -> list[dict[str, Any]]:
     ]
 
 
-# --- Task 1: _utils helpers ---
-
-
 def test_build_cached_system_blocks_shape() -> None:
     assert build_cached_system_blocks("SYS") == [
         {"type": "text", "text": "SYS", "cache_control": {"type": "ephemeral"}}
@@ -121,15 +116,6 @@ def test_build_cached_system_blocks_shape() -> None:
 
 
 def test_volatile_markers_cover_every_heading_constant() -> None:
-    """Every volatile heading must be detectable by the cache splitter.
-
-    The markers used to be literals duplicated by hand in ``providers._utils``
-    (the owning modules cannot be imported there: ``core.context`` ->
-    ``core.config.settings`` -> ``providers.claude`` cycles). They drifted the
-    first time a heading gained a prose body, silently pushing volatile text
-    into the cached prefix. Both sides now share ``core.prompts.headings``; this
-    test keeps a heading from being added there without joining the marker set.
-    """
     for heading in (
         CURRENT_DATE_HEADING,
         MEMORY_INDEX_HEADING,
@@ -150,10 +136,9 @@ def test_volatile_markers_cover_every_heading_constant() -> None:
 
 
 def test_volatile_markers_ignore_prose_under_the_heading() -> None:
-    """A marker is the title line only, so heading prose can be reworded freely."""
     for marker in VOLATILE_SECTION_MARKERS:
         assert marker.startswith("\n\n## ")
-        assert marker.count("\n") == 3, marker  # two leading, one closing the title
+        assert marker.count("\n") == 3, marker
     assert heading_marker("\n\n## Memory index\nprose here\n") == "\n\n## Memory index\n"
 
 
@@ -235,7 +220,7 @@ def test_mark_conversation_cache_breakpoints_marks_last_two() -> None:
         {"role": "user", "content": "u2"},
     ]
     marked = mark_conversation_cache_breakpoints(messages, max_breakpoints=2)
-    assert messages[0] == {"role": "user", "content": "u1"}  # input untouched
+    assert messages[0] == {"role": "user", "content": "u1"}
     assert marked[0] == {"role": "user", "content": "u1"}
     assert marked[1]["content"] == [
         {"type": "text", "text": "a1", "cache_control": {"type": "ephemeral"}}
@@ -258,7 +243,6 @@ def test_mark_conversation_cache_breakpoints_advances_with_turns() -> None:
         ],
         max_breakpoints=2,
     )
-    # Newest marked block advances from u1 -> u2.
     assert turn1[0]["content"][0]["text"] == "u1"
     assert turn2[-1]["content"][0]["text"] == "u2"
     assert "cache_control" in turn2[-1]["content"][0]
@@ -376,10 +360,7 @@ def test_prepare_payload_total_breakpoints_within_limit() -> None:
     )
     assert _count_cache_controls(converted) >= 1
     assert total <= 4
-    assert total == 4  # 1 system + 1 tools + 2 conversation
-
-
-# --- Task 2: ClaudeProvider ---
+    assert total == 4
 
 
 @pytest.mark.asyncio
@@ -532,9 +513,6 @@ async def test_vertex_count_input_tokens_falls_back_when_unsupported() -> None:
     assert n > 0
 
 
-# --- Task 3: VertexClaudeProvider ---
-
-
 @pytest.mark.asyncio
 async def test_vertex_enabled_system_is_cached_block_list() -> None:
     provider = VertexClaudeProvider(project_id="p")
@@ -592,9 +570,6 @@ async def test_vertex_usage_missing_cache_fields_reads_zero() -> None:
     assert usage.cached_tokens == 0
 
 
-# --- Task 4: BedrockProvider ---
-
-
 @pytest.mark.asyncio
 async def test_bedrock_enabled_system_is_cached_block_list() -> None:
     provider = BedrockProvider(aws_region="us-east-1")
@@ -650,9 +625,6 @@ async def test_bedrock_usage_missing_cache_fields_reads_zero() -> None:
     assert usage.cache_read_tokens == 0
     assert usage.cache_creation_tokens == 0
     assert usage.cached_tokens == 0
-
-
-# --- Task 5: cross-provider parity ---
 
 
 def _provider_factories(
@@ -746,7 +718,6 @@ async def test_all_three_providers_conversation_markers_advance(
     msgs_long = await _capture(longer)
     assert _count_cache_controls(msgs_short) >= 1
     assert _count_cache_controls(msgs_long) >= 1
-    # Newest marked text advances as turns are appended.
     short_text = msgs_short[-1]["content"][0]["text"]
     long_text = msgs_long[-1]["content"][0]["text"]
     assert short_text == "u1"

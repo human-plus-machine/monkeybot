@@ -1,5 +1,3 @@
-"""Settle, snapshot, and post-action observation."""
-
 from __future__ import annotations
 
 import logging

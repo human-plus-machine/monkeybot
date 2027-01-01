@@ -1,5 +1,3 @@
-"""Character caps for prompt sections."""
-
 from monkeybot.core.prompts.section_budget import (
     SECTION_CHAR_CAPS,
     clip_head_and_tail,

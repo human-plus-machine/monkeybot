@@ -1,5 +1,3 @@
-"""Contract tests for :class:`~monkeybot.core.workspace.local.LocalWorkspaceStorage`."""
-
 from __future__ import annotations
 
 import asyncio

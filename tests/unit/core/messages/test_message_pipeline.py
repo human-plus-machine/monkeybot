@@ -1,5 +1,3 @@
-"""Tests for transform_context / convert_to_provider pipeline."""
-
 from __future__ import annotations
 
 import pytest
@@ -59,11 +57,6 @@ def test_transform_drops_ui_only_turns() -> None:
 
 
 def test_transform_coalesces_roles_after_dropping_interior_ui_only_turn() -> None:
-    """Dropping an interior UI-only row must not leave adjacent equal roles.
-
-    ``user → assistant → user(UI-only) → assistant`` becomes two adjacent
-    assistant messages after the strip; Anthropic/Gemini reject that shape.
-    """
     msgs = [
         Message(role="user", content=[Text(text="hi")]),
         Message(role="assistant", content=[Text(text="first")]),
@@ -88,17 +81,14 @@ def test_transform_repairs_missing_tool_result() -> None:
             role="assistant",
             content=[ToolRequest(id="c1", name="read_file", args={"path": "a"})],
         ),
-        # Missing tool response — integrity repair should synthesize one.
         Message(role="user", content=[Text(text="continue")]),
     ]
     out = transform_context(msgs)
-    # Repair inserts a synthetic tool-result user turn before the next user text.
     tool_results = [b for m in out for b in m.content if isinstance(b, ToolResponse)]
     assert any(b.id == "c1" for b in tool_results)
 
 
 def test_transform_strips_thinking_from_final_assistant_turns() -> None:
-    """Final-text Thinking is UI/history-only; keep it on tool-request turns."""
     msgs = [
         Message(role="user", content=[Text(text="hi")]),
         Message(
@@ -208,11 +198,6 @@ def _tool_result_ids(messages: list[Message]) -> list[str]:
     ],
 )
 def test_transform_keeps_one_tool_result_when_ui_row_splits_the_pair(gap: Message) -> None:
-    """A UI-only row between a call and its result must not invent a second result.
-
-    Bedrock rejects a user turn whose toolResult count exceeds the previous
-    turn's toolUse count. The real result is the one that survives.
-    """
     out = transform_context(_tool_pair_with_gap(gap))
     results = [
         block for message in out for block in message.content if isinstance(block, ToolResponse)
@@ -236,7 +221,6 @@ def test_transform_keeps_one_tool_result_when_ui_row_splits_the_pair(gap: Messag
 
 
 def test_transform_keeps_both_results_when_confirmation_splits_their_arrival() -> None:
-    """One call in a batch returns immediately; the other waits on a confirmation row."""
     out = transform_context(
         [
             Message(role="user", content=[Text(text="hi")]),

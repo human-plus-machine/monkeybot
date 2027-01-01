@@ -1,5 +1,3 @@
-"""Client error text names the failure kind and never the provider body."""
-
 from __future__ import annotations
 
 import httpx

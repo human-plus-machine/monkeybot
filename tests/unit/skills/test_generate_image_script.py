@@ -1,5 +1,3 @@
-"""Tests for image-generator skill script (no live Vertex calls)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -54,7 +52,6 @@ def _vertex_response(png: bytes) -> MagicMock:
 
 @pytest.fixture
 def mock_vertex_genai(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
-    """Install fake google.genai modules matching the pinned SDK response shape."""
 
     def _install(*, client_factory: Callable[..., MagicMock] | None = None) -> dict[str, Any]:
         response = _vertex_response(_MINIMAL_PNG)

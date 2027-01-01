@@ -1,5 +1,3 @@
-"""DuckDuckGo web search backend (zero-config default via the ``ddgs`` package)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,9 +21,6 @@ class DuckDuckGoBackend:
             try:
                 return list(DDGS().text(query, max_results=max_results))
             except Exception as exc:
-                # ddgs >= 7 raises DDGSException("No results found.") on zero hits
-                # instead of returning []. Treat zero hits as empty; re-raise
-                # transport, rate-limit, and other backend failures.
                 if type(exc).__name__ == "DDGSException" and "no results" in str(exc).lower():
                     return []
                 raise

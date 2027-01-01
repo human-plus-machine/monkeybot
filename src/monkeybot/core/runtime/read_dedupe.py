@@ -1,10 +1,3 @@
-"""Store a repeated ``read_file`` result once.
-
-The ledger is a hint. A stub is stored only when the earlier result is still in
-this thread and its text still matches. Anything else — a different thread, a
-cleared ledger, a missing or trimmed row — stores the full text again.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +15,6 @@ from monkeybot.core.types.content_blocks import ContentBlock, Text, ToolResponse
 
 logger = logging.getLogger(__name__)
 
-# Shorter results cost less than a history load plus a stub the model must interpret.
 READ_REPEAT_MIN_CHARS = 2000
 
 STUB_NOTE = (
@@ -44,8 +36,6 @@ class _ReadIdentity:
 
 @dataclass(frozen=True)
 class _ReadDecision:
-    """What to record after the batch is stored, for one ``read_file`` result."""
-
     call_id: str
     thread_id: str
     path: str
@@ -56,7 +46,6 @@ class _ReadDecision:
 
 
 def text_hash(text: str) -> str:
-    """Stable hash of a stored tool result. The text itself is not kept."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -67,7 +56,6 @@ def _as_int(value: object) -> int | None:
 
 
 def _read_identity(text: str) -> _ReadIdentity | None:
-    """Path and line range of a successful ``read_file`` body, or ``None``."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
@@ -111,7 +99,6 @@ def _response_text(block: ToolResponse) -> str:
 async def _stored_texts(
     history: HistoryStore, thread_id: str, call_ids: set[str]
 ) -> dict[str, str] | None:
-    """Text of the named tool responses, or ``None`` when history cannot be read."""
     try:
         rows = await history.load(thread_id)
     except Exception:
@@ -136,10 +123,6 @@ async def replace_repeated_reads(
     thread_id: str,
     ledger: FileReadLedger | None,
 ) -> tuple[list[ContentBlock], list[_ReadDecision]]:
-    """Replace a confirmed repeat with a stub. The first read of a range is unchanged.
-
-    History is loaded only when a ledger hint says this exact text was stored before.
-    """
     prepared = list(blocks)
     if ledger is None:
         return prepared, []
@@ -232,11 +215,6 @@ def remember_stored_reads(
     decisions: Sequence[_ReadDecision],
     ledger: FileReadLedger | None,
 ) -> None:
-    """Record a read only when the stored text is the text the tool returned.
-
-    A stub marks the existing hint so the next read of that range is sent in full.
-    A trimmed result is not recorded, and a later read sends the file again.
-    """
     if ledger is None or not decisions:
         return
     by_id: dict[str, str] = {}

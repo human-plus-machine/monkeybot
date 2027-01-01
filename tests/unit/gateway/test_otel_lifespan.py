@@ -1,5 +1,3 @@
-"""Gateway lifespan observability wiring."""
-
 from __future__ import annotations
 
 import asyncio
@@ -59,7 +57,6 @@ async def test_gateway_startup_with_bad_otlp(monkeypatch: pytest.MonkeyPatch) ->
 async def test_asgi_lifespan_loads_agent_dotenv_before_observability(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ASGI imports defer bootstrap, but startup must load root .env first."""
     from monkeybot.core.mcp.mcp_client import MCPClient
 
     agent = tmp_path / "agent"
@@ -120,7 +117,6 @@ async def test_asgi_lifespan_loads_agent_dotenv_before_observability(
 async def test_startup_failure_tears_down_background_mcp(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A startup error after autoConnect begins still runs gateway teardown."""
     from monkeybot.core.config.settings import ConfigError
     from monkeybot.core.mcp.mcp_client import MCPClient
     from monkeybot.gateway.sse.app import GatewayRuntime

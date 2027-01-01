@@ -1,5 +1,3 @@
-"""A load_file image is a reference in history and the same bytes on later calls."""
-
 from __future__ import annotations
 
 import base64

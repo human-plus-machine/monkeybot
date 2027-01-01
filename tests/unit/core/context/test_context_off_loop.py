@@ -1,5 +1,3 @@
-"""AGENT.md and the skill folders are read off the event loop."""
-
 from __future__ import annotations
 
 import threading
@@ -22,7 +20,6 @@ description: A skill used to check discovery.
 async def test_build_context_reads_agent_and_skills_off_the_loop(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The two reads run on a worker, and the turn still sees the file text."""
     agent_path = tmp_path / "AGENT.md"
     agent_path.write_text("You are a test agent\n", encoding="utf-8")
     skills = tmp_path / "skills"

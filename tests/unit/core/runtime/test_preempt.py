@@ -1,5 +1,3 @@
-"""race_preempt aborts the current step and lets Stop win."""
-
 from __future__ import annotations
 
 import asyncio

@@ -1,18 +1,9 @@
-"""Fixed web-search backend for scripted scenarios.
-
-Records every query. Returns the configured results, sliced to ``max_results``.
-Scenarios that name ``WEB_SEARCH_BACKEND=fake`` assert these titles so a real
-backend cannot pass.
-"""
-
 from __future__ import annotations
 
 from monkeybot.web_search.protocol import SearchResult
 
 
 class FakeWebSearchBackend:
-    """In-memory backend. ``queries`` is ``(query, max_results)`` in call order."""
-
     name = "fake"
 
     def __init__(self, results: list[SearchResult] | None = None) -> None:

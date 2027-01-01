@@ -1,9 +1,3 @@
-"""CI contract: loop span names and required attribute keys match design catalog.
-
-Catalog: .monkeymode/observability/design/1a-discovery.md (span hierarchy),
-1b-contracts.md (helpers + attrs). Values are not asserted except usage zeros.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -22,7 +16,6 @@ from testkit.history import FakeHistory
 from testkit.inspectors import AllowInspector
 from testkit.provider import FakeProvider
 
-# Span names that must appear in the scenarios below (1a-discovery.md).
 EXPECTED_SPAN_NAMES: frozenset[str] = frozenset(
     {
         "monkeybot.run",
@@ -33,7 +26,6 @@ EXPECTED_SPAN_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# Required attribute keys per span (keys only; 1a + 1b).
 REQUIRED_ATTRS: dict[str, frozenset[str]] = {
     "monkeybot.run": frozenset(
         {"thread.id", "request.id", "user.message", "trace.input", "trace.output"}

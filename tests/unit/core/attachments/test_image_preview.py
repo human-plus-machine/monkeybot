@@ -1,5 +1,3 @@
-"""Bounded provider-facing image previews keep originals on disk."""
-
 from __future__ import annotations
 
 import base64

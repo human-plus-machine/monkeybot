@@ -1,5 +1,3 @@
-"""T2-OPS-01 and T2-OPS-02: ``monkeybot run`` boot and ``new`` then ``validate``."""
-
 from __future__ import annotations
 
 import asyncio
@@ -97,7 +95,6 @@ def _agent_tree(root: Path) -> None:
 @pytest.mark.slow
 @pytest.mark.case("T2-OPS-01")
 def test_cli_run_boots_and_sigint_exits_130(tmp_path: Path) -> None:
-    """``monkeybot run`` with ``MODEL_PROVIDER=fake`` serves both health routes and exits 130 on SIGINT."""
     _agent_tree(tmp_path)
     port = _free_port()
     env = os.environ.copy()
@@ -140,7 +137,6 @@ def test_cli_run_boots_and_sigint_exits_130(tmp_path: Path) -> None:
 
 @pytest.mark.case("T2-OPS-02")
 def test_cli_new_then_validate(tmp_path: Path) -> None:
-    """``monkeybot new`` then ``monkeybot validate`` passes on the scaffold."""
     dest = tmp_path / "agent"
     new = subprocess.run(
         [
@@ -194,7 +190,6 @@ def _redact(text: str) -> str:
 
 @pytest.mark.case("T2-OPS-03")
 async def test_cli_chat_prints_scripted_gateway_reply(tmp_path: Path) -> None:
-    """``monkeybot chat`` one message against an in-process gateway prints the scripted reply."""
     import tempfile
 
     import uvicorn

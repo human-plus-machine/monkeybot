@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.path_safety``."""
-
 from __future__ import annotations
 
 from pathlib import Path

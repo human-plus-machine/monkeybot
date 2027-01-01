@@ -1,5 +1,3 @@
-"""Assert-based self-check for regression/t4/score.py's pure judge_expected logic (no network)."""
-
 from __future__ import annotations
 
 import os

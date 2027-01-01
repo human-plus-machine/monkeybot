@@ -1,5 +1,3 @@
-"""Scripted providers shared by loop tests."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -29,19 +27,11 @@ class _CassetteCall(Protocol):
 
 
 class _Cassette(Protocol):
-    """The part of a T3a cassette this module reads. The model lives in ``regression``."""
-
     @property
     def calls(self) -> Sequence[_CassetteCall]: ...
 
 
 def scripted_from_cassette(cassette: _Cassette, *, name: str = "fake") -> ScriptedProvider:
-    """Strict multi-turn provider that answers each ``stream()`` call from ``cassette``.
-
-    One cassette call is one turn. A call past the last recorded one raises
-    ``ScriptedProviderExhaustedError``, so a replay that diverges from the recording
-    fails instead of getting an empty reply.
-    """
     turns: list[list[ProviderEvent | RaiseStep | HangStep]] = []
     for position, call in enumerate(cassette.calls):
         events: list[ProviderEvent | RaiseStep | HangStep] = []
@@ -105,8 +95,6 @@ class FakeProvider:
 
 
 class CapturingProvider:
-    """Records the system message text passed in for each ``stream()`` call."""
-
     def __init__(self, scripted: list[list[ProviderEvent]]) -> None:
         self._scripted = scripted
         self.system_texts: list[str] = []
@@ -158,8 +146,6 @@ class CapturingProvider:
 
 
 class ToolsRecordingProvider(FakeProvider):
-    """FakeProvider that records tool names passed to each ``stream`` call."""
-
     def __init__(self, scripted: list[list[object]]) -> None:
         super().__init__(scripted)
         self.stream_tools: list[list[str]] = []

@@ -1,29 +1,3 @@
-"""Requirement + cap assertions evaluated against SSE telemetry, independent of judge score.
-
-Caps (``max_*`` / ``min_score``) and requirements (``required_tools``, ``min_tool_calls``,
-``min_subagent_calls``, ``min_summarizations``, ``min_verdicts``, ``max_verdicts``,
-``verdict_status_in``, ``verdict_severity_max``, ``files_not_touched``,
-``response_contains``, ``response_regex``, ``response_not_contains``) are read
-straight from a scenario's ``assertions`` mapping; keys that aren't present are
-simply not checked.
-
-Coding scenarios (a ``workspace_fixture`` copied into the agent workspace) also check the
-resulting files: ``workspace_command_passes`` (command exits 0 in the copy),
-``workspace_file_contains`` (``{path: substring}``), ``workspace_unchanged`` (paths whose
-bytes still equal the fixture), ``final_text_regex`` (last turn's text) and
-``verified_before_final`` (the last verification command succeeded and nothing wrote after it).
-
-Nested ``verifier_off`` / ``verifier_on`` blocks are selected by
-``EVAL_VERIFIER_MODE`` (``off`` or ``on``). When the env is unset, nested
-blocks are ignored and only the top-level keys apply.
-
-Scenario files use the unified spellings (§5.3.1): ``tool_calls`` (``min``, ``max``, and
-per-tool counts) and ``verdicts`` (``min``, ``max``, ``status_in``, ``severity_max``,
-``signals_include``, ``signals_exclude``) replace the ``*_tool_calls``, ``min_subagent_calls``
-and ``*_verdicts`` keys above, which this engine still reads. A key the live runner does not
-evaluate is reported as a failure instead of being skipped.
-"""
-
 from __future__ import annotations
 
 import fnmatch
@@ -44,14 +18,12 @@ from regression.t4.scenario_loader import fixture_file
 
 _NESTED_ASSERTION_KEYS = frozenset({"verifier_off", "verifier_on"})
 
-# Mirrors the default ``coding.verification_gate.verify_commands``.
 DEFAULT_VERIFY_REGEX = (
     r"\bpytest\b|\bnpm (run )?test\b|\bpnpm (run )?test\b|\bcargo test\b|\bgo test\b"
     r"|\bmake (test|check)\b|\bruff\b|\bmypy\b|\btsc\b"
 )
 _WRITE_TOOLS = frozenset({"write_file", "replace_in_file", "apply_patch"})
 _WORKSPACE_COMMAND_TIMEOUT_SEC = 180
-# ``metrics`` is read by the judge (score.py), not checked here.
 _EVALUATED_KEYS = frozenset(
     {
         "metrics",
@@ -97,12 +69,6 @@ _VERDICT_KEYS = frozenset(
 
 
 def live_invariant_failures(turn_completes: Sequence[int | None]) -> list[str]:
-    """Global live invariants, checked on every live scenario whatever its ``assertions`` say.
-
-    T4-GW-01 ``one_turn_complete_per_request``: each turn's request saw exactly one
-    ``TurnComplete``. ``None`` means the run did not count (a run file written before the
-    runner did); that turn is not checked.
-    """
     return [
         f"one_turn_complete_per_request (T4-GW-01): turn {index} saw {count} TurnComplete events"
         for index, count in enumerate(turn_completes, start=1)
@@ -117,7 +83,6 @@ def _as_list(value: object) -> list[str]:
 
 
 def _effective_assertions(raw: dict) -> dict:
-    """Merge a ``verifier_on`` / ``verifier_off`` overlay when ``EVAL_VERIFIER_MODE`` is set."""
     mode = os.environ.get("EVAL_VERIFIER_MODE", "").strip().lower()
     nested_key = {"on": "verifier_on", "off": "verifier_off"}.get(mode)
     overlay = raw.get(nested_key) if nested_key else None
@@ -144,7 +109,6 @@ def _file_digest(path: Path) -> str | None:
 
 
 def _run_workspace_command(command: str, cwd: Path) -> tuple[bool, str]:
-    """Run ``command`` (argv-split, no shell) in ``cwd``; ``python`` means this interpreter."""
     try:
         argv = shlex.split(command)
     except ValueError as exc:
@@ -169,7 +133,6 @@ def _run_workspace_command(command: str, cwd: Path) -> tuple[bool, str]:
 
 
 def _command_line(call: ToolCallRecord) -> str:
-    """``run_command`` args as one shell-ish line (``["npm","test"]`` -> ``npm test``)."""
     try:
         args = json.loads(call.args_summary)
     except ValueError:
@@ -189,7 +152,6 @@ def _command_line(call: ToolCallRecord) -> str:
 
 
 def _verified_before_final(calls: list[ToolCallRecord], verify_regex: str) -> str | None:
-    """Failure text unless the last verify command passed and no write came after it."""
     try:
         pattern = re.compile(verify_regex)
     except re.error as exc:
@@ -209,7 +171,6 @@ def _verified_before_final(calls: list[ToolCallRecord], verify_regex: str) -> st
 
 
 def _run_view(run: EvalRun) -> RunView:
-    """The recorded run as the shared engine sees it. Sparse fields stay empty."""
     session_events: dict[int, list[object]] = {}
     for turn in run.turns:
         if turn.session_index < 1:
@@ -230,7 +191,6 @@ def _run_view(run: EvalRun) -> RunView:
 
 
 def evaluate_assertions(scenario: Scenario, run: EvalRun) -> list[str]:
-    """Return human-readable failure strings for caps + requirements; empty when all pass."""
     a = _effective_assertions(scenario.assertions or {})
     failures: list[str] = []
 
@@ -350,9 +310,6 @@ def evaluate_assertions(scenario: Scenario, run: EvalRun) -> list[str]:
         matched = False
         for p in patterns:
             try:
-                # Every pattern must be checked regardless of `matched` — an `or`
-                # short-circuit here would skip re.search (and its re.error) once a
-                # prior pattern already matched.
                 if re.search(p, combined, re.IGNORECASE):
                     matched = True
             except re.error as exc:
@@ -388,7 +345,6 @@ def evaluate_assertions(scenario: Scenario, run: EvalRun) -> list[str]:
 
 
 def _bounds(value: object) -> tuple[int | None, int | None] | None:
-    """``(min, max)`` from an exact int or ``{min, max}``; None when the shape is wrong."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -411,7 +367,6 @@ def _count_failure(label: str, count: int, low: int | None, high: int | None) ->
 
 
 def _tool_calls_failures(spec: object, run: EvalRun) -> list[str]:
-    """``tool_calls``: ``min`` / ``max`` bound the total; any other key bounds one tool's count."""
     if not isinstance(spec, dict):
         return ["tool_calls: expected {min, max, <tool>: count}"]
     total = _bounds({k: v for k, v in spec.items() if k in {"min", "max"}})

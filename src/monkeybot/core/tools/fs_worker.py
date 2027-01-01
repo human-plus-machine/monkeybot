@@ -1,22 +1,3 @@
-"""Run workspace file tools off the asyncio event loop.
-
-One loop serves every session in the process, so a grep or a batch of reads
-that blocks it stalls all of them. The work here is disk and child processes,
-which release the GIL while they wait, so a thread pool gets it off the loop.
-
-The pool is separate from ``asyncio.to_thread``'s default executor. Provider
-streams and memory also use that one, and a batch of slow greps must not be
-able to fill it.
-
-There is no size setting. The pool is created on first use at
-``min(32, effective_cpus + 4)`` — the stdlib's formula for an I/O pool — from
-the CPUs this process may actually run on. That is the affinity mask, further
-limited by a cgroup quota when the process is in a container. Python does not
-read the quota itself, so without that check a 1-CPU container on a large host
-would start 32 threads. The size is fixed for the life of the process; the
-gateway, the CLI, and each subagent worker size their own.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -47,23 +28,10 @@ _pool_guard = threading.Lock()
 _T = TypeVar("_T")
 
 
-class FsCancelledError(Exception):
-    """The file-tool call was cancelled.
-
-    Not a failed scan and not an ``OSError``: a cancelled ripgrep exits
-    non-zero, and treating that as a broken ``rg`` would start the Python
-    walker in a thread the caller has already abandoned.
-    """
+class FsCancelledError(Exception): ...
 
 
 class FsCancel:
-    """Stop one file-tool call running on a worker thread.
-
-    A thread cannot be cancelled from outside. The worker checks
-    :meth:`cancelled` between files and directories, and any child process
-    attached here is killed so a blocked ``communicate`` returns.
-    """
-
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._cancelled = False
@@ -74,7 +42,6 @@ class FsCancel:
             return self._cancelled
 
     def attach(self, proc: subprocess.Popen[str]) -> None:
-        """Register ``proc``. If the call is already cancelled, kill it now."""
         with self._lock:
             if self._cancelled:
                 _kill(proc)
@@ -102,7 +69,6 @@ _current_cancel: contextvars.ContextVar[FsCancel | None] = contextvars.ContextVa
 
 
 def current_cancel() -> FsCancel | None:
-    """The cancel handle for the file-tool call running on this thread, if any."""
     return _current_cancel.get()
 
 
@@ -116,7 +82,6 @@ def _kill(proc: subprocess.Popen[str]) -> None:
 
 
 def _affinity_cpus() -> int:
-    """CPUs the process is allowed to run on. At least 1."""
     process_cpu_count = getattr(os, "process_cpu_count", None)
     if callable(process_cpu_count):
         count = process_cpu_count()
@@ -155,12 +120,6 @@ def _ceil_cpus(quota: str, period: str) -> int | None:
 
 
 def _cgroup_cpu_quota() -> int | None:
-    """Whole CPUs the cgroup allows, or ``None`` when there is no quota.
-
-    v2 ``cpu.max`` wins when the file is present: ``max`` means unlimited.
-    Otherwise v1 ``cpu.cfs_quota_us`` / ``cpu.cfs_period_us``, where ``-1``
-    means unlimited. Missing or unreadable files mean no quota.
-    """
     v2 = _read_text(_CGROUP_V2_CPU_MAX)
     if v2 is not None:
         parts = v2.split()
@@ -179,7 +138,6 @@ def _cgroup_cpu_quota() -> int | None:
 
 
 def _cpu_limits() -> tuple[int, int | None, int]:
-    """``(affinity, cgroup quota or None, effective cpus)``. Effective is at least 1."""
     affinity = max(1, _affinity_cpus())
     quota = _cgroup_cpu_quota()
     if quota is None:
@@ -188,18 +146,15 @@ def _cpu_limits() -> tuple[int, int | None, int]:
 
 
 def effective_cpus() -> int:
-    """CPUs this process may use: affinity, capped by a cgroup quota when set."""
     return _cpu_limits()[2]
 
 
 def pool_size(cpus: int | None = None) -> int:
-    """Worker threads for ``cpus`` (or this process, when ``cpus`` is omitted)."""
     n = effective_cpus() if cpus is None else max(1, cpus)
     return min(_POOL_CAP, n + _POOL_EXTRA)
 
 
 def fs_pool() -> ThreadPoolExecutor:
-    """The process-wide file-tool pool, created on first use and never shut down."""
     global _pool
     with _pool_guard:
         if _pool is None:
@@ -224,12 +179,6 @@ async def run_fs(
     cancel: FsCancel | None = None,
     **kwargs: object,
 ) -> _T:
-    """Run ``fn`` on the file-tool pool and copy this task's context into it.
-
-    ``cancel``, when given, is visible to ``fn`` through :func:`current_cancel`.
-    Cancelling the awaiting task calls ``cancel.cancel()`` (which kills any
-    attached child) and re-raises. The thread then stops at its next check.
-    """
     ctx = contextvars.copy_context()
 
     def _call() -> _T:

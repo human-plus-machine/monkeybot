@@ -1,5 +1,3 @@
-"""Tests for CLI tool activity display (run_command hints)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -48,7 +46,7 @@ def test_task_tool_display_truncates_long_task_hint() -> None:
     display = tool_display("task", "task", args)
     assert display.startswith("subagent — ")
     hint = display.removeprefix("subagent — ")
-    assert len(hint) == 61  # 60 chars + ellipsis
+    assert len(hint) == 61
     assert hint.endswith("…")
     assert tool_spinner_prefix("task", "task", args).startswith("spawning subagent — ")
 

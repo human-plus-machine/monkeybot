@@ -1,5 +1,3 @@
-"""Tests for realtime session guardrails."""
-
 from __future__ import annotations
 
 import asyncio

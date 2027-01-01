@@ -1,9 +1,3 @@
-"""SQLite-backed StorageBackend implementation.
-
-Lazy-imported by :func:`monkeybot.core.persistence.backends.create_storage_backend`
-when a ``sqlite://`` URL is used — never loaded in Postgres-only deployments.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,8 +24,6 @@ from monkeybot.core.swarm.store import SQLiteSwarmStore
 
 
 class SQLiteStorageBackend:
-    """SQLite-backed storage backend. One shared connection for the process lifetime."""
-
     shares_outbox = False
 
     def __init__(self, db_url: str, agent_scope: str = "", agent_root: Path | None = None) -> None:

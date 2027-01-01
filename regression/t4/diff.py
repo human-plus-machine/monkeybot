@@ -17,7 +17,6 @@ from pathlib import Path
 
 from regression.t4.persistence import RUNS_DIR, RunRecord, ScenarioAggregate, load_run
 
-# Judge scores below this delta are treated as noise, matching compare_to_baseline.
 SCORE_NOISE = 0.05
 
 
@@ -58,7 +57,6 @@ def _turn_diff_lines(old: ScenarioAggregate, new: ScenarioAggregate) -> list[str
 
 
 def diff_runs(old: RunRecord, new: RunRecord) -> tuple[str, bool]:
-    """Return ``(report_text, any_regression)``."""
     old_by_id = {s.scenario_id: s for s in old.scenarios}
     new_by_id = {s.scenario_id: s for s in new.scenarios}
     lines = [
@@ -73,8 +71,6 @@ def diff_runs(old: RunRecord, new: RunRecord) -> tuple[str, bool]:
         if o is None or n is None:
             lines.append(f"{sid}: only in {'new' if o is None else 'old'} run")
             if o is not None:
-                # A scenario present before and gone now is itself a regression worth
-                # blocking on, not just a note (e.g. dropped from the suite manifest).
                 any_regression = True
             continue
 

@@ -1,5 +1,3 @@
-"""T1-FILE-01 and T1-FILE-02. Appendix A codes and the built-in error envelope."""
-
 from __future__ import annotations
 
 import ast
@@ -34,7 +32,6 @@ _ENVELOPE_HELPERS = frozenset(
         "_run_command_security_envelope",
     }
 )
-# Known envelope exceptions, named so a new one fails the scan.
 _ENABLE_MCP = frozenset({"_tool_enable_mcp"})
 _SOME_LOAD_FILE = frozenset(
     {
@@ -206,7 +203,6 @@ def _shape_violations(path: Path, tree: ast.AST) -> list[str]:
 
 
 def _nested_returns(fn: ast.AST) -> set[ast.Return]:
-    """Returns that belong to a function nested inside ``fn``."""
     nested: set[ast.Return] = set()
     for child in ast.iter_child_nodes(fn):
         if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
@@ -225,7 +221,6 @@ def _commit(text: str, *, update: bool) -> None:
 
 @pytest.mark.case("T1-FILE-01")
 def test_raised_error_codes_are_in_appendix_a(request: pytest.FixtureRequest) -> None:
-    """Every details.code raised in src is in Appendix A's enum."""
     appendix = _appendix_codes()
     golden = "\n".join(appendix) + "\n"
     _commit(golden, update=bool(request.config.getoption("update_golden")))
@@ -239,10 +234,6 @@ def test_raised_error_codes_are_in_appendix_a(request: pytest.FixtureRequest) ->
 
 @pytest.mark.case("T1-FILE-02")
 def test_builtin_tool_errors_use_the_envelope() -> None:
-    """Built-in tool errors use the envelope. enable_mcp, some load_file, and computer_* do not.
-
-    Those three are the known exceptions. A plain error anywhere else fails.
-    """
     assert _COMPUTER_TOOLS == "computer_*"
     assert frozenset({"_tool_enable_mcp"}) == _ENABLE_MCP
     assert "load_file" in " ".join(sorted(_SOME_LOAD_FILE))

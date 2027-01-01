@@ -1,11 +1,3 @@
-"""Evidence audit and completion judge for native goals.
-
-A goal stays active until every requirement is proved. The deterministic audit
-rejects anything that is not ``proved``. ``ProviderCompletionJudge`` then checks
-that the audit covers the objective and that the cited evidence is in the
-transcript. Timeout, unusable output, and a missing provider all fail closed.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -83,12 +75,10 @@ class CompletionVerifier(Protocol):
         *,
         thread_id: str = "",
         request_id: str = "",
-    ) -> CompletionVerdict:
-        """Return whether the audit proves the objective. Fail closed."""
+    ) -> CompletionVerdict: ...
 
 
 def parse_audit(raw: object) -> list[AuditItem] | str:
-    """Parse an ``update_goal`` audit, or return an error string."""
     if not isinstance(raw, list) or not raw:
         return "update_goal complete requires a non-empty audit"
     items: list[AuditItem] = []
@@ -108,7 +98,6 @@ def parse_audit(raw: object) -> list[AuditItem] | str:
 
 
 def audit_blocks_completion(items: Sequence[AuditItem]) -> str | None:
-    """Return an error when any requirement is not proved. None means the audit is eligible."""
     blocked = [item for item in items if item.verdict != "proved"]
     if not blocked:
         return None
@@ -120,7 +109,6 @@ def audit_blocks_completion(items: Sequence[AuditItem]) -> str | None:
 
 
 def transcript_excerpt(messages: Sequence[Message], *, limit: int = _TRANSCRIPT_MAX) -> str:
-    """Tool calls and results from the end of the transcript, truncated."""
     chunks: list[str] = []
     for message in messages:
         for block in message.content:
@@ -160,8 +148,6 @@ def completion_evidence_json(
 
 
 class AuditOnlyVerifier:
-    """Accepts an audit that already passed the deterministic check."""
-
     async def verify(
         self,
         objective: str,
@@ -176,8 +162,6 @@ class AuditOnlyVerifier:
 
 
 class ScriptedCompletionVerifier:
-    """Pops scripted outcomes: pass, fail, timeout, bad_json."""
-
     def __init__(self, results: Sequence[str]) -> None:
         self._results = list(results)
         self.calls = 0
@@ -210,8 +194,6 @@ class ScriptedCompletionVerifier:
 
 
 class ProviderCompletionJudge:
-    """One blocking provider call. Fails closed when it cannot return a pass."""
-
     def __init__(
         self,
         provider: ProviderRef,

@@ -1,16 +1,16 @@
-"""Map provider stream events to agent events with text/thinking block bounds."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import (
     Done,
-    GroundingEvent as ProviderGroundingEvent,
     ProviderEvent,
     TextDelta,
     ThinkingDelta,
     ToolCall,
     ToolInputDelta,
     UsageEvent,
+)
+from monkeybot.core.llm.provider import (
+    GroundingEvent as ProviderGroundingEvent,
 )
 from monkeybot.core.runtime.events import (
     AgentEvent,
@@ -26,17 +26,6 @@ from monkeybot.core.runtime.events import (
 
 
 class ProviderStreamMapper:
-    """Stateful mapper: provider deltas → additive agent streaming events.
-
-    Accumulates assistant/thinking text and pending tool calls. Callers handle
-    ``UsageEvent`` cost accounting themselves.
-
-    Text and thinking blocks are mutually exclusive and LIFO: starting one
-    closes the other if open. Blocks may re-enter after being closed (OpenAI-
-    compatible adapters can emit ``TextDelta`` then ``ThinkingDelta`` from the
-    same chunk, and later resume text).
-    """
-
     def __init__(self, request_id: str) -> None:
         self.request_id = request_id
         self.assistant_text = ""
@@ -49,7 +38,6 @@ class ProviderStreamMapper:
         self._thinking_open = False
 
     def map(self, ev: ProviderEvent) -> list[AgentEvent]:
-        """Map one provider event. ``Done`` sets ``stream_truncated`` and returns ``[]``."""
         if isinstance(ev, TextDelta):
             return self._on_text_delta(ev)
         if isinstance(ev, ThinkingDelta):
@@ -83,7 +71,6 @@ class ProviderStreamMapper:
         return []
 
     def finish(self) -> list[AgentEvent]:
-        """Close any open text/thinking blocks at end of stream."""
         return self._close_open_blocks()
 
     def _close_open_blocks(self) -> list[AgentEvent]:

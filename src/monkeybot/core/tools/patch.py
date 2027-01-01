@@ -1,20 +1,3 @@
-"""Codex-style ``apply_patch`` parse + derive + fail-closed apply.
-
-Format (OpenCode / Codex envelope)::
-
-    *** Begin Patch
-    *** Add File: path
-    +line
-    *** Update File: path
-    *** Move to: new_path   # optional
-    @@ context
-     keep
-    -old
-    +new
-    *** Delete File: path
-    *** End Patch
-"""
-
 from __future__ import annotations
 
 import logging
@@ -43,8 +26,6 @@ END_MARKER = "*** End Patch"
 
 
 class PatchError(Exception):
-    """Patch parse or apply validation failure (fail-closed; no disk writes yet)."""
-
     def __init__(
         self,
         message: str,
@@ -99,7 +80,6 @@ def _strip_heredoc(input_text: str) -> str:
 def _parse_header(
     lines: list[str], start_idx: int
 ) -> tuple[Literal["add", "delete", "update"], str, str | None, int] | None:
-    """Return (kind, file_path, move_path, next_idx) or None."""
     line = lines[start_idx]
     if line.startswith("*** Add File:"):
         path = line[len("*** Add File:") :].strip()
@@ -155,7 +135,6 @@ def _parse_update_chunks(
             i += 1
             continue
         elif header[0] in " -+":
-            # Codex lets the first chunk omit its ``@@`` header.
             context_line = ""
         else:
             raise _bad_hunk_line(path, header)
@@ -172,7 +151,6 @@ def _parse_update_chunks(
             if change.startswith("***"):
                 break
             if change == "":
-                # Models often drop the leading space of a blank context line.
                 old_lines.append("")
                 new_lines.append("")
                 trailing_blank += 1
@@ -191,8 +169,6 @@ def _parse_update_chunks(
                 raise _bad_hunk_line(path, change)
             i += 1
         if trailing_blank and not is_eof:
-            # Blank lines closing a chunk are separators, not content; before
-            # ``*** End of File`` they are the file's own trailing blank lines.
             del old_lines[-trailing_blank:]
             del new_lines[-trailing_blank:]
         chunks.append(
@@ -207,7 +183,6 @@ def _parse_update_chunks(
 
 
 def parse_patch(patch_text: str) -> list[Hunk]:
-    """Parse a Codex-style patch into hunks. Raises :class:`PatchError` on invalid input."""
     cleaned = _strip_heredoc(patch_text.strip())
     lines = cleaned.split("\n")
     try:
@@ -291,7 +266,6 @@ def seek_sequence(
     *,
     eof: bool = False,
 ) -> int:
-    """Find ``pattern`` in ``lines`` with exact → rstrip → trim → unicode-normalize passes."""
     if not pattern:
         return -1
     for compare in _COMPARATORS:
@@ -302,7 +276,6 @@ def seek_sequence(
 
 
 def _match_starts(lines: list[str], pattern: list[str], start_index: int) -> list[int]:
-    """Every start index of ``pattern`` at the strictest comparison level that matches."""
     for compare in _COMPARATORS:
         starts = [
             i
@@ -326,7 +299,6 @@ def _ambiguous_hunk(file_path: str, starts: list[int]) -> PatchError:
 
 
 def _context_targets(lines: list[str], chunk: UpdateChunk, header_starts: list[int]) -> set[int]:
-    """Where ``chunk`` would land under each matching ``@@`` header line."""
     if not chunk.old_lines:
         return {start + 1 for start in header_starts}
     pattern = list(chunk.old_lines)
@@ -345,7 +317,6 @@ def derive_new_contents(
     chunks: tuple[UpdateChunk, ...] | list[UpdateChunk],
     original_text: str,
 ) -> str:
-    """Apply update chunks to ``original_text``; raise :class:`PatchError` if a chunk cannot match."""
     original_lines = original_text.split("\n")
     if original_lines and original_lines[-1] == "":
         original_lines = original_lines[:-1]
@@ -371,8 +342,6 @@ def derive_new_contents(
             context_matched = True
 
         if not chunk.old_lines:
-            # Pure insertion: place after the @@ context anchor when present;
-            # otherwise append at EOF (Codex-style "insert at end").
             if context_matched:
                 insertion_idx = line_index
             else:
@@ -422,7 +391,6 @@ class _PlannedOp:
     path: str
     content: str | None = None
     move_path: str | None = None
-    # Prior file body for rollback after a mid-apply failure.
     old_content: str | None = None
 
 
@@ -431,9 +399,7 @@ def _plan_ops(workspace: WorkspaceFileService, hunks: list[Hunk]) -> list[_Plann
         raise PatchError("patch rejected: empty patch (no hunks)", code="empty_patch")
 
     planned: list[_PlannedOp] = []
-    # Destinations claimed by earlier add/move ops in this patch (canonical repo-rel).
     reserved_dests: set[str] = set()
-    # Paths removed by earlier delete/move ops (may be re-added later).
     removed_paths: set[str] = set()
 
     def _canon(path: str) -> tuple[str, Path]:
@@ -520,11 +486,6 @@ def _op_paths(op: _PlannedOp) -> list[str]:
 def _rollback_ops(
     workspace: WorkspaceFileService, done: list[_PlannedOp]
 ) -> tuple[list[str], list[str]]:
-    """Best-effort undo of successfully applied ops (reverse order).
-
-    Returns ``(reverted_paths, dirty_paths)``. Dirty means rollback failed for
-    that op — the workspace may still reflect the partial apply.
-    """
     reverted: list[str] = []
     dirty: list[str] = []
     for op in reversed(done):
@@ -574,7 +535,6 @@ def _rollback_ops(
 
 
 def _with_snippet(entry: dict[str, object], op: _PlannedOp) -> dict[str, object]:
-    """Add ``line`` + numbered ``snippet`` of the first changed region to an update/move entry."""
     if op.content is None or op.old_content is None:
         return entry
     first, last = changed_line_range(op.old_content, op.content)
@@ -603,7 +563,6 @@ def _apply_ops(
             elif op.action == "move":
                 if op.content is None or op.move_path is None:
                     raise PatchError("move op missing content or move_path", code="internal")
-                # Record after the dest write so rollback can remove it if delete fails.
                 workspace.write_file(op.move_path, op.content)
                 done.append(op)
                 workspace.delete_file(op.path)
@@ -650,7 +609,6 @@ def plan_and_apply_patch(
     workspace: WorkspaceFileService,
     hunks: list[Hunk],
 ) -> dict[str, object]:
-    """Validate all hunks, then apply; roll back on mid-apply failure."""
     planned = _plan_ops(workspace, hunks)
     try:
         files = _apply_ops(workspace, planned)

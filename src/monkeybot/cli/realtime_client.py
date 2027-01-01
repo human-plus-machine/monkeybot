@@ -1,5 +1,3 @@
-"""Shim — encode helpers live in ``monkeybot_cli.realtime``."""
-
 from __future__ import annotations
 
 from monkeybot_cli.exit_commands import is_exit_command

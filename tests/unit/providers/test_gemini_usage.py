@@ -1,5 +1,3 @@
-"""Gemini usage telemetry."""
-
 from __future__ import annotations
 
 import sys
@@ -191,8 +189,6 @@ async def test_stream_adds_google_search_tool_when_opted_in(
 
     assert {"google_search": {}} in captured_config["config"]["tools"]
     assert not any(isinstance(ev, GroundingEvent) for ev in events)
-    # Vertex AI (Gemini Enterprise Agent Platform) rejects `ToolConfig(include_
-    # server_side_tool_invocations=...)`: it's Gemini Developer API (AI Studio) only.
     assert "tool_config" not in captured_config["config"]
 
 
@@ -200,13 +196,6 @@ async def test_stream_adds_google_search_tool_when_opted_in(
 async def test_stream_combines_google_search_with_function_declarations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Real agent turns always carry function-call tools (read_file, run_command, ...);
-
-    grounding must be wired in *alongside* them, not only when ``tools=[]``. This is a
-    mocked structural check that both ``Tool`` entries are sent together — it does not
-    prove the real Vertex API accepts the combination for a given model generation (see
-    the live test in tests/integration/test_vertex_google_search_live.py for that).
-    """
     cand = types.SimpleNamespace(
         content=types.SimpleNamespace(parts=[types.SimpleNamespace(text="hi", function_call=None)]),
         grounding_metadata=None,
@@ -255,7 +244,6 @@ def test_estimate_developer_api_tool_tokens_includes_schemas() -> None:
 async def test_count_tokens_developer_api_folds_system_omits_unsupported_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """AI Studio (api_key) CountTokensConfig rejects system_instruction/tools/gen_cfg."""
     captured = _install_fake_google_genai(monkeypatch)
     provider = GeminiProvider(api_key="test-key")
     messages = [
@@ -280,7 +268,6 @@ async def test_count_tokens_developer_api_folds_system_omits_unsupported_config(
 async def test_count_tokens_developer_api_adds_google_search_estimate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Even on api_key, stream may send google_search; count should not drop it."""
     _install_fake_google_genai(monkeypatch)
     provider = GeminiProvider(api_key="test-key")
 
@@ -491,7 +478,6 @@ async def test_gemini_does_not_retry_budget_only_thinking_rejection(
     assert not was_rejected("gemini", "gemini-2.5-flash", "thinking_level")
 
 
-# Real google-genai text for a thinking-only model (gemini-2.5-pro) asked for budget 0.
 _BUDGET_ZERO_REJECTED = (
     "400 INVALID_ARGUMENT. {'error': {'code': 400, 'message': "
     "'Budget 0 is invalid. This model only works in thinking mode.', "
@@ -541,11 +527,9 @@ async def test_gemini_off_retries_without_thinking_on_thinking_only_model(
     configs = captured["configs"]
     assert len(configs) == 2
     assert configs[0]["thinking_config"] == {"thinking_budget": 0}
-    # The retry must not resend the budget 0 the model just rejected.
     assert "thinking_config" not in configs[1]
     assert any(getattr(ev, "text", None) == "hi" for ev in events)
 
-    # Next turn goes straight to the request that works.
     captured["configs"].clear()
     _ = [ev async for ev in provider.stream([], [], model="gemini-2.5-pro")]
     assert len(captured["configs"]) == 1
@@ -565,7 +549,6 @@ def _curator_messages() -> list[Message]:
 async def test_gemini_auxiliary_budget_zero_retries_on_thinking_only_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No effort configured: the curator's forced budget 0 must not fail every call."""
     captured = _install_fake_google_genai(
         monkeypatch,
         stream_chunks=[_hi_chunk()],
@@ -592,8 +575,6 @@ async def test_gemini_auxiliary_budget_zero_retries_on_thinking_only_model(
 async def test_gemini_count_tokens_retries_rejected_off_effort(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Assumed wording: Vertex count_tokens is taken to reject budget 0 with the
-    same text generate_content uses on a thinking-only model."""
     captured = _install_fake_google_genai(
         monkeypatch,
         stream_chunks=[_hi_chunk()],
@@ -610,7 +591,6 @@ async def test_gemini_count_tokens_retries_rejected_off_effort(
     assert count_configs[0]["generation_config"]["thinking_config"] == {"thinking_budget": 0}
     assert "thinking_config" not in count_configs[1]["generation_config"]
 
-    # A count rejection is not remembered, so the stream still tries the effort.
     _ = [ev async for ev in provider.stream([], [], model="gemini-2.5-pro")]
     assert captured["configs"][0]["thinking_config"] == {"thinking_budget": 0}
 

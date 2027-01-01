@@ -1,11 +1,3 @@
-"""Fast, file-scoped post-edit diagnostics for workspace write tools.
-
-Runs immediately after ``write_file``, ``replace_in_file``, and ``apply_patch``
-when ``coding.diagnostics.enabled`` is true. All checks are strictly advisory
-and fail-open: a missing binary, linter crash, or timeout never fails a
-successful file write and never clears ``VerificationGate``'s unverified set.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -91,8 +83,6 @@ _GENERIC_LINE_RE = re.compile(
 
 @dataclass(frozen=True)
 class Diagnostic:
-    """One compact diagnostic finding on an edited workspace file."""
-
     file: str
     line: int
     severity: DiagnosticSeverity
@@ -124,8 +114,6 @@ class Diagnostic:
 
 @dataclass(frozen=True)
 class DiagnosticsReport:
-    """Aggregated diagnostics across one write/edit/patch tool call."""
-
     items: tuple[Diagnostic, ...] = ()
     truncated: bool = False
     sources: tuple[str, ...] = ()
@@ -189,7 +177,6 @@ def _same_file(reported: str, rel_path: str, workspace_root: Path) -> bool:
 
 
 def _offset_to_line_col(source: str, byte_offset: int) -> tuple[int, int]:
-    """Convert a UTF-8 byte offset (used by Biome spans) to 1-based (line, col)."""
     raw = source.encode("utf-8", errors="replace")[: max(0, byte_offset)]
     prefix = raw.decode("utf-8", errors="replace")
     line = prefix.count("\n") + 1
@@ -213,7 +200,6 @@ def parse_ruff_json(
     workspace_root: Path,
     source_name: str = "ruff",
 ) -> list[Diagnostic]:
-    """Parse ``ruff check --output-format json`` output."""
     text = output.strip()
     if not text:
         return []
@@ -260,7 +246,6 @@ def parse_eslint_json(
     workspace_root: Path,
     source_name: str = "eslint",
 ) -> list[Diagnostic]:
-    """Parse ``eslint --format json`` output."""
     text = output.strip()
     if not text:
         return []
@@ -319,7 +304,6 @@ def parse_biome_json(
     source_text: str = "",
     source_name: str = "biome",
 ) -> list[Diagnostic]:
-    """Parse ``biome check --reporter=json`` output."""
     text = output.strip()
     if not text:
         return []
@@ -387,7 +371,6 @@ def parse_tsc(
     workspace_root: Path,
     source_name: str = "tsc",
 ) -> list[Diagnostic]:
-    """Parse ``tsc --noEmit`` diagnostic lines, keeping hits for ``rel_path``."""
     out: list[Diagnostic] = []
     for raw_line in output.splitlines():
         line_str = raw_line.strip()
@@ -418,7 +401,6 @@ def parse_go_vet(
     workspace_root: Path,
     source_name: str = "go-vet",
 ) -> list[Diagnostic]:
-    """Parse ``go vet`` stderr lines, keeping hits for ``rel_path``."""
     out: list[Diagnostic] = []
     for raw_line in output.splitlines():
         line_str = raw_line.strip()
@@ -451,7 +433,6 @@ def parse_generic_line(
     workspace_root: Path,
     source_name: str,
 ) -> list[Diagnostic]:
-    """Parse ``file:line[:col]: [severity:] [code:] message`` output."""
     out: list[Diagnostic] = []
     for raw_line in output.splitlines():
         line_str = raw_line.strip()
@@ -489,7 +470,6 @@ def parse_checker_output(
     source_name: str,
     source_text: str = "",
 ) -> list[Diagnostic]:
-    """Dispatch CLI checker output to the configured parser."""
     if parser == "ruff_json":
         return parse_ruff_json(
             stdout, rel_path=rel_path, workspace_root=workspace_root, source_name=source_name
@@ -521,7 +501,6 @@ def parse_checker_output(
 
 
 def check_builtin_syntax(rel_path: str, text: str) -> list[Diagnostic]:
-    """In-process syntax checks (<5ms, zero subprocesses) for Python, JSON, and YAML."""
     ext = Path(rel_path).suffix.lower()
     if ext in (".py", ".pyi"):
         try:
@@ -561,7 +540,6 @@ def check_builtin_syntax(rel_path: str, text: str) -> list[Diagnostic]:
         return []
     if ext in (".yaml", ".yml"):
         try:
-            # Exhaust generator so multi-document YAML (with `---`) validates completely.
             for _ in yaml.safe_load_all(text):
                 pass
         except yaml.YAMLError as exc:
@@ -614,7 +592,6 @@ def _run_checker_subprocess(
     timeout_s: float,
     cancel: FsCancel | None,
 ) -> tuple[str, str] | None:
-    """Run one CLI checker subprocess with bounded timeout and FsCancel teardown."""
     if cancel is not None and cancel.cancelled():
         raise FsCancelledError()
     try:
@@ -673,7 +650,6 @@ def _dedupe_and_filter(
     allowed_severities: frozenset[str],
     max_diagnostics: int,
 ) -> tuple[tuple[Diagnostic, ...], bool]:
-    # Suppress redundant ruff syntax diagnostics when python-ast already flagged that file.
     python_ast_files = {d.file for d in diagnostics if d.source == "python-ast"}
     seen: set[tuple[str, int, str | None, str]] = set()
     kept: list[Diagnostic] = []
@@ -697,8 +673,6 @@ def _dedupe_and_filter(
 
 
 class DiagnosticsService:
-    """Runs fast post-edit syntax and CLI linter checks on edited workspace files."""
-
     def __init__(
         self,
         config: DiagnosticsConfig,
@@ -786,7 +760,6 @@ class DiagnosticsService:
         cancel: FsCancel | None = None,
         sandbox_enabled: bool | None = None,
     ) -> DiagnosticsReport:
-        """Synchronous implementation; call via :meth:`check_files` from async code."""
         if not self._config.enabled or not paths:
             return DiagnosticsReport()
         effective_sandbox = self._sandbox_enabled if sandbox_enabled is None else sandbox_enabled
@@ -856,7 +829,6 @@ class DiagnosticsService:
             allowed_severities=allowed,
             max_diagnostics=self._config.max_diagnostics,
         )
-        # Keep only sources that contributed to the surviving diagnostics.
         active_sources = tuple(s for s in sources_seen if any(d.source == s for d in items))
         elapsed_ms = int((time.monotonic() - started) * 1000)
         return DiagnosticsReport(
@@ -874,7 +846,6 @@ class DiagnosticsService:
         cancel: FsCancel | None = None,
         sandbox_enabled: bool | None = None,
     ) -> DiagnosticsReport:
-        """Run fast post-edit checks off the event loop (fail-open)."""
         if not self._config.enabled or not paths:
             return DiagnosticsReport()
         try:

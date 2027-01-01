@@ -1,9 +1,3 @@
-"""Apply the monkeybot SQLite schema the same way startup does.
-
-The statements live in ``sqlite.SCHEMA_DDLS``, including
-``conversation_history_archive``.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -33,8 +27,6 @@ def _apply(url: str) -> None:
     def _worker() -> None:
         asyncio.run(_run())
 
-    # The contract test calls main() from a running loop. asyncio.run cannot
-    # start on that thread, and apply_schema is the one schema path.
     try:
         asyncio.get_running_loop()
     except RuntimeError:

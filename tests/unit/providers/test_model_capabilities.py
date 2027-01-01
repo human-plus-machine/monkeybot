@@ -1,5 +1,3 @@
-"""model_capabilities.supports_param: prefix lookup, defaults, precedence."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -36,7 +34,6 @@ def test_bedrock_namespaced_ids_match() -> None:
     assert supports_param("anthropic.claude-sonnet-5-20260101-v1:0", "temperature") is False
     assert supports_param("us.anthropic.claude-sonnet-5-20260101-v1:0", "temperature") is False
     assert supports_param("eu.anthropic.claude-opus-4-7-20260101-v1:0", "thinking") is False
-    # Older Bedrock models keep their knobs.
     assert supports_param("us.anthropic.claude-sonnet-4-20250514-v1:0", "temperature") is True
 
 

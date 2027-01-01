@@ -1,5 +1,3 @@
-"""Loop-level retry and idle timeout for a failed or stalled model call."""
-
 from __future__ import annotations
 
 import asyncio

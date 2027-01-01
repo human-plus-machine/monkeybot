@@ -1,5 +1,3 @@
-"""Pure-logic tests for Firestore usage breakdown (no emulator)."""
-
 from __future__ import annotations
 
 from datetime import UTC, datetime

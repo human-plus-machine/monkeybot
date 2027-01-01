@@ -1,5 +1,3 @@
-"""Unit tests for fast post-edit diagnostics (core/coding/diagnostics.py)."""
-
 from __future__ import annotations
 
 import json
@@ -373,7 +371,6 @@ class TestExecutorAndGateIntegration:
         )
         ctx = _make_ctx(tmp_path, read_ledger=ledger)
 
-        # Clean write: no diagnostics field attached.
         clean_res = await executor.execute(
             call=ToolCall(
                 call_id="c1",
@@ -387,7 +384,6 @@ class TestExecutorAndGateIntegration:
         assert clean_payload["ok"] is True
         assert "diagnostics" not in clean_payload
 
-        # Broken replace_in_file: ok remains True, inline diagnostics attached.
         bad_res = await executor.execute(
             call=ToolCall(
                 call_id="c2",

@@ -1,9 +1,3 @@
-"""playwright_helpers.py unit tests that don't require a real AgentCore/browser
-connection -- exercise tab-id handling and reconnect-on-stale-connection retry
-logic directly against the module's internal state (MagicMock stand-ins for
-Playwright objects; no thread-affinity constraint applies to those).
-"""
-
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -25,17 +19,12 @@ def _reset_state():
     ph.set_reconnect_hook(original_hook)
 
 
-# --- switch_tab ---
-
-
 def test_switch_tab_unknown_numeric_id_raises_runtime_error() -> None:
     with pytest.raises(RuntimeError, match="unknown target_id"):
         ph.switch_tab("12345")
 
 
 def test_switch_tab_non_numeric_id_raises_runtime_error_not_value_error() -> None:
-    """Regression: int(target_id) must not leak a raw ValueError past the
-    RuntimeError contract every other playwright_helpers function follows."""
     with pytest.raises(RuntimeError, match="unknown target_id"):
         ph.switch_tab("not-a-number")
 
@@ -51,12 +40,8 @@ def test_switch_tab_switches_to_known_page() -> None:
     assert result == str(id(page))
 
 
-# --- list_tabs pruning ---
-
-
 def test_list_tabs_prunes_stale_tab_ids() -> None:
-    """A tab_id from a since-closed page must not linger in _tab_ids forever."""
-    ph._tab_ids[999999] = MagicMock()  # simulates a closed tab from a prior call
+    ph._tab_ids[999999] = MagicMock()
 
     live_page = MagicMock()
     live_page.url = "https://example.com"
@@ -83,9 +68,6 @@ def test_list_tabs_requires_connection() -> None:
     ph._state["context"] = None
     with pytest.raises(RuntimeError, match="not connected"):
         ph.list_tabs()
-
-
-# --- reconnect-on-stale-session retry ---
 
 
 def test_run_retries_once_on_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -132,8 +114,6 @@ def test_run_reraises_connection_error_without_reconnect_hook() -> None:
 
 
 def test_run_does_not_retry_non_connection_errors() -> None:
-    """An ordinary failure (e.g. element not found) must not trigger a
-    reconnect -- only connection-death errors should."""
     hook = MagicMock(return_value=("wss://new/ws", {}))
     ph.set_reconnect_hook(hook)
 

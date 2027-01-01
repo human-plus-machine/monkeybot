@@ -1,5 +1,3 @@
-"""Session-owned background commands survive the turn that started them."""
-
 from __future__ import annotations
 
 import asyncio

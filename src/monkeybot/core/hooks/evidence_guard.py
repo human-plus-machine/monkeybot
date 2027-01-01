@@ -1,14 +1,3 @@
-"""POST-turn evidence-path verification for ``Evidence:`` citations.
-
-Scans assistant text for ``Evidence: <path>`` lines and injects a correction
-notice on the next model request when:
-
-* a cited path does not exist under the workspace root (fabrication), or
-* a cited path exists but was never opened with ``read_file`` (or located via
-  ``glob``) this session — e.g. the answer came from a ``grep`` match line
-  alone (F22).
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,15 +12,10 @@ from monkeybot.core.runtime.loop_messages import _append_notice_to_send_tail
 
 logger = logging.getLogger(__name__)
 
-# Lines like: Evidence: path  |  **Evidence:** `path`  |  - Evidence: a; b
 _EVIDENCE_LINE_RE = re.compile(r"(?im)^\s*(?:[-*]\s*)?(?:\*\*)?Evidence(?:\*\*)?\s*:\s*(.+?)\s*$")
-# Path tokens: backtick-wrapped or bare (stop at ; , or whitespace-run before next)
 _PATH_TOKEN_RE = re.compile(r"`([^`]+)`|([^\s;`,]+)")
-# Strip optional :L12 / :12-34 / :lines suffixes from path citations.
 _LINE_SUFFIX_RE = re.compile(r":(?:L?\d+(?:\s*[-–—]\s*L?\d+)?|lines)\s*$", re.IGNORECASE)
-# Bare tokens that are line refs, not paths (e.g. `L12–14` after a backticked path).
 _LINE_ONLY_RE = re.compile(r"^L?\d+(?:\s*[-–—]\s*L?\d+)?$", re.IGNORECASE)
-# Trailing sentence punctuation that is not part of a path.
 _TRAILING_PUNCT_RE = re.compile(r"[.,;:!?)\]}\"']+$")
 
 _CORRECTION_HEADING = "## Evidence path correction"
@@ -40,7 +24,6 @@ _THREAD_STATE_CAP = 256
 
 
 def extract_evidence_paths(text: str) -> list[str]:
-    """Return unique workspace-relative paths cited on ``Evidence:`` lines."""
     found: list[str] = []
     seen: set[str] = set()
     for match in _EVIDENCE_LINE_RE.finditer(text):
@@ -55,7 +38,6 @@ def extract_evidence_paths(text: str) -> list[str]:
             path = _TRAILING_PUNCT_RE.sub("", path).strip()
             if not path or path.lower() in {"unknown", "or", "and", "similar"}:
                 continue
-            # Skip prose fragments / line-only refs that are not path-like
             if " " in path or path.startswith("(") or _LINE_ONLY_RE.match(path):
                 continue
             if path not in seen:
@@ -65,7 +47,6 @@ def extract_evidence_paths(text: str) -> list[str]:
 
 
 def missing_evidence_paths(text: str, workspace_root: Path) -> list[str]:
-    """Paths from ``Evidence:`` lines that do not exist under ``workspace_root``."""
     root = workspace_root.resolve()
     missing: list[str] = []
     for rel in extract_evidence_paths(text):
@@ -83,7 +64,6 @@ def missing_evidence_paths(text: str, workspace_root: Path) -> list[str]:
 
 
 def format_evidence_correction(missing: list[str]) -> str:
-    """System-injection text telling the model to re-verify cited paths."""
     bullets = "\n".join(f"- `{p}`" for p in missing)
     return (
         f"{_CORRECTION_HEADING}\n"
@@ -97,7 +77,6 @@ def format_evidence_correction(missing: list[str]) -> str:
 
 
 def format_verification_notice(unread: list[str]) -> str:
-    """One-shot notice telling the model to read unopened citations."""
     bullets = "\n".join(f"- `{p}`" for p in unread)
     return (
         f"{_VERIFICATION_HEADING}\n"
@@ -125,22 +104,6 @@ class _ThreadEvidenceState:
 
 
 class EvidencePathGuard:
-    """Scan assistant Evidence citations; inject corrections on the next request.
-
-    ``AFTER_PROVIDER_RESPONSE`` is fire-and-forget, so the scan usually finishes
-    at the settlement barrier, after ``PRE_TOOL`` of the citing step has already
-    run. ``BEFORE_PROVIDER_REQUEST`` is the next awaited point, and that is the
-    request the notice belongs on. The notice is appended to the send-time tail,
-    not the system text, so it does not change the cached system prefix.
-    ``PRE_TURN`` and ``PRE_TOOL`` still inject when the notice is already queued.
-
-    Tracks ``read_file`` / ``glob`` confirmations so citations sourced only
-    from ``grep`` match lines trigger a one-shot read-and-verify notice (F22).
-
-    State is scoped per ``thread_id`` because one gateway process shares a
-    single guard instance across concurrent SSE sessions.
-    """
-
     def __init__(self, *, thread_cap: int = _THREAD_STATE_CAP) -> None:
         self._thread_cap = max(1, thread_cap)
         self._by_thread: OrderedDict[str, _ThreadEvidenceState] = OrderedDict()
@@ -173,18 +136,12 @@ class EvidencePathGuard:
             if isinstance(path, str) and path.strip():
                 state.confirmed_paths.add(_norm_path(path))
         elif payload.tool_name == "glob":
-            # glob proves existence — the right verification for binary assets
-            # (images / PDFs) that read_file cannot open.
             for path in _paths_from_glob_result(payload.tool_result):
                 state.confirmed_paths.add(_norm_path(path))
         elif payload.tool_name in ("write_file", "replace_in_file"):
-            # Writing a file confirms its own existence/content …
             path = args.get("path")
             if isinstance(path, str) and path.strip():
                 state.confirmed_paths.add(_norm_path(path))
-            # … but Evidence citations *inside* the written content (e.g. an
-            # answers.md deliverable) need the same scan as chat text —
-            # otherwise externalized answers bypass the guard entirely.
             content = args.get("content") or args.get("new_string")
             root = payload.ctx.workspace_root
             if isinstance(content, str) and content.strip() and root is not None:
@@ -198,7 +155,6 @@ class EvidencePathGuard:
         self._scan_citations(self._state(payload.thread_id), text, Path(root))
 
     def _scan_citations(self, state: _ThreadEvidenceState, text: str, root: Path) -> None:
-        """Queue missing / unread notices for ``Evidence:`` citations in ``text``."""
         cited = extract_evidence_paths(text)
         if not cited:
             return
@@ -231,10 +187,6 @@ class EvidencePathGuard:
         c = _norm_path(cited)
         if c in state.confirmed_paths:
             return True
-        # Tolerate an extra leading directory on the citation (e.g. monorepo
-        # root: cited ``auriga-web/src/x.ts`` after reading ``src/x.ts``).
-        # Only allow citation-longer matches so a read of
-        # ``packages/api/src/index.ts`` cannot confirm a bare ``src/index.ts``.
         return any("/" in r and c.endswith("/" + r) for r in state.confirmed_paths)
 
     async def on_pre_turn(self, payload: HookPayload) -> None:
@@ -265,7 +217,6 @@ class EvidencePathGuard:
 
 
 def _paths_from_glob_result(result: str | None) -> list[str]:
-    """Extract the ``paths`` list from a glob tool result payload."""
     if not result:
         return []
     try:

@@ -1,5 +1,3 @@
-"""Tests for :mod:`monkeybot.providers.pricing`."""
-
 from __future__ import annotations
 
 import os
@@ -77,7 +75,6 @@ def test_estimate_cost_with_cache_tokens() -> None:
         cache_read_tokens=1_000_000,
         cache_creation_tokens=1_000_000,
     )
-    # short (default): 3.75 write + 0.30 read
     assert cost == pytest.approx(4.05)
 
 
@@ -98,12 +95,10 @@ def test_estimate_cost_long_retention_uses_2x_anthropic_write() -> None:
     )
     assert short == pytest.approx(3.75)
     assert long == pytest.approx(6.00)
-    # Under-report if long were priced as short: (2-1.25)/2 = 37.5%
     assert (long - short) / long == pytest.approx(0.375)
 
 
 def test_estimate_cost_long_retention_noop_when_no_write_rate() -> None:
-    # OpenAI has cache_write=0; retention must not invent an Anthropic premium.
     short = estimate_cost(
         "gpt-5",
         0,
@@ -237,11 +232,6 @@ def test_exact_normalized_id_beats_same_length_raw_prefix() -> None:
 
 
 def test_shorter_raw_prefix_does_not_hide_a_longer_normalized_id() -> None:
-    """org/model ids must keep the longer bare id when both are priced.
-
-    ``deepseek-ai/...`` starts with the shorter id, but the normalized name
-    matches ``deepseek-v4.1-flash``. Longest id wins, same as the built-in table.
-    """
     register_model_pricing("deepseek-ai", input=9, output=9)
     register_model_pricing("deepseek-v4.1-flash", input=0.30, output=1.20, cache_read=0.03)
     assert pricing_for(DEEPSEEK) == (0.30, 1.20, 0.0, 0.03)

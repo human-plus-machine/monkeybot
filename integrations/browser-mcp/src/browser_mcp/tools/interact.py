@@ -1,5 +1,3 @@
-"""Indexed and coordinate actions: click, input, select, fill, keys, scroll, upload."""
-
 from __future__ import annotations
 
 from typing import Any

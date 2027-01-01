@@ -1,5 +1,3 @@
-"""Shim — implementation lives in ``monkeybot_cli.realtime.gateway_manager``."""
-
 from __future__ import annotations
 
 from monkeybot_cli.realtime.gateway_manager import (  # noqa: F401

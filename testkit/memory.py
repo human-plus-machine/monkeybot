@@ -1,5 +1,3 @@
-"""Shared MemorySubsystem factory for tests (InMemoryPalace, no embedder)."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -29,7 +27,6 @@ def make_memory_subsystem(
 
 
 def mem_sub(root: Path) -> MemorySubsystem:
-    """Palace files sit outside ``root`` so workspace grep/glob cannot see them."""
     resolved = Path(root).resolve()
     return make_memory_subsystem(
         resolved.parent.parent / f"palace-{resolved.parent.name}-{resolved.name}"
@@ -37,8 +34,4 @@ def mem_sub(root: Path) -> MemorySubsystem:
 
 
 def trace_mem_sub(root: Path) -> MemorySubsystem:
-    """Subagent-trace copy: the palace lives inside ``root``.
-
-    Not the same as ``mem_sub``. Kept separate for D7.
-    """
     return make_memory_subsystem(root)

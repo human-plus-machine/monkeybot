@@ -1,10 +1,3 @@
-"""Playbook storage under a single directory; host slugs only (no path traversal).
-
-Markdown notes stay free-form. Optional ```playbook YAML fences are executable
-flows (Phase 6). Treat fence contents as untrusted: no shell, no file paths,
-no JS steps.
-"""
-
 from __future__ import annotations
 
 import json
@@ -29,8 +22,7 @@ _PLACEHOLDER_RE = re.compile(r"\{\{([A-Za-z_][A-Za-z0-9_]*)\}\}")
 _PARAM_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
-class PlaybookError(ValueError):
-    """Invalid host, playbook path, or executable flow."""
+class PlaybookError(ValueError): ...
 
 
 @dataclass
@@ -43,7 +35,6 @@ class Flow:
 
 
 def playbooks_dir() -> Path:
-    """Resolve playbooks root from env or the agent's writable workspace."""
     raw = os.environ.get("BROWSER_MCP_PLAYBOOKS_DIR", "").strip()
     if raw:
         p = Path(raw).expanduser()
@@ -58,7 +49,6 @@ def playbooks_dir() -> Path:
 
 
 def host_slug(host_or_url: str) -> str:
-    """Normalize a URL or hostname to a safe playbook filename stem."""
     s = (host_or_url or "").strip()
     if not s:
         raise PlaybookError("host is required")
@@ -85,14 +75,12 @@ def _assert_under_root(path: Path, root: Path) -> Path:
 
 
 def playbook_path(host_or_url: str) -> Path:
-    """Return playbooks/<slug>.md, guaranteed under playbooks_dir()."""
     slug = host_slug(host_or_url)
     root = playbooks_dir()
     return _assert_under_root(root / f"{slug}.md", root)
 
 
 def list_playbook_names(host_or_url: str | None = None) -> list[str]:
-    """List playbook filenames (*.md), optionally filtered by host prefix."""
     root = playbooks_dir()
     if not root.is_dir():
         return []
@@ -190,7 +178,6 @@ def _parse_flow_mapping(raw: Any, *, host: str | None, index: int) -> Flow:
 
 
 def parse_flows(markdown: str, *, host: str | None = None) -> list[Flow]:
-    """Parse ```playbook YAML fences. Notes-only markdown returns []."""
     bodies = _fence_bodies(markdown or "")
     flows: list[Flow] = []
     seen: set[str] = set()
@@ -220,7 +207,6 @@ def render_flow(flow: Flow) -> str:
 
 
 def list_flows(host_or_url: str | None = None) -> list[dict[str, Any]]:
-    """Return ``{host, name, params}`` for parseable flows. Skip broken files."""
     root = playbooks_dir()
     if not root.is_dir():
         return []
@@ -293,7 +279,6 @@ def substitute_params(flow: Flow, params: dict[str, Any] | None) -> list[dict[st
 
 
 def check_expect(handle: Any, expect: dict[str, Any] | None) -> str | None:
-    """Return an error string when ``expect`` is not met, else None."""
     if not expect:
         return None
     if not isinstance(expect, dict):

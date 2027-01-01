@@ -1,5 +1,3 @@
-"""SQLite migration and round-trip tests for cache token columns."""
-
 from __future__ import annotations
 
 import pytest

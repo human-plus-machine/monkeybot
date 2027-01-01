@@ -1,5 +1,3 @@
-"""A failed preflight count estimates locally and the turn still calls the model."""
-
 from __future__ import annotations
 
 import math
@@ -43,13 +41,6 @@ def _text_turn(text: str = "done") -> list[object]:
 
 
 class _CountFailureProvider(ScriptedProvider):
-    """Scripted turns whose token count fails on chosen 1-based call numbers.
-
-    ``report`` inserts a usage event before each ``Done``. ``"estimate"`` is the
-    local character estimate of the request being sent. ``"far"`` is three times
-    that, outside the half-to-twice trust band.
-    """
-
     def __init__(
         self,
         turns: list[list[object]],
@@ -177,7 +168,6 @@ async def test_fallback_outside_trust_counts_again_on_the_next_call() -> None:
     )
     await _drive(provider)
     assert provider.stream_calls == 2
-    # First preflight, the post-tool recount, and the next call's preflight.
     assert len(provider.count_input_tokens_calls) == 3
 
 

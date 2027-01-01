@@ -1,5 +1,3 @@
-"""Per-chat daemons, registries, locks, and the 10-tab cap."""
-
 from __future__ import annotations
 
 import inspect
@@ -79,8 +77,6 @@ def test_daemon_url_carries_chat(monkeypatch: pytest.MonkeyPatch, tmp_path) -> N
     assert "run=run-123" in bound
     assert "chat=chat-a" in bound
     assert "token=secret-token" in bound
-    # The process-wide URL must not pick up this chat, or the other chat's
-    # daemon would be restarted onto it.
     assert "chat=" not in (os.environ.get("BU_CDP_WS") or "")
 
 
@@ -113,7 +109,6 @@ def test_chats_do_not_block_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
     fast.join(timeout=3)
     assert not slow.is_alive()
     assert not fast.is_alive()
-    # chat-b takes its own lock and finishes while chat-a still holds its lock.
     assert order.index("chat-b-out") < order.index("chat-a-out")
 
 
@@ -163,7 +158,6 @@ def test_send_router_targets_the_chat_daemon(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_send_router_applies_response_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """browser-harness 0.1.13 cdp() always passes response_timeout."""
     import browser_harness.helpers as helpers
 
     seen: dict[str, object] = {}

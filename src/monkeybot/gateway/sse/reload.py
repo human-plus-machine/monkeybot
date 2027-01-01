@@ -1,5 +1,3 @@
-"""Config hot-reload: turn-boundary lock, admin handlers, apply orchestration."""
-
 from __future__ import annotations
 
 import asyncio
@@ -57,19 +55,16 @@ _ADMIN_TOKEN_ENV = "MONKEYBOT_ADMIN_TOKEN"
 
 
 def get_reload_lock() -> asyncio.Lock:
-    """Lock shared by ``start_turn`` pin and ``POST /admin/config/reload``."""
     return _reload_lock
 
 
 def begin_in_flight_turn() -> None:
-    """Mark a turn as using pinned live deps (MCP transports, provider, …)."""
     global _in_flight_turns
     _in_flight_turns += 1
     _turns_idle.clear()
 
 
 def end_in_flight_turn() -> None:
-    """Release the in-flight mark so MCP reconnect can proceed."""
     global _in_flight_turns
     if _in_flight_turns <= 0:
         raise RuntimeError("end_in_flight_turn without matching begin_in_flight_turn")
@@ -79,19 +74,11 @@ def end_in_flight_turn() -> None:
 
 
 async def wait_for_idle_turns(*, timeout_sec: float | None = None) -> None:
-    """Block until no turn is using pinned process-wide deps.
-
-    Raises ``TimeoutError`` if turns stay in-flight past ``timeout_sec``
-    (default ``IDLE_TURN_WAIT_SEC``) so a hung model or HITL confirm cannot
-    stall admin reload indefinitely.
-    """
     limit = IDLE_TURN_WAIT_SEC if timeout_sec is None else timeout_sec
     await asyncio.wait_for(_turns_idle.wait(), timeout=limit)
 
 
 class ReloadRequest(BaseModel):
-    """POST /admin/config/reload body."""
-
     env: dict[str, str] | None = None
 
 
@@ -199,12 +186,6 @@ def _tokens_match(got: str, expected: str) -> bool:
 
 
 def require_admin(request: Request) -> None:
-    """Loopback-only admin surface; optional bearer token when configured.
-
-    Both checks are enforced unconditionally — a valid bearer token does not
-    exempt a remote client from the loopback restriction, and loopback alone
-    does not exempt a caller from a configured token.
-    """
     host = request.client.host if request.client is not None else ""
     if host not in _LOOPBACK_HOSTS:
         raise APIError(
@@ -234,12 +215,6 @@ def _gateway_runtime(fastapi_app: Any | None) -> Any | None:
 
 
 def _sync_realtime_live_slices(fastapi_app: Any | None, runtime: Any) -> None:
-    """Copy SSE live slices into RealtimeDependencies after a successful reload.
-
-    SSE-only processes have no ``realtime_deps`` and are skipped. In-flight
-    WebSocket sessions keep the provider they opened with; the next connect
-    rebuilds from the committed snapshot.
-    """
     if fastapi_app is None:
         return
     deps = getattr(getattr(fastapi_app, "state", None), "realtime_deps", None)
@@ -250,7 +225,6 @@ def _sync_realtime_live_slices(fastapi_app: Any | None, runtime: Any) -> None:
 
 
 def _export_hot_paths(cfg: RuntimeConfig) -> None:
-    """Push unpinned HOT path values into process env for subprocess transport."""
     pins = pinned_env_names()
     layout = AgentLayout.from_environment()
     for key in _HOT_PATH_EXPORT:
@@ -299,15 +273,6 @@ async def run_config_reload(
     fastapi_app: Any | None,
     env: Mapping[str, str] | None = None,
 ) -> ConfigReloadResponse:
-    """Take the turn-boundary lock, rebuild the snapshot, apply live slices.
-
-    An ``env`` patch is staged after the store has a snapshot (so first-load
-    pin capture sees operator env) and before the rebuild (so digest/pin
-    computation sees the patch). It is rolled back on any early return or
-    exception unless the store actually commits, so a failed apply cannot
-    leave subprocess-facing ``os.environ`` ahead of the (still old) committed
-    revision.
-    """
     async with _reload_lock:
         store = get_config_store()
         prev_pins: dict[str, tuple[str | None, str | None]] | None = None
@@ -390,7 +355,6 @@ async def run_config_reload(
 
 
 def build_admin_router() -> APIRouter:
-    """Loopback admin config surface (optional ``MONKEYBOT_ADMIN_TOKEN``)."""
     router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
     @router.get("/config", response_model=AdminConfigResponse)

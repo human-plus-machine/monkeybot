@@ -1,5 +1,3 @@
-"""monkeybot validate — check monkeybot.yaml and related paths."""
-
 from __future__ import annotations
 
 import argparse

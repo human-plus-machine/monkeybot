@@ -1,5 +1,3 @@
-"""Self-checks for the live-eval agent project (regression/t4/agent) and the judge config."""
-
 from __future__ import annotations
 
 import json

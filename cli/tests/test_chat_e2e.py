@@ -1,5 +1,3 @@
-"""End-to-end test for the interactive ``monkeybot chat`` subprocess."""
-
 from __future__ import annotations
 
 import os

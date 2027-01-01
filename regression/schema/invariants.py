@@ -1,11 +1,3 @@
-"""Global invariants (§5.3.2).
-
-Run after every scripted or replay trajectory. A scenario opts out with
-``invariants_skip: [{name, reason}]``; a reason is required. Gateway-only
-invariants stay quiet on the loop and realtime drivers. The SSE schema check
-reads ``tests/contracts/goldens/sse/schema.json`` and does not invent one.
-"""
-
 from __future__ import annotations
 
 import json
@@ -45,10 +37,6 @@ def check_invariants(
     *,
     schema_path: Path | None = None,
 ) -> list[str]:
-    """Return one string per failed invariant. Empty means every applicable one holds.
-
-    Raises ``ValueError`` when a skip has no reason or names an unknown invariant.
-    """
     skipped = _skip_names(skips)
     failures: list[str] = []
     if "turn_complete" not in skipped:
@@ -92,11 +80,6 @@ def _skip_names(skips: Sequence[object] | None) -> frozenset[str]:
 
 
 def _turn_complete(run: RunView) -> list[str]:
-    """One TurnComplete per request, and the trajectory ends on one.
-
-    Two user messages in one session are two requests. One request that
-    completes twice is still a failure.
-    """
     completes = [event for event in run.events if event_type(event) == "TurnComplete"]
     if not completes:
         return ["turn_complete: expected exactly one TurnComplete, saw 0"]
@@ -217,7 +200,6 @@ def _turn_lock(run: RunView) -> list[str]:
 
 
 def _sse_schema(run: RunView, schema_path: Path) -> list[str]:
-    """Invariant 6. Every serialized gateway event validates against the golden schema."""
     if not schema_path.is_file():
         return [f"sse_schema: schema file not found: {schema_path}"]
     try:

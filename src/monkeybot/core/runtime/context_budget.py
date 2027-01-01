@@ -1,5 +1,3 @@
-"""Dynamic context-window budgeting for tool results (Option B)."""
-
 from __future__ import annotations
 
 import logging
@@ -28,47 +26,25 @@ _CHARS_PER_TOKEN = 4
 
 _DIFF_GIT_RE = re.compile(r"^diff --git a/.+ b/(.+)$", re.MULTILINE)
 
-# Fixed harness policy — not env/YAML tunable.
 PRESSURE_LIGHT_RATIO = 0.50
 PRESSURE_MODERATE_RATIO = 0.70
 PRESSURE_AGGRESSIVE_RATIO = 0.85
-# The only token-ratio compaction trigger. A background summary starts at the
-# moderate bar so the turn that crosses this one can apply it instead of
-# waiting on the summarizer. The post-tool budgeter does not compact on a tier.
 SUMMARY_TRIGGER_RATIO = PRESSURE_AGGRESSIVE_RATIO
 RESULT_BUDGET_FRACTION = 0.8
 
 
 def request_token_limit(window_tokens: int) -> int:
-    """Largest input this harness will treat as fitting the model.
-
-    Today that is the configured window. An absolute ceiling or a reserve for
-    the provider's output budget would change only this function.
-    """
     return max(1, int(window_tokens))
 
 
 def summary_input_budget(window_tokens: int) -> int:
-    """Largest summary request, in estimated tokens.
-
-    A summary is never larger than the largest request the main turn sends on
-    purpose, which is ``SUMMARY_TRIGGER_RATIO`` of the window.
-    """
     return max(1, int(request_token_limit(window_tokens) * SUMMARY_TRIGGER_RATIO))
 
 
 RESULT_BUDGET_FLOOR_TOKENS = 2000
-# Local prompt estimate from the last provider-reported size. The delta is the
-# only uncertain part: half the char estimate to three times it. An anchor is
-# trusted when the provider's report is within half to twice the real count,
-# and a char change over a quarter of that anchor is counted for real.
 PROMPT_ESTIMATE_CHARS_PER_TOKEN = 3.0
 PROMPT_ESTIMATE_DELTA_LO = 0.5
 PROMPT_ESTIMATE_DELTA_HI = 3.0
-# A small edit makes the ratio band only a few tokens wide. Tokenizer
-# disagreement on that edit is an absolute error, measured at about 40 tokens
-# on a short tool result. This slack keeps that inside the band. A pressure
-# bar still forces a real count when it falls inside the widened band.
 PROMPT_ESTIMATE_ABSOLUTE_SLACK = 256
 PROMPT_ANCHOR_TRUST_LO = 0.5
 PROMPT_ANCHOR_TRUST_HI = 2.0
@@ -83,7 +59,6 @@ def compute_context_pressure_tier(
     moderate_ratio: float = PRESSURE_MODERATE_RATIO,
     aggressive_ratio: float = PRESSURE_AGGRESSIVE_RATIO,
 ) -> ContextPressureTier | None:
-    """Return pressure tier from ``used_tokens / window_tokens``, or None when low."""
     if window_tokens <= 0:
         return None
     ratio = used_tokens / window_tokens
@@ -110,19 +85,16 @@ def _safety_fraction_for_tier(
 
 
 def estimate_tokens_from_char_count(char_count: int) -> int:
-    """Cheap local token estimate from a raw character count (no network)."""
     if char_count <= 0:
         return 0
     return max(1, char_count // _CHARS_PER_TOKEN)
 
 
 def estimate_tokens(text: str) -> int:
-    """Cheap local token estimate (no network)."""
     return estimate_tokens_from_char_count(len(text))
 
 
 def _image_tokens(block: ContentBlock) -> int:
-    """Fixed cost of images a tool result still carries. Text trimming does not count them."""
     if not isinstance(block, ToolResponse):
         return 0
     return sum(IMAGE_TOKEN_ESTIMATE for item in block.result if isinstance(item, Image))
@@ -141,7 +113,6 @@ def _tool_response_with_text(block: ToolResponse, text: str) -> ToolResponse:
 
 
 def _split_inventory_note(text: str) -> tuple[str, str | None]:
-    """Return (body, inventory_note) when an inventory block is present."""
     idx = text.rfind(_INVENTORY_MARKER)
     if idx == -1:
         return text, None
@@ -153,16 +124,11 @@ _HEAD_FRACTION = 0.7
 
 
 def _head_and_tail(text: str, max_chars: int) -> str:
-    """First 70% and last 30% of a ``max_chars`` budget, with a marker between.
-
-    Keeps the tail because that is where command output ends: test summaries, final
-    errors, exit lines. Head-only trimming used to cut exactly those.
-    """
     if len(text) <= max_chars:
         return text
     if max_chars <= 0:
         return ""
-    keep = max_chars - len(_TRUNCATION_MARKER) - 2  # marker and its two newlines count
+    keep = max_chars - len(_TRUNCATION_MARKER) - 2
     if keep < 2:
         return text[-max_chars:]
     head = max(1, int(keep * _HEAD_FRACTION))
@@ -189,8 +155,6 @@ def _trim_text_to_token_budget(text: str, token_budget: int) -> str:
 
 @dataclass
 class ContextBudgeter:
-    """Allocate remaining context headroom across a batch of tool results."""
-
     window_tokens: int
     used_tokens: int
     safety_fraction: float = RESULT_BUDGET_FRACTION
@@ -216,7 +180,6 @@ class ContextBudgeter:
         self,
         blocks: list[ContentBlock],
     ) -> tuple[list[ContentBlock], bool]:
-        """Trim tool-response blocks to fit remaining headroom; return (blocks, needs_compaction)."""
         if not blocks:
             return blocks, False
 
@@ -258,8 +221,6 @@ class ContextBudgeter:
             text = sanitize_tool_result_text(text)
         body, note = _split_inventory_note(text)
         if note is not None:
-            # Soft-spilled results were sized at ingress; only reshape under pressure
-            # and never drop the inventory pointer.
             if self.pressure_tier in ("moderate", "aggressive"):
                 budget = resolve_tool_budget(block.tool_name)
                 shaped_body = shape_tool_text(
@@ -299,7 +260,6 @@ class ContextBudgeter:
 
 
 def diff_inventory_lines(text: str) -> list[str] | None:
-    """Return changed paths from unified diff headers, or None if not a diff."""
     paths = _DIFF_GIT_RE.findall(text)
     if not paths:
         return None

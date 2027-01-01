@@ -1,5 +1,3 @@
-"""Background subagent supervisor."""
-
 from __future__ import annotations
 
 import asyncio

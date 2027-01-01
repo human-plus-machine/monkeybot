@@ -1,5 +1,3 @@
-"""Typed message fixtures shared by provider adapter tests."""
-
 from __future__ import annotations
 
 from unittest.mock import MagicMock
@@ -30,7 +28,6 @@ CANONICAL_TOOL_DEFS: tuple[ToolDef, ...] = (
 
 
 def typed_messages_four_turn() -> list[Message]:
-    """Four-turn conversation: user hi → assistant text+tool → user tool result → assistant."""
     return [
         Message.text("user", "hi"),
         Message(
@@ -55,7 +52,6 @@ def typed_messages_four_turn() -> list[Message]:
 
 
 def typed_messages_four_turn_image_tool_result() -> list[Message]:
-    """Same shape as typed_messages_four_turn, but the tool result carries an Image."""
     return [
         Message.text("user", "what's on my screen?"),
         Message(
@@ -80,7 +76,6 @@ def typed_messages_four_turn_image_tool_result() -> list[Message]:
 
 
 def make_anthropic_stream_mock(events: list[object]) -> MagicMock:
-    """Async context manager mock for ``client.messages.stream(...)``."""
 
     class _AsyncStreamCM:
         async def __aenter__(self) -> object:
@@ -99,11 +94,6 @@ def make_anthropic_stream_mock(events: list[object]) -> MagicMock:
 
 
 def canonical_conversation() -> list[Message]:
-    """System, user, assistant text + two parallel tool calls, media tool result, signed thinking.
-
-    Shared by provider converter contracts. Adapters that keep system text beside the
-    message list split this leading system row themselves.
-    """
     return [
         Message.text("system", "You are a careful assistant."),
         Message.text("user", "look at these"),
@@ -142,7 +132,6 @@ def canonical_conversation() -> list[Message]:
 
 
 def typed_messages_turn_2b_tool_only() -> list[Message]:
-    """Single assistant turn: tool request only (no Text block)."""
     return [
         Message(
             role="assistant",

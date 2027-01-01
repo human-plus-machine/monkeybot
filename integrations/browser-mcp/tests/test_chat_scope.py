@@ -1,5 +1,3 @@
-"""Tests for in-app chat scope announcement (``Monkeybot.setChatScope``)."""
-
 from __future__ import annotations
 
 import logging

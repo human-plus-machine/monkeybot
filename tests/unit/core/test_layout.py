@@ -1,6 +1,3 @@
-"""Tests for the ``approvals_path`` field added to ``AgentLayout`` for the
-``computer_*`` tools' durable "Always allow" overlay."""
-
 from __future__ import annotations
 
 import os

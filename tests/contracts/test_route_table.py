@@ -1,9 +1,3 @@
-"""T1-GW-05 route snapshot and T1-GW-06 APIError envelope.
-
-The live app is the combined gateway (SSE routes plus realtime). Appendix D
-lists those realtime routes, so the SSE-only app is not the snapshot source.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -23,7 +17,6 @@ _APPENDIX = _REPO / "regression" / "plan" / "reference" / "appendices.md"
 _GOLDEN = Path(__file__).resolve().parent / "goldens" / "routes.txt"
 _GATEWAY = _REPO / "src" / "monkeybot" / "gateway"
 _ROUTE = re.compile(r"`([A-Z]+)\s+(\S+)`")
-# APIError(..., exc.code) forwards these constructors' code strings.
 _FORWARDED: dict[str, tuple[str, str, int]] = {
     "gateway/sse/routes.py": (
         "src/monkeybot/gateway/sse/reply_body.py",
@@ -39,7 +32,6 @@ _FORWARDED: dict[str, tuple[str, str, int]] = {
 
 
 def _expand(method: str, path: str) -> set[str]:
-    """Expand Appendix D's ``pause|resume|stop`` alternation into three paths."""
     head, sep, tail = path.rpartition("/")
     if "|" not in tail:
         if "|" in path:
@@ -71,7 +63,6 @@ def _appendix_d() -> set[str]:
 
 
 def _live_routes() -> list[str]:
-    """method+path lines from ``app.routes``, one per method."""
     found: set[str] = set()
     for route in create_realtime_app().routes:
         path = getattr(route, "path", None)
@@ -147,7 +138,6 @@ def _constructor_codes(path: Path, class_name: str, index: int) -> set[str]:
 
 
 def _api_error_codes() -> set[str]:
-    """Every code string an ``APIError`` in the gateway can carry."""
     codes: set[str] = set()
     for path in sorted(_GATEWAY.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -194,7 +184,6 @@ def _http_request() -> Request:
 
 @pytest.mark.case("T1-GW-05")
 def test_route_table_matches_committed_list(request: pytest.FixtureRequest) -> None:
-    """``app.routes`` method+path set equals the committed list and Appendix D."""
     lines = _live_routes()
     text = "\n".join(lines) + "\n"
     _commit(text, update=bool(request.config.getoption("update_golden")))
@@ -214,7 +203,6 @@ def test_route_table_matches_committed_list(request: pytest.FixtureRequest) -> N
 
 @pytest.mark.case("T1-GW-06")
 async def test_api_error_codes_use_error_envelope() -> None:
-    """Every APIError code raised from gateway routes has the error envelope."""
     handler = create_realtime_app().exception_handlers[APIError]
     request = _http_request()
     codes = _api_error_codes()

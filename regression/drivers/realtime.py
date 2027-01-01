@@ -1,9 +1,3 @@
-"""Drive ``driver: realtime`` scenarios through the in-process realtime app.
-
-The provider is :class:`~monkeybot.core.testing.mocks_realtime_provider.ScriptedRealtimeProvider`.
-Nothing here opens a Gemini Live socket or reads GCP credentials. T4-RT-01 stays deferred.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -83,19 +77,10 @@ _DROP = (
 _STOP = frozenset({"interrupt", "close"})
 
 
-class RealtimeDriverError(RuntimeError):
-    """The realtime driver could not run the scenario."""
+class RealtimeDriverError(RuntimeError): ...
 
 
 class PacedRealtimeSession(ScriptedRealtimeSession):
-    """Yield one scripted turn after the client sends text or tool results.
-
-    ``ScriptedRealtimeSession.events`` dumps every event immediately and the
-    route then tears the socket down. This subclass waits so connect, text,
-    and an interrupt land in that order. The queue is created on first use,
-    which is the server loop.
-    """
-
     def __init__(self, turns: Sequence[Sequence[RealtimeEvent]], *, pause_after_text: bool) -> None:
         flat = [event for turn in turns for event in turn]
         super().__init__(flat)
@@ -139,8 +124,6 @@ class PacedRealtimeSession(ScriptedRealtimeSession):
                 if self.finished >= len(self._turns):
                     continue
                 for event in self._turns[self.finished]:
-                    # Count the turn before the boundary yield. The route commits
-                    # history and sends usage while this yield is suspended.
                     if isinstance(event, RealtimeTurnBoundary):
                         self.finished += 1
                     yield event
@@ -155,8 +138,6 @@ class PacedRealtimeSession(ScriptedRealtimeSession):
 
 @dataclass
 class _Due:
-    """Fire each step on its nth matching frame, then drop it."""
-
     steps: list[Step]
     seen: dict[int, int]
 
@@ -179,7 +160,6 @@ class _Due:
 
 
 async def run_scenario(scenario: Scenario) -> None:
-    """Run one realtime scenario. A failed invariant or assertion raises."""
     _reject(scenario)
     with tempfile.TemporaryDirectory(prefix="mb-realtime-") as raw:
         root = Path(raw)

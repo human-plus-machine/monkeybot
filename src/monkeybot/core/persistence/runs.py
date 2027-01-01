@@ -1,5 +1,3 @@
-"""Run identifiers, scratch directory layout, and completed-run cleanup."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,7 +11,6 @@ _CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
 
 def _encode_ulid_payload(payload: bytes) -> str:
-    """Encode 16 bytes into a Crockford-base32 ULID string (uppercase length 26)."""
     if len(payload) != 16:
         msg = "ULID payload must be 16 bytes (48-bit timestamp + 80-bit randomness)."
         raise ValueError(msg)
@@ -26,7 +23,6 @@ def _encode_ulid_payload(payload: bytes) -> str:
 
 
 def make_run_id() -> str:
-    """Return a new ULID string (26 Crockford base32 chars)."""
     timestamp_ms = int(time.time() * 1000) & 0xFFFFFFFFFFFF
     suffix = secrets.token_bytes(10)
     payload = timestamp_ms.to_bytes(6, "big") + suffix
@@ -34,7 +30,6 @@ def make_run_id() -> str:
 
 
 async def create_scratch_dir(run_id: str, base: Path) -> Path:
-    """Create ``base/{run_id}/`` with required subdirectories."""
     root = base / run_id
     await asyncio.to_thread(root.mkdir, parents=True, exist_ok=False)
     input_dir = root / "input"
@@ -50,7 +45,6 @@ def _mtime_utc(child: Path) -> datetime:
 
 
 async def cleanup_old_runs(base: Path, older_than_days: int = 7) -> int:
-    """Delete eligible run directories older than cutoff. Returns number deleted."""
     if older_than_days < 1:
         msg = "older_than_days must be >= 1"
         raise ValueError(msg)

@@ -1,5 +1,3 @@
-"""T2-MEM-03: an ambiguous commit retries once and does not duplicate rows."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -16,8 +14,6 @@ from testkit.palace import InMemoryPalace
 
 
 class _AckLostHistory:
-    """Commits the real row, then drops the acknowledgement on the first call."""
-
     def __init__(self, inner: object) -> None:
         self._inner = inner
         self.calls = 0

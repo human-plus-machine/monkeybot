@@ -1,10 +1,3 @@
-"""Mark regression items by the tier directory they live in.
-
-T4, T5, and any test marked ``live`` stay out of a default run. ``--live`` (registered in
-``regression.plugin``) collects them. The other regression options are
-registered there and do nothing in this file.
-"""
-
 from __future__ import annotations
 
 import sys

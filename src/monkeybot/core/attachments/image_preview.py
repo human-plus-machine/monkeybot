@@ -1,5 +1,3 @@
-"""Bounded provider-facing image previews. Originals stay on disk."""
-
 from __future__ import annotations
 
 import io
@@ -18,8 +16,7 @@ _MIN_PREVIEW_DIM = 64
 _DIMENSION_SCALE = 0.75
 
 
-class ImagePreviewError(ValueError):
-    """An image could not be converted into a provider-safe preview."""
+class ImagePreviewError(ValueError): ...
 
 
 def provider_preview_metadata(
@@ -28,7 +25,6 @@ def provider_preview_metadata(
     original_mime: str,
     preview_mime: str,
 ) -> dict[str, Any] | None:
-    """Keep filename metadata consistent when a preview changes image format."""
     if not metadata or preview_mime == original_mime:
         return dict(metadata) if metadata else None
     out = dict(metadata)
@@ -40,7 +36,6 @@ def provider_preview_metadata(
 
 
 def _rgb_first_frame(opened: Any) -> Any:
-    """Apply EXIF orientation and composite transparency onto white."""
     from PIL import Image, ImageOps  # noqa: PLC0415
 
     opened.seek(0)
@@ -68,7 +63,6 @@ def make_provider_preview(
     max_bytes: int | None = None,
     max_dim: int | None = None,
 ) -> tuple[bytes, str]:
-    """Return provider-safe ``(bytes, mime)`` without ever returning oversized input."""
     if mime not in IMAGE_MIME_TYPES:
         return raw, mime
     try:

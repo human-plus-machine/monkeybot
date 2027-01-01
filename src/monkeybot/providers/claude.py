@@ -1,5 +1,3 @@
-"""Anthropic Claude provider (direct API, async streaming)."""
-
 from __future__ import annotations
 
 import os
@@ -31,8 +29,6 @@ from monkeybot.providers.sampling import resolve_model_sampling
 
 
 class ClaudeProvider:
-    """Anthropic Claude using the ``anthropic`` SDK."""
-
     @property
     def name(self) -> str:
         return "claude"
@@ -153,11 +149,6 @@ class ClaudeProvider:
 
 
 def _anthropic_client(anthropic: Any) -> Any:
-    """One ``AsyncAnthropic`` for this loop.
-
-    ``AsyncAnthropic`` reads ANTHROPIC_* env vars in its constructor, so those
-    identify the client.
-    """
     return cached_sdk_client(
         ("anthropic",),
         lambda: anthropic.AsyncAnthropic(),

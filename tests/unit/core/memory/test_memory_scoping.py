@@ -1,5 +1,3 @@
-"""T1-MEM-01..03: thread sharing, drain timeout, and object-store URIs."""
-
 from __future__ import annotations
 
 import asyncio
@@ -105,8 +103,6 @@ async def test_share_threads_off_excludes_thread_a(
 
 
 class _HungEmbedder(InMemoryPalace):
-    """Embedder that blocks until released, then writes."""
-
     def __init__(self, palace_path: Path, release: threading.Event) -> None:
         super().__init__(palace_path, agent_name="agent-a")
         self._release = release

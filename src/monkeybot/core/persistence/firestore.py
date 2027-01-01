@@ -1,5 +1,3 @@
-"""Firestore storage backend (requires ``pip install 'monkeybot[firestore]'``)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -82,26 +80,15 @@ def _collection_name(prefix: str, base: str) -> str:
 
 
 def _memory_outbox_collection(client: AsyncClient, prefix: str) -> Any:
-    """Stable collection ID ``memory_outbox`` so shipped indexes apply to every prefix.
-
-    Path: ``{prefix or _default}/outbox/memory_outbox/{row_id}``.
-    """
     parent = prefix.strip() or "_default"
     return client.collection(parent).document("outbox").collection("memory_outbox")
 
 
 def _history_document_id(message_id: str) -> str:
-    """Stable Firestore document ID for idempotent message delivery."""
     return "message_" + hashlib.sha256(message_id.encode()).hexdigest()
 
 
 def _legacy_summary_document_id(thread_id: str) -> str | None:
-    """``thread_id`` when it is a legal Firestore document id, else None.
-
-    Appends that carried a ``message_id`` used to write the summary at
-    ``threads/{thread_id}``. A slash is not legal in a document id, and the
-    store reads the hashed id, so those threads have no raw document to remove.
-    """
     if not thread_id or thread_id in {".", ".."} or "/" in thread_id:
         return None
     if len(thread_id.encode("utf-8")) > 1500:
@@ -110,7 +97,6 @@ def _legacy_summary_document_id(thread_id: str) -> str | None:
 
 
 async def _await_finished(task: asyncio.Task[Any]) -> None:
-    """Cancel a task that is still running, and always retrieve its result."""
     if not task.done():
         task.cancel()
     with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -119,8 +105,6 @@ async def _await_finished(task: asyncio.Task[Any]) -> None:
 
 @dataclass(frozen=True)
 class _Write:
-    """One batched Firestore write."""
-
     kind: str
     ref: Any
     payload: dict[str, Any] | None = None
@@ -129,18 +113,12 @@ class _Write:
 
 
 def _stamp(raw: object) -> int | None:
-    """A stored ``created_at``, or None when the field is missing."""
     if raw is None:
         return None
     return _int_value(raw)
 
 
 def _archive_document_id(source_id: str) -> str:
-    """Stable id for the archive copy of one live document.
-
-    A retry of the same rewrite overwrites the copy instead of inserting a
-    second one. The id is a hash because a live document id can be long.
-    """
     return hashlib.sha256(f"archive\0{source_id}".encode()).hexdigest()
 
 
@@ -214,19 +192,10 @@ def _thread_summary_update(
 
 
 def firestore_summary_doc_id(agent_scope: str, thread_id: str) -> str:
-    """Canonical id of a thread's ``threads``-collection summary doc:
-    ``sha256(agent_scope + "\\0" + thread_id)``, hex-encoded. Public (not just
-    the equivalent private instance method) so a manual migration script can
-    compute the same id the store does — see
-    ``docs/migrations/agent-scope-namespacing.md``.
-    """
     return hashlib.sha256(f"{agent_scope}\x00{thread_id}".encode()).hexdigest()
 
 
 def _warn_legacy_unscoped_history_possible() -> None:
-    """Log once per process that pre-migration Firestore documents may be
-    unreachable. See ``docs/migrations/agent-scope-namespacing.md``.
-    """
     global _warned_legacy_unscoped_history
     if _warned_legacy_unscoped_history:
         return
@@ -242,19 +211,6 @@ def _warn_legacy_unscoped_history_possible() -> None:
 
 
 class FirestoreHistoryStore:
-    """Firestore-backed conversation history store, scoped to ``agent_scope``.
-
-    ``agent_scope`` isolates threads when one Firestore database is shared
-    across gateways for different agent roots — without it, ``list_threads``
-    would surface another agent's newest transcript. Defaults to ``''``
-    (unscoped) for in-process/test callers; production gateways pass the
-    resolved agent root.
-
-    The compound ``agent_scope`` equality + ``last_message_at``/``created_at``
-    order-by queries below require a Firestore composite index per collection;
-    Firestore raises a clear error with a console link to create it on first use.
-    """
-
     def __init__(self, client: AsyncClient, prefix: str, agent_scope: str = "") -> None:
         self._client = client
         self._prefix = prefix
@@ -265,14 +221,10 @@ class FirestoreHistoryStore:
         self._last_created_at = 0
 
     def _next_created_at(self) -> int:
-        # load() orders by created_at alone, so rows written in the same
-        # millisecond (reset's re-append loop, a turn's back-to-back rows)
-        # must still get distinct, increasing stamps.
         self._last_created_at = max(int(time.time() * 1000), self._last_created_at + 1)
         return self._last_created_at
 
     def _summary_doc_id(self, thread_id: str) -> str:
-        """This store's summary doc id — see :func:`firestore_summary_doc_id`."""
         return firestore_summary_doc_id(self._agent_scope, thread_id)
 
     async def _upsert_thread_summary(
@@ -282,7 +234,6 @@ class FirestoreHistoryStore:
         created_at: int,
         content: str,
     ) -> None:
-        """Maintain one summary doc per (scope, thread) for indexed ``list_threads`` reads."""
         thread_ref = self._client.collection(self._threads_collection).document(
             self._summary_doc_id(thread_id)
         )
@@ -297,7 +248,6 @@ class FirestoreHistoryStore:
         )
 
     async def _delete_thread_summary(self, thread_id: str, legacy: _Write | None = None) -> None:
-        """Delete the hashed summary and, when it is this scope's, the raw-id doc."""
         if legacy is None:
             legacy = await self._legacy_summary_op(thread_id)
         ops = [_Write("delete", self._summary_ref(thread_id))]
@@ -332,12 +282,6 @@ class FirestoreHistoryStore:
             message_id,
             row_id_for_insert(message),
         )
-        # Hidden threads (subagent transcripts, conversation branches) skip the
-        # summary doc entirely: list_threads() reads only threads_collection, so
-        # one that finishes after its parent's last turn would otherwise outrank
-        # the parent as "newest," making --continue resume the wrong transcript.
-        # append()/load() for the hidden thread itself are unaffected — only its
-        # visibility via list_threads is suppressed.
         is_hidden = is_hidden_thread_id(thread_id)
         if not message_id:
             batch = self._client.batch()
@@ -351,8 +295,6 @@ class FirestoreHistoryStore:
             await batch.commit()
             return
 
-        # The legacy query and the transactional read are independent. Start the
-        # query first so it overlaps the transaction's begin and document get.
         legacy_task = asyncio.create_task(self._message_id_taken(message_id))
         hist_ref = self._client.collection(self._collection).document(
             _history_document_id(message_id)
@@ -385,7 +327,6 @@ class FirestoreHistoryStore:
         message_id: str,
         outbox: dict[str, Any],
     ) -> None:
-        """Insert history and a pending memory outbox row in one transaction."""
         role = message.role
         if role not in _VALID_ROLES:
             raise ValueError(f"invalid role: {role!r}")
@@ -474,7 +415,6 @@ class FirestoreHistoryStore:
 
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
         if limit is not None:
-            # Newest ``limit`` rows: query descending then reverse to chronological.
             query = (
                 self._client.collection(self._collection)
                 .where(filter=FieldFilter("thread_id", "==", thread_id))
@@ -493,8 +433,6 @@ class FirestoreHistoryStore:
             )
             rows = [doc async for doc in query.stream()]
             rows_chrono = list(rows)
-        # Decoding holds the GIL. Yield between rows so a long thread does not
-        # stall every other session for the whole load.
         pace = LoopYield()
         out: list[Message] = []
         for doc in rows_chrono:
@@ -537,11 +475,6 @@ class FirestoreHistoryStore:
         return out
 
     async def last_row(self, thread_id: str) -> tuple[int, str] | None:
-        """Message count and the newest row's content JSON, without loading the thread.
-
-        The newest-row query and the count run together. A count that disagrees
-        with the row the caller is holding makes that caller reload.
-        """
         base: Any = (
             self._client.collection(self._collection)
             .where(filter=FieldFilter("thread_id", "==", thread_id))
@@ -564,7 +497,6 @@ class FirestoreHistoryStore:
         return count, content
 
     async def _message_id_taken(self, message_id: str) -> bool:
-        """True when some history document already carries ``message_id``."""
         query = (
             self._client.collection(self._collection)
             .where(filter=FieldFilter("message_id", "==", message_id))
@@ -577,12 +509,6 @@ class FirestoreHistoryStore:
     async def _transaction_snapshots(
         self, txn: firestore.AsyncTransaction, refs: list[Any]
     ) -> dict[str, Any]:
-        """Read ``refs`` in one ``batch_get_documents`` call, inside ``txn``.
-
-        ``AsyncTransaction.get_all`` awaits the client's async generator and
-        raises ``TypeError`` on google-cloud-firestore 2.27. The client method
-        is the single RPC, and passing ``transaction`` keeps the read in it.
-        """
         found: dict[str, Any] = {}
         async for snap in self._client.get_all(refs, transaction=txn):
             found[snap.reference.path] = snap
@@ -601,12 +527,6 @@ class FirestoreHistoryStore:
         return [doc async for doc in query.stream()]
 
     async def _legacy_summary_op(self, thread_id: str) -> _Write | None:
-        """Delete ``threads/{thread_id}`` when it belongs to this scope.
-
-        The raw document is shared across scopes, so a different ``agent_scope``
-        is left in place. The precondition stops the delete from removing a
-        document that changed after this read.
-        """
         raw_id = _legacy_summary_document_id(thread_id)
         if raw_id is None or raw_id == self._summary_doc_id(thread_id):
             return None
@@ -623,15 +543,6 @@ class FirestoreHistoryStore:
         return _Write("delete", ref, option=option)
 
     async def reset(self, thread_id: str, messages: list[Message]) -> None:
-        """Replace the thread, keeping metadata on rows whose ``row_id`` is stored.
-
-        Matched documents stay in place, so their id, ``turn_id``, and
-        ``message_id`` survive. The read of the thread and the legacy summary
-        doc run together. When the writes fit in ``_FIRESTORE_BATCH_LIMIT`` they
-        commit as one batch. Above that, sets and updates commit before deletes,
-        so a crash leaves extra old rows rather than a missing survivor. A row
-        written after this read is not in the snapshot and is not deleted.
-        """
         docs, legacy = await asyncio.gather(
             self._stored_docs(thread_id),
             self._legacy_summary_op(thread_id),
@@ -739,7 +650,6 @@ class FirestoreHistoryStore:
         archive: list[_Write],
         legacy: _Write | None,
     ) -> None:
-        """Commit a rewrite. One batch when it fits; otherwise archive, then writes, then deletes."""
         mutations, deletions, summary_rows = self._plan_live_writes(thread_id, messages, docs)
         tail = self._summary_writes(thread_id, summary_rows if messages else [])
         if legacy is not None:
@@ -754,7 +664,6 @@ class FirestoreHistoryStore:
         await self._commit_writes(tail)
 
     async def _commit_writes(self, ops: list[_Write]) -> None:
-        """Commit ``ops`` in order, one batch per ``_FIRESTORE_BATCH_LIMIT`` writes."""
         for start in range(0, len(ops), _FIRESTORE_BATCH_LIMIT):
             chunk = ops[start : start + _FIRESTORE_BATCH_LIMIT]
             batch = self._client.batch()
@@ -777,15 +686,6 @@ class FirestoreHistoryStore:
         reason: str,
         summary_row_id: str | None,
     ) -> int:
-        """Copy dropped rows into the archive, then replace the thread.
-
-        The thread is read once and that snapshot feeds both the archive copy
-        and the live rewrite. When every write fits in ``_FIRESTORE_BATCH_LIMIT``
-        they commit together. Above that, the archive commits first. Each
-        archive document id is derived from the live document id, so a retry
-        overwrites the copy. A row written after the read is not in the snapshot
-        and is not deleted.
-        """
         docs, legacy = await asyncio.gather(
             self._stored_docs(thread_id),
             self._legacy_summary_op(thread_id),
@@ -851,11 +751,6 @@ class FirestoreHistoryStore:
         return writes
 
     async def load_archive(self, thread_id: str) -> list[ArchivedRow]:
-        """Archived rows for this scope and thread, oldest rewrite first.
-
-        Equality filters only, so this collection needs no composite index.
-        Order is applied here.
-        """
         query = (
             self._client.collection(self._archive_collection)
             .where(filter=FieldFilter("thread_id", "==", thread_id))
@@ -896,7 +791,6 @@ class FirestoreHistoryStore:
         return found
 
     async def delete_archive(self, thread_id: str) -> int:
-        """Delete this scope's archived rows for ``thread_id``."""
         query = (
             self._client.collection(self._archive_collection)
             .where(filter=FieldFilter("thread_id", "==", thread_id))
@@ -918,11 +812,6 @@ class FirestoreHistoryStore:
         return deleted
 
     async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int:
-        """Delete the rows whose loaded ``row_id`` is in ``row_ids``, then refresh the summary.
-
-        Batched, not transactional: a crash mid-delete leaves a shorter prefix
-        of the deletion applied, never rows outside ``row_ids`` removed.
-        """
         targets = set(row_ids)
         if not targets:
             return 0
@@ -975,22 +864,6 @@ class FirestoreHistoryStore:
         await self._commit_writes(ops)
 
     async def list_threads(self, limit: int = 50) -> list[ChatThreadSummary]:
-        """Return recent threads, newest first, excluding hidden threads.
-
-        Filtered here (client-side, not in the query) rather than only at
-        write time: an ``append()`` guard alone leaves summary docs written
-        before that guard existed (or by ``append_with_outbox``) listable, so
-        a subagent that finished after its parent's last turn could still
-        outrank it as "newest" and get resumed by ``--continue`` instead of
-        the actual previous chat. Firestore has no server-side "does not
-        start with" filter to push this into the query itself.
-
-        Paginates past filtered-out docs rather than applying ``.limit(cap)``
-        before the filter: with a single unpaginated ``limit(1)`` query (what
-        ``--continue`` sends), a subagent summary ranked newest would consume
-        the entire page and get filtered out, returning nothing even though a
-        real thread is next in line.
-        """
         cap = max(1, min(limit, 200))
         out: list[ChatThreadSummary] = []
         seen: set[str] = set()
@@ -1025,13 +898,11 @@ class FirestoreHistoryStore:
                     break
             cursor = docs[-1]
             if len(docs) < cap:
-                break  # fewer than a full page came back — collection exhausted
+                break
         return out
 
 
 class FirestoreUsageStore:
-    """Firestore-backed usage store."""
-
     def __init__(self, client: AsyncClient, prefix: str) -> None:
         self._client = client
         self._collection = _collection_name(prefix, "turn_usage")
@@ -1089,11 +960,6 @@ class FirestoreUsageStore:
         thread_id: str | None = None,
         since_ms: int | None = None,
     ) -> UsageSummary:
-        """Aggregate usage rows.
-
-        When ``thread_id`` is ``None``, streams the entire ``turn_usage`` collection
-        (small-scale only; not suitable for large production datasets).
-        """
         rows = await self._fetch_usage_rows(thread_id, since_ms)
         if not rows:
             return UsageSummary(
@@ -1145,11 +1011,6 @@ class FirestoreUsageStore:
         *,
         bucket: UsageGranularity = "day",
     ) -> UsageBreakdown:
-        """Aggregate usage by model, UTC day, and (time bucket × model) in-process.
-
-        When ``since_ms`` is ``None``, streams the entire ``turn_usage`` collection
-        (small-scale only; not suitable for large production datasets).
-        """
         rows = await self._fetch_usage_rows(None, since_ms)
         if not rows:
             return UsageBreakdown(by_model=[], by_day=[], by_bucket_model=[])
@@ -1220,8 +1081,6 @@ def _doc_to_run_row(doc_id: str, data: dict[str, object]) -> SubagentRunRow:
 
 
 class FirestoreRunStore:
-    """Firestore-backed subagent run lifecycle store."""
-
     def __init__(self, client: AsyncClient, prefix: str) -> None:
         self._client = client
         self._collection = _collection_name(prefix, "subagent_runs")
@@ -1427,8 +1286,6 @@ def _turn_lock_collection(prefix: str) -> str:
 
 
 class FirestoreSessionTurnLockStore:
-    """Firestore-backed exclusive turn lock per session."""
-
     def __init__(self, client: AsyncClient, prefix: str) -> None:
         self._client = client
         self._collection = _turn_lock_collection(prefix)
@@ -1528,8 +1385,6 @@ class FirestoreSessionTurnLockStore:
 
 
 class FirestoreOutboxStore:
-    """Firestore-backed memory outbox (one document per row)."""
-
     def __init__(self, client: AsyncClient, prefix: str) -> None:
         self._client = client
         self._col = _memory_outbox_collection(client, prefix)
@@ -1882,8 +1737,6 @@ def _branch_to_fs(agent_scope: str, record: BranchRecord) -> dict[str, Any]:
 
 
 class FirestoreBranchStore:
-    """Firestore-backed branch lineage."""
-
     def __init__(self, client: AsyncClient, prefix: str, agent_scope: str = "") -> None:
         self._client = client
         self._collection = _collection_name(prefix, "session_branches")
@@ -2010,8 +1863,6 @@ class FirestoreBranchStore:
 
 
 class FirestoreStorageBackend:
-    """Firestore-backed storage backend using ``google.cloud.firestore.AsyncClient``."""
-
     shares_outbox = True
 
     def __init__(self, config: FirestoreConfig, agent_scope: str = "") -> None:
@@ -2027,11 +1878,6 @@ class FirestoreStorageBackend:
         self._outbox_store: FirestoreOutboxStore | None = None
 
     async def open(self, *, run_schema: bool = True) -> None:
-        """Open the Firestore client.
-
-        ``run_schema`` is accepted for API parity with other backends; Firestore
-        is schemaless and performs no DDL.
-        """
         self._client = AsyncClient(
             project=self._config.project,
             database=self._config.database,

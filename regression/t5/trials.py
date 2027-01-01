@@ -92,7 +92,6 @@ def judge_summary(
     baseline: dict[str, Any] | None,
     classes: ClassLists,
 ) -> list[ScenarioVerdict]:
-    """Score each summarized scenario. Does not read or write a baseline file."""
     verdicts: list[ScenarioVerdict] = []
     for scenario_id, row in summary["scenarios"].items():
         assignment = classes.assignment(scenario_id)
@@ -113,7 +112,6 @@ def judge_summary(
 
 
 def annotate(summary: dict[str, Any], verdicts: list[ScenarioVerdict]) -> None:
-    """Add class, interval, baseline k/N, and verdict onto the summary in place."""
     for verdict in verdicts:
         row = summary["scenarios"][verdict.scenario_id]
         row["class"] = verdict.klass
@@ -128,7 +126,6 @@ def annotate(summary: dict[str, Any], verdicts: list[ScenarioVerdict]) -> None:
 
 
 def format_report(summary: dict[str, Any]) -> str:
-    """Per-scenario table: k/N, Wilson 95% interval, baseline k/N, verdict."""
     lines = [
         "| scenario | class | k/N | Wilson 95% | baseline k/N | verdict |",
         "|---|---|---:|---|---:|---|",
@@ -159,7 +156,6 @@ def record_verdicts(
     config: str | None,
     agent_url: str,
 ) -> None:
-    """A ``fail`` is a ledger failure with trial k/N and baseline k/N. A ``warn`` uses severity warn."""
     for verdict in verdicts:
         if verdict.verdict not in {"fail", "warn"}:
             continue
@@ -208,7 +204,6 @@ def record_verdicts(
 
 
 def exit_status(verdicts: list[ScenarioVerdict]) -> int:
-    """1 when any scenario fails. 2 when none fail but one has no baseline. 0 for pass and warn."""
     if any(verdict.verdict not in _VERDICTS for verdict in verdicts):
         raise ValueError("unknown verdict")
     if any(verdict.verdict == "fail" for verdict in verdicts):
@@ -232,7 +227,6 @@ def publish(
     ledger: LedgerWriter | None = None,
     agent_url: str = "",
 ) -> Path | None:
-    """Write the baseline only when ``update_baseline`` is set. Otherwise record fail and warn."""
     if update_baseline:
         path = baseline_path(suite, provider, model, config, directory=directory)
         document = baseline_document(
@@ -333,11 +327,6 @@ def compare(paths: list[str]) -> str:
 
 
 def _paired_pass_rate(first: dict[str, Any], second: dict[str, Any]) -> str:
-    """Paired change in per-scenario pass rate, second run vs first, with a 95% CI.
-
-    Only scenarios that ran at least once in both summaries are paired: a scenario
-    with no runs has no pass rate, and counting it as 0% would fake a change.
-    """
     shared = sorted(
         sid
         for sid in set(first["scenarios"]) & set(second["scenarios"])

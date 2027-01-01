@@ -1,5 +1,3 @@
-"""Background verifier package."""
-
 from monkeybot.core.persistence.goal_ledger import (
     Channel,
     Classification,

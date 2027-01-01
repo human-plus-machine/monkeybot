@@ -1,12 +1,4 @@
 # ruff: noqa: INP001 — example entrypoint, not a package
-"""AWS Bedrock AgentCore Runtime HTTP adapter (container on port 8080).
-
-Run locally:
-
-    uvicorn examples.agentcore.runtime_app:app --host 0.0.0.0 --port 8080
-
-AgentCore expects ``GET /ping`` and ``POST /invocations``. See ``docs/deploy-aws-agentcore.md``.
-"""
 
 from __future__ import annotations
 

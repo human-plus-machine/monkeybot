@@ -1,5 +1,3 @@
-"""Register browser MCP tools by importing each group for decorator side effects."""
-
 from __future__ import annotations
 
 from browser_mcp.tools.batch import browser_act

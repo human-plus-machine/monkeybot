@@ -1,5 +1,3 @@
-"""Tests for steer / follow-up input admission (P1.1)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -170,7 +168,6 @@ def test_join_text_keeps_full_steer_preview_truncates() -> None:
 
 @pytest.mark.asyncio
 async def test_steer_injected_after_tool_batch_before_next_provider_call() -> None:
-    """Steer enqueued during tool execute lands before the follow-up provider call."""
     admission = InputAdmission()
     seen_user_msgs: list[str] = []
 
@@ -196,8 +193,6 @@ async def test_steer_injected_after_tool_batch_before_next_provider_call() -> No
         ) -> AsyncIterator[ProviderEvent]:
             del tools, model, thinking_budget
             self.calls += 1
-            # Capture user Text visible to the provider (steer may be coalesced
-            # into the trailing tool-response user row after transform_context).
             for m in messages:
                 if m.role != "user":
                     continue
@@ -397,8 +392,6 @@ async def test_queue_while_idle_starts_immediately(registry: SessionRegistry) ->
 
 
 class _FlakyTurnLocks:
-    """Turn lock store that fails N acquires then succeeds."""
-
     def __init__(self, fail_count: int) -> None:
         self._remaining_fails = fail_count
         self.acquires: list[str] = []
@@ -439,7 +432,6 @@ async def test_follow_up_retries_after_transient_lock_hold(
     registry: SessionRegistry,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Failed try_acquire must schedule a retry so the queue cannot wedge."""
     monkeypatch.setenv("MONKEYBOT_FOLLOW_UP_LOCK_RETRY_S", "0.05")
     started: list[str] = []
     locks = _FlakyTurnLocks(fail_count=2)
@@ -473,7 +465,7 @@ async def test_follow_up_retries_after_transient_lock_hold(
                 break
             await asyncio.sleep(0.05)
         assert started == ["fu-1"]
-        assert len(locks.acquires) >= 3  # 2 failures + success
+        assert len(locks.acquires) >= 3
 
 
 @pytest.mark.asyncio
@@ -481,7 +473,6 @@ async def test_follow_up_dropped_after_lock_wait_budget(
     registry: SessionRegistry,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Past the wait budget, a lock-blocked follow-up is dropped (no permanent wedge)."""
     monkeypatch.setenv("MONKEYBOT_FOLLOW_UP_LOCK_RETRY_S", "0.05")
     monkeypatch.setenv("MONKEYBOT_FOLLOW_UP_LOCK_WAIT_MS", "80")
     started: list[str] = []
@@ -710,7 +701,6 @@ async def test_drop_unknown_follow_up(registry: SessionRegistry) -> None:
 async def test_promote_during_last_inner_turn_drains_as_follow_up(
     registry: SessionRegistry,
 ) -> None:
-    """A loop that never drains steers still starts the promoted item as its own turn."""
     started: list[str] = []
     hold = asyncio.Event()
 
@@ -774,7 +764,6 @@ def test_promote_sets_preempt_and_clear_drops_it() -> None:
 
 @pytest.mark.asyncio
 async def test_promoted_steer_is_injected_on_final_inner_turn() -> None:
-    """A promote during the only text reply joins that turn instead of waiting."""
     admission = InputAdmission()
     calls = {"n": 0}
 

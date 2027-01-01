@@ -1,5 +1,3 @@
-"""Offline checks for the live assertion keys, live steps, and gateway grouping."""
-
 from __future__ import annotations
 
 import asyncio

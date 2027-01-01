@@ -1,5 +1,3 @@
-"""Branch routes, chat-history branch views, delete purge, and voice-call blocking."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -23,8 +21,6 @@ SESSION = "s1"
 
 
 class _ThreadWritingLoop:
-    """Writes the user turn and a canned reply to the session's active thread."""
-
     def __init__(self, registry: SessionRegistry, backend: SQLiteStorageBackend) -> None:
         self._registry = registry
         self._backend = backend
@@ -154,7 +150,6 @@ async def test_restore_drains_follow_ups_queued_during_the_op(harness, backend) 
     client = harness["client"]
     await _seed(backend, "keep", "kept reply", "redo me", "redo reply")
     rows = (await _detail(client))["messages"]
-    # The state POST /queue leaves when it meets the restore's lease.
     harness["registry"].get(SESSION).admission.enqueue_follow_up("q1", [Text(text="queued")])
     created = await client.post(
         f"/sessions/{SESSION}/branches",
@@ -239,7 +234,6 @@ async def test_bad_anchor_and_boundary_errors(harness, backend) -> None:
         f"/sessions/{SESSION}/branches", json={"op": "edit", "anchor": rows[0]["anchor"]}
     )
     assert no_text.status_code == 400
-    # A failed op releases the turn lock.
     assert await backend.session_turns().try_acquire(SESSION, "probe")
 
 
@@ -269,7 +263,6 @@ async def test_busy_session_and_live_voice_call_are_rejected(harness, backend) -
     manager.unclaim(SESSION)
     ok = await client.post(f"/sessions/{SESSION}/branches", json={"op": "rewind", "anchor": anchor})
     assert ok.status_code == 200
-    # The rewrite block is lifted once the op finishes, so a call can connect again.
     assert manager.claim(SESSION)
 
 
@@ -305,7 +298,6 @@ async def test_delete_purges_branch_threads(harness, backend) -> None:
 
 @pytest.mark.asyncio
 async def test_continue_picks_the_session_with_newest_branch_activity(harness, backend) -> None:
-    """``--continue`` resumes the first listed thread; branch activity must count."""
     client = harness["client"]
     await _seed(backend, "u1", "a1")
     await _seed(backend, "other", "reply", thread="s0-newer")

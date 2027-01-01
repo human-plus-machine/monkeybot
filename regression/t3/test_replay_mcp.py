@@ -1,16 +1,3 @@
-"""T3-MCP-01: a recorded ``tools/list`` + ``tools/call`` exchange replays through ``MCPClient``.
-
-``regression/t3/mcp/tools_list_call.json`` holds what the MCP SDK session returned from a
-local run of the fixture MCP server (stdio, no network, no model): the ``tools/list``
-result, the ``tools/call`` request and result, and what ``MCPClient`` made of them
-(prefixed tool names, input schemas, flattened result text).
-
-Replay hands the same JSON to a real ``MCPClient`` through its ``hooks`` seam, parsed by the
-SDK's own result models, so the prefixing and result normalization run for real and no
-server starts. ``--update-golden`` re-records from the fixture server (refused when ``CI``
-is set); without it, a fresh local run must equal the committed file.
-"""
-
 from __future__ import annotations
 
 import json
@@ -38,7 +25,6 @@ _DUMP: dict[str, Any] = {"mode": "json", "by_alias": True, "exclude_none": True}
 
 @pytest.fixture(autouse=True)
 def _no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A replay that tries to open a connection fails loudly. A stdio child does not."""
 
     def refuse(self: socket.socket, address: object) -> NoReturn:
         raise AssertionError(f"replay tried to connect to {address!r}")
@@ -60,8 +46,6 @@ def _load() -> dict[str, Any]:
 
 
 class _ReplaySession:
-    """What ``ClientSession`` returns, taken from the recording and parsed by the SDK models."""
-
     def __init__(self, recording: dict[str, Any]) -> None:
         self._recording = recording
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -93,8 +77,6 @@ class _ReplaySession:
 
 
 class _ReplayHooks:
-    """``MCPStdioHooks`` that open no process: the session answers from the recording."""
-
     def __init__(self, recording: dict[str, Any]) -> None:
         self.session = _ReplaySession(recording)
 
@@ -167,8 +149,6 @@ async def test_a_call_that_was_not_recorded_is_refused() -> None:
 
 
 class _TapeSession:
-    """Wraps the SDK session and keeps what it returned, as JSON."""
-
     def __init__(self, session: Any, tape: dict[str, Any]) -> None:
         self._session = session
         self._tape = tape
@@ -204,8 +184,6 @@ class _TapeSession:
 
 
 class _TapeHooks:
-    """The SDK's own stdio transport and session, with the session wrapped to keep a tape."""
-
     def __init__(self, tape: dict[str, Any]) -> None:
         self._tape = tape
 
@@ -230,7 +208,6 @@ class _TapeHooks:
 
 
 async def _record() -> dict[str, Any]:
-    """One local run of the fixture server through a real ``MCPClient``."""
     tape: dict[str, Any] = {}
     client = MCPClient(hooks=_TapeHooks(tape))
     try:

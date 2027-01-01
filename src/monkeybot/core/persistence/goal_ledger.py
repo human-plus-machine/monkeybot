@@ -1,5 +1,3 @@
-"""Goal ledger types and stores (protocol impls). SQLite is durable; in-memory is for tests."""
-
 from __future__ import annotations
 
 import json
@@ -85,8 +83,6 @@ class GoalEntry:
     constraints: tuple[Constraint, ...]
     done_when: tuple[str, ...]
     created_at_ms: int
-    # History row the entry was classified from; None for rows written before
-    # the column existed.
     source_row_id: str | None = None
 
 
@@ -119,12 +115,6 @@ def new_entry_id() -> str:
 
 
 def retargeted_copies(entries: Sequence[GoalEntry], thread_id: str) -> list[GoalEntry]:
-    """``entries`` (in seq order) as new rows on ``thread_id``, numbered from 1.
-
-    Entry ids are fresh, and ``relates_to`` / constraint sources follow the
-    copies. A reference outside ``entries`` is dropped (``relates_to``) or
-    points at the copy itself (a constraint source).
-    """
     id_map = {entry.entry_id: new_entry_id() for entry in entries}
     copies: list[GoalEntry] = []
     for seq, entry in enumerate(sorted(entries, key=lambda row: row.seq), start=1):
@@ -165,13 +155,6 @@ def resolve_intent(
     *,
     pending_classification: bool,
 ) -> ResolvedIntent:
-    """Derive the verifier's view. Only HUMAN provenance contributes intent.
-
-    ``standing_constraints`` accumulate from every human entry regardless of
-    status. Constraints are sticky across scope changes: a path glob attached
-    to a later-superseded goal stays standing until a later correction
-    replaces that same ``(kind, pattern)`` key.
-    """
     human = [e for e in entries if e.provenance == Provenance.HUMAN]
     active = next((e for e in reversed(human) if e.status == Status.ACTIVE), None)
     deferred = tuple(e for e in human if e.status == Status.DEFERRED)
@@ -285,8 +268,6 @@ def entry_from_row(row: tuple[Any, ...]) -> GoalEntry:
 
 @runtime_checkable
 class GoalLedgerStore(Protocol):
-    """Durable goal-ledger rows, independent of HistoryStore."""
-
     async def next_seq(self, thread_id: str) -> int: ...
 
     async def append(self, entry: GoalEntry) -> None: ...
@@ -304,9 +285,7 @@ class GoalLedgerStore(Protocol):
 
     async def delete_entry(self, entry_id: str) -> None: ...
 
-    async def insert_entries(self, entries: Sequence[GoalEntry]) -> None:
-        """Insert fully stamped rows (ids and seqs already set) in one transaction."""
-        ...
+    async def insert_entries(self, entries: Sequence[GoalEntry]) -> None: ...
 
     async def truncate_entries(
         self,
@@ -314,11 +293,7 @@ class GoalLedgerStore(Protocol):
         from_seq: int,
         *,
         status_updates: Sequence[tuple[str, Status]] = (),
-    ) -> int:
-        """Delete ``thread_id`` rows with ``seq >= from_seq`` and apply
-        ``status_updates`` in one transaction; return the deleted count.
-        """
-        ...
+    ) -> int: ...
 
 
 GOAL_LEDGER_COLUMNS = (
@@ -339,8 +314,6 @@ GOAL_LEDGER_COLUMNS = (
 
 
 class InMemoryGoalLedgerStore:
-    """Process-local store for tests."""
-
     def __init__(self) -> None:
         self._entries: dict[str, list[GoalEntry]] = defaultdict(list)
         self._by_id: dict[str, GoalEntry] = {}
@@ -413,8 +386,6 @@ class InMemoryGoalLedgerStore:
 
 
 class SQLiteGoalLedgerStore:
-    """SQLite persistence for goal-ledger entries."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,

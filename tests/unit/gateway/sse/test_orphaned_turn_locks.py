@@ -1,5 +1,3 @@
-"""Gateway startup frees turn locks a killed gateway left behind."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -12,8 +10,6 @@ from monkeybot.gateway.sse.app import _release_orphaned_turn_locks, app
 
 
 class _SharedLocks:
-    """Stands in for a replica-shared store (Postgres, Firestore)."""
-
     def __init__(self) -> None:
         self.calls = 0
 
@@ -51,7 +47,6 @@ async def test_sweep_skips_shared_stores() -> None:
 async def test_gateway_startup_releases_leftover_turn_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A lock held when the previous gateway was killed no longer blocks replies."""
     from monkeybot.core.mcp.mcp_client import MCPClient
 
     async def _skip_mcp_load(self: MCPClient, _path: object, *_a: object, **_kw: object) -> None:

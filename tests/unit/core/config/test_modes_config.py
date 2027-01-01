@@ -1,5 +1,3 @@
-"""T1-CFG-07: YAML-only modes configuration parsing, anti-escalation validation, and HOT reload diffing."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -173,7 +171,6 @@ def test_modes_yaml_only_snapshot_and_hot_diff(tmp_path: Path) -> None:
     assert "modes" in diff.changed_content
     assert ConfigTier.HOT in diff.tiers
 
-    # validate_monkeybot_yaml_doc rejects escalation on modes too
     with pytest.raises(ConfigError, match="cannot allow non-read-only subagent"):
         validate_monkeybot_yaml_doc(
             {

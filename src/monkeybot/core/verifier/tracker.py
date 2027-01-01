@@ -1,5 +1,3 @@
-"""Deterministic in-loop progress tracker. Computes suspicion, not verdicts."""
-
 from __future__ import annotations
 
 import json
@@ -56,8 +54,6 @@ class _ThreadTrack:
 
 
 class ProgressTracker:
-    """Write-side observer. Cold record → no accumulation signal."""
-
     def __init__(
         self,
         mailbox: VerdictMailbox,
@@ -119,12 +115,6 @@ class ProgressTracker:
         return state
 
     def fork_thread(self, source_thread: str, target_thread: str) -> None:
-        """Start ``target_thread`` with ``source_thread``'s workspace knowledge.
-
-        File reads and write counts carry over because a history rewrite does
-        not revert the workspace. Turn-scoped counters start fresh, or the new
-        branch would inherit suspicion from turns it dropped.
-        """
         source = self._by_thread.get(source_thread)
         if source is None:
             self._by_thread.pop(target_thread, None)
@@ -140,7 +130,6 @@ class ProgressTracker:
             self._by_thread.popitem(last=False)
 
     def reset_conversation_state(self, thread_id: str) -> None:
-        """Clear turn-scoped counters on ``thread_id``; workspace knowledge stays."""
         state = self._by_thread.get(thread_id)
         if state is None:
             return
@@ -270,8 +259,6 @@ class ProgressTracker:
             state.no_text_turns += 1
         else:
             state.no_text_turns = 0
-        # budget_burn / no_progress fire on healthy long tool loops. Log only
-        # until a later phase proves precision; do not put them on the mailbox.
         if warm and state.no_text_turns >= self._config.suspicion_threshold:
             logger.info(
                 "progress_tracker signal %s",
@@ -329,8 +316,6 @@ class ProgressTracker:
                     if keyed.match_key == constraint.match_key:
                         count = n
                         break
-                # A correction entry is the user stating the rule. Touching that
-                # path is the repeat. A goal constraint with no correction stays a touch.
                 if count >= 1:
                     signals.append("repeat_correction")
                 else:
@@ -414,7 +399,6 @@ def _tracked_path(path: str) -> str:
 
 
 def _is_created_write(payload: HookPayload) -> bool:
-    """True when write_file created a file that did not exist before this call."""
     if payload.tool_name != "write_file" or payload.tool_error:
         return False
     raw = payload.tool_result
@@ -428,7 +412,6 @@ def _is_created_write(payload: HookPayload) -> bool:
 
 
 def _is_empty_web_search(payload: HookPayload) -> bool:
-    """True when ``web_search`` succeeded with zero results."""
     if payload.tool_name != "web_search" or payload.tool_error:
         return False
     raw = payload.tool_result

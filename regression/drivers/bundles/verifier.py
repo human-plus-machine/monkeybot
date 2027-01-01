@@ -1,5 +1,3 @@
-"""Verifier ledger, tracker, judge, and nudge."""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +26,6 @@ from testkit.verifier import ScriptedClassifier, ScriptedJudge
 
 @dataclass
 class _VerifierRuntime:
-    """Ledger, mailbox, and judge installed for one scenario."""
-
     ledger: GoalLedger | None = None
     mailbox: VerdictMailbox | None = None
     tracker: ProgressTracker | None = None
@@ -38,7 +34,6 @@ class _VerifierRuntime:
 
 
 def _ledger_store_needed(hook_names: Sequence[str], cfg: RuntimeConfig) -> bool:
-    """True when the gateway would open a goal-ledger store for this scenario."""
     return "verifier" in hook_names and cfg.verifier.enabled and cfg.verifier.ledger.enabled
 
 
@@ -62,15 +57,6 @@ def _install_verifier(
     backend: SQLiteStorageBackend | None,
     hook_names: Sequence[str],
 ) -> _VerifierRuntime | None:
-    """Register the gateway verifier hooks.
-
-    ``verifier.enabled`` off registers nothing, the same as the gateway.
-    A set ``MONKEYBOT_CLASSIFIER_ROWS`` builds ``ScriptedClassifier``. A set
-    ``MONKEYBOT_JUDGE_SCRIPT`` builds ``ScriptedJudge`` for ``ProviderJudge``.
-    The user-message hook waits until that classification is stored: the
-    production hook only enqueues, and the loop settles ``USER_MESSAGE``
-    before the first provider call.
-    """
     if "verifier" not in hook_names or not cfg.verifier.enabled:
         return None
     runtime = _VerifierRuntime()
@@ -130,12 +116,6 @@ def _store_spec(scenario: Scenario) -> Mapping[str, object]:
 
 
 async def verifier_store_snapshot(ctx: RunCtx, thread_id: str) -> StoreView | None:
-    """Count verifier ledger rows and conversation branches for ``store`` assertions.
-
-    A scenario that asks for branches is the history-rewrite case: copy the
-    ledger onto a new branch, then drop those copied rows. The source thread's
-    goal remains.
-    """
     ledger = ctx.goal_ledger
     backend = ctx.backend
     if ledger is None or backend is None:
@@ -189,7 +169,6 @@ async def _copy_goal_onto_branch(ctx: RunCtx, thread_id: str) -> None:
 
 
 async def _close_ledger(ledger: GoalLedger) -> None:
-    """Stop one ledger's workers before the temporary database closes."""
     with suppress(TimeoutError):
         await ledger.wait_all_idle()
     workers = list(ledger._workers.values())
@@ -199,7 +178,6 @@ async def _close_ledger(ledger: GoalLedger) -> None:
 
 
 async def _close_verifier(runtime: _VerifierRuntime | None) -> None:
-    """Stop judge and ledger workers before the temporary database closes."""
     if runtime is None:
         return
     if runtime.judge is not None:

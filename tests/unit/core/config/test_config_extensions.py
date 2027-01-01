@@ -1,5 +1,3 @@
-"""Tests for config extensions (subagents, vertex_anthropic, custom memory folders)."""
-
 from __future__ import annotations
 
 import os
@@ -59,7 +57,6 @@ class TestEnvMap:
         assert "MONKEYBOT_SCHEDULER_ENABLED" not in ENV_SPEC
 
     def test_vertex_google_search_not_in_env_map(self) -> None:
-        """Config-file only (like paths.auto_schema) — no env var override."""
         assert ("web_search", "vertex_google_search") not in ENV_MAP
 
     def test_memory_enabled_is_yaml_only(self) -> None:

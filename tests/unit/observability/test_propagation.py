@@ -1,5 +1,3 @@
-"""Unit tests for W3C trace context propagation helpers."""
-
 from __future__ import annotations
 
 import logging

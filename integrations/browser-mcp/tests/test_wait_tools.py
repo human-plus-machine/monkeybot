@@ -1,5 +1,3 @@
-"""Unit tests for event-driven browser_wait_for / browser_wait_idle."""
-
 from __future__ import annotations
 
 import json

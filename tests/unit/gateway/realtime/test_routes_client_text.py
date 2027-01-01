@@ -1,5 +1,3 @@
-"""Regression: ClientTextFrame must finalize the user turn."""
-
 from __future__ import annotations
 
 import json
@@ -80,7 +78,6 @@ def _state(session: _FakeRealtimeSession | None = None) -> RealtimeConnectionSta
 
 @pytest.mark.asyncio
 async def test_client_text_frame_finalizes_user_turn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Typed input must call mark_user_turn_boundary so idle flush can run."""
     session = _FakeRealtimeSession()
     state = _state(session)
     state.enqueue_idle_delivery("hook after typed turn")
@@ -110,8 +107,6 @@ async def test_client_text_frame_finalizes_user_turn(monkeypatch: pytest.MonkeyP
     assert state.is_idle()
     assert flushed == ["hook after typed turn"]
     assert state.buffer.consume_user_text_for_commit() == "list files"
-    # Reset commit flag simulation: second consume after tool/prose must be empty.
-    # Re-seed as if first assistant boundary already consumed.
     assert state.buffer.consume_user_text_for_commit() == ""
 
 
@@ -119,7 +114,6 @@ async def test_client_text_frame_finalizes_user_turn(monkeypatch: pytest.MonkeyP
 async def test_typed_text_tool_then_prose_commits_user_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Typed text → tool boundary → prose must not re-commit the user row."""
     session = _FakeRealtimeSession()
     state = _state(session)
 
@@ -138,7 +132,6 @@ async def test_typed_text_tool_then_prose_commits_user_once(
     await _handle_client_frames(MagicMock(), state, session.input_format)
     assert not state.buffer.in_user_turn
 
-    # Avoid full run_realtime_turn; assert buffer commit semantics across boundaries.
     boundary_calls: list[str] = []
 
     async def _fake_assistant_boundary(*_args: Any, **_kwargs: Any) -> None:
@@ -180,7 +173,6 @@ async def test_typed_text_tool_then_prose_commits_user_once(
     )
     assert boundary_calls == ["read README"]
 
-    # Provider continues with prose after tools.
     if state.state == "tool_running":
         state.transition("listening")
     await _handle_provider_event(

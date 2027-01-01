@@ -1,5 +1,3 @@
-"""Tests for durable run persistence and schema CLI."""
-
 from __future__ import annotations
 
 import json

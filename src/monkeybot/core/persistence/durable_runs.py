@@ -1,5 +1,3 @@
-"""Durable subprocess run tracking in SQLite."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +11,6 @@ import aiosqlite
 
 from monkeybot.core.persistence.scheduled_loops import resolve_now_ms
 from monkeybot.core.persistence.sqlite import TaskReentrantLock, with_conn_lock
-
-# Single envelope type for stdin protocol + durable persistence (avoid drift).
 from monkeybot.core.subagents.subagent_proto import SubagentEnvelope
 
 _SUBAGENT_COLUMNS: tuple[str, ...] = (
@@ -41,8 +37,6 @@ __all__ = [
 
 @dataclass(frozen=True)
 class SubagentRunRow:
-    """One row from the ``subagent_runs`` table."""
-
     run_id: str
     parent_run_id: str | None
     script: str
@@ -76,8 +70,6 @@ def _tuple_to_run_row(row: tuple[object, ...]) -> SubagentRunRow:
 
 
 class SQLiteRunStore:
-    """Persist lifecycle rows for subprocess subagents."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -98,7 +90,6 @@ class SQLiteRunStore:
         *,
         owner_id: str | None = None,
     ) -> None:
-        """Insert a ``running`` row. ``owner_id`` also starts the claim lease."""
         await self._record_run(
             "running", run_id, parent_run_id, script, envelope, scratch_dir, owner_id=owner_id
         )
@@ -141,7 +132,6 @@ class SQLiteRunStore:
 
     @with_conn_lock
     async def renew_claim(self, run_id: str, worker_id: str) -> bool:
-        """Extend the running claim lease for a worker still executing the run."""
         now_ms = int(time.time() * 1000)
         cursor = await self._conn.execute(
             """
@@ -160,7 +150,6 @@ class SQLiteRunStore:
     async def list_stale_claims(
         self, stale_after_ms: int, now_ms: int | None = None
     ) -> list[SubagentRunRow]:
-        """Return ``running`` rows whose claim lease is older than ``stale_after_ms``."""
         cutoff = resolve_now_ms(now_ms) - stale_after_ms
         columns = ", ".join(_SUBAGENT_COLUMNS)
         cursor = await self._conn.execute(
@@ -183,11 +172,6 @@ class SQLiteRunStore:
         *,
         worker_id: str | None = None,
     ) -> bool:
-        """Mark run completed with payload.
-
-        When ``worker_id`` is set, only succeeds if that worker still owns a
-        ``running`` claim (atomic; avoids TOCTOU overwrite after reclaim).
-        """
         now_ms = int(time.time() * 1000)
         if worker_id is None:
             cursor = await self._conn.execute(
@@ -227,11 +211,6 @@ class SQLiteRunStore:
         worker_id: str | None = None,
         result_json: str | None = None,
     ) -> bool:
-        """Mark run failed. ``result_json`` keeps the task payload for a later await_task.
-
-        When ``worker_id`` is set, only succeeds if that worker still owns a
-        ``running`` claim.
-        """
         now_ms = int(time.time() * 1000)
         err_payload = json.dumps({"message": error})
         if worker_id is None:
@@ -265,7 +244,6 @@ class SQLiteRunStore:
 
     @with_conn_lock
     async def list_running(self) -> list[SubagentRunRow]:
-        """Return ``running`` rows oldest-first (orphan sweep)."""
         columns = ", ".join(_SUBAGENT_COLUMNS)
         cursor = await self._conn.execute(
             f"""
@@ -280,7 +258,6 @@ class SQLiteRunStore:
 
     @with_conn_lock
     async def get_run(self, run_id: str) -> SubagentRunRow | None:
-        """Return full row or ``None``."""
         columns = ", ".join(_SUBAGENT_COLUMNS)
         cursor = await self._conn.execute(
             f"SELECT {columns} FROM subagent_runs WHERE run_id = ?",

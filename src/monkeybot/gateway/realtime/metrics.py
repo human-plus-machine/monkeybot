@@ -1,5 +1,3 @@
-"""Realtime session and turn metrics."""
-
 from __future__ import annotations
 
 import logging
@@ -15,8 +13,6 @@ logger = logging.getLogger("monkeybot.gateway.realtime.metrics")
 
 @dataclass
 class RealtimeMetrics:
-    """Accumulated metrics for one realtime session."""
-
     session_id: str
     request_id: str
     opened_at: float = field(default_factory=time.monotonic)
@@ -46,22 +42,13 @@ class RealtimeMetrics:
         self.interrupt_count += 1
 
     def mark_usage(self, *, input_tokens: int = 0, output_tokens: int = 0) -> None:
-        """Accumulate session totals; keep last turn's prompt size for the context meter."""
         inp = max(0, input_tokens)
         out = max(0, output_tokens)
         self.input_tokens += inp
         self.output_tokens += out
-        # Provider usage events report per-turn (or current-context) prompt size.
-        # The CLI context ring must use that latest value, not the session sum.
         self.last_prompt_tokens = inp
 
     def to_usage_payload(self, *, context_window_tokens: int = 200_000) -> dict[str, Any]:
-        """Shape compatible with ``GET /sessions/{id}/usage`` / ``parse_usage_response``.
-
-        ``input_tokens`` / ``output_tokens`` are session cumulatives.
-        ``last_prompt_tokens`` / ``estimated_prompt_tokens`` are the most recent
-        provider-reported prompt size (realtime has no separate preflight count).
-        """
         return {
             "input_tokens": self.input_tokens,
             "output_tokens": self.output_tokens,
@@ -75,13 +62,11 @@ class RealtimeMetrics:
         }
 
     def start_turn(self, now: float | None = None) -> None:
-        """Call when a user turn boundary is finalized (model is about to respond)."""
         self._current_turn_started_at = now or time.monotonic()
         self._current_turn_first_output_at = None
         self._current_turn_tool_count = 0
 
     def mark_first_output(self, now: float | None = None) -> None:
-        """Call when the first assistant output delta arrives."""
         if self._current_turn_started_at is None:
             return
         now = now or time.monotonic()
@@ -92,7 +77,6 @@ class RealtimeMetrics:
         self._current_turn_tool_count += 1
 
     def end_turn(self, now: float | None = None) -> None:
-        """Call when the assistant turn boundary is finalized."""
         self.turn_count += 1
         self.turn_tool_counts.append(self._current_turn_tool_count)
         if self._current_turn_first_output_at is not None:

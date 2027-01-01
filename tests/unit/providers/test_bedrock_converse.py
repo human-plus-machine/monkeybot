@@ -1,5 +1,3 @@
-"""Bedrock Converse path for non-Claude models (Grok, Nova, Llama)."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -773,8 +771,7 @@ async def test_retry_strips_temperature_after_validation_exception() -> None:
     assert any(isinstance(e, TextDelta) and e.text == "ok" for e in events)
 
 
-class CacheValidationError(Exception):
-    """Stand-in for Bedrock ValidationException naming."""
+class CacheValidationError(Exception): ...
 
 
 @pytest.mark.asyncio

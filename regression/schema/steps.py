@@ -1,16 +1,3 @@
-"""Mid-run scenario steps.
-
-Models and loop-driver execution. ``disconnect_sse`` and ``reconnect_sse``
-belong to the gateway driver (P2-01). ``client_text`` and ``interrupt`` belong
-to the realtime driver (P2-05). ``create_loop``, ``invoke_tick`` and
-``read_history`` belong to the live runner (``regression/t4/runner.py``), which
-also runs ``reload_config``, ``confirm_tool``, ``disconnect_sse`` and
-``reconnect_sse``. The loop driver rejects every step it does not run.
-
-A live step's ``when`` is optional: steps without one run in order before the
-first message.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,12 +19,8 @@ from regression.schema.assertions import event_field, event_type
 from testkit.clock import FakeClock
 from testkit.pending_bus import PresetPendingBus
 
-# ``when``, not ``on``: YAML 1.1 treats the bare word ``on`` as a boolean.
-
 
 class EventPredicate(BaseModel):
-    """Fire a step on the nth event of a kind, optionally for one tool call."""
-
     model_config = ConfigDict(extra="forbid")
 
     event: str = Field(min_length=1)
@@ -86,13 +69,6 @@ class ConfirmToolStep(_Step):
 
 
 class TouchFileStep(_Step):
-    """Change a workspace file's mtime and/or size between events.
-
-    Omitted ``mtime`` means the runner sets mtime when it executes the step.
-    Omitted ``size`` means the runner leaves the size alone. ``mtime`` is epoch
-    seconds; ``size`` is the new byte length.
-    """
-
     action: Literal["touch_file"]
     path: str = Field(min_length=1)
     mtime: float | None = None
@@ -111,25 +87,11 @@ class ReloadConfigStep(_Step):
 
 
 class SetMemoryLinesStep(_Step):
-    """Append lines to the next memory-index reload.
-
-    ``refresh_memory_index`` re-reads the palace on every inner turn. Lines set
-    here show up on the next reload, so a memory change can land after the
-    current-request block has already settled.
-    """
-
     action: Literal["set_memory_lines"]
     lines: list[str]
 
 
 class RewindStep(_Step):
-    """Drop history after the turn that contains ``through_text``.
-
-    Same cut as a session rewind: a user-text row keeps that message and drops
-    the reply after it. The running thread's history is shortened in place, so
-    a background summary built for the longer transcript becomes stale.
-    """
-
     action: Literal["rewind"]
     through_text: str = Field(min_length=1)
 
@@ -159,8 +121,6 @@ class _LiveStep(BaseModel):
 
 
 class CreateLoopStep(_LiveStep):
-    """``POST /scheduler/loops`` on a fresh session. The runner stops the loop afterwards."""
-
     action: Literal["create_loop"]
     prompt: str = Field(min_length=1)
     interval: str = Field(default="1h", min_length=1)
@@ -169,27 +129,19 @@ class CreateLoopStep(_LiveStep):
 
 
 class InvokeTickStep(_LiveStep):
-    """``POST /scheduler/invoke-tick`` with the loop's prompt; the tick is one recorded turn."""
-
     action: Literal["invoke_tick"]
 
 
 class ReadHistoryStep(_LiveStep):
-    """``GET /api/chat-history/{session}`` for the loop's session, else the current one."""
-
     action: Literal["read_history"]
 
 
 class SetModeStep(_LiveStep):
-    """``PUT /sessions/{session_id}/mode`` to switch the live session's active mode."""
-
     action: Literal["set_mode"]
     mode: str = Field(min_length=1)
 
 
 class InvokeCommandStep(_LiveStep):
-    """``POST /sessions/{session_id}/commands/{name}``; the command runs as one recorded turn."""
-
     action: Literal["invoke_command"]
     name: str = Field(min_length=1)
     args: str = ""
@@ -220,10 +172,6 @@ Step: TypeAlias = Annotated[
 ]
 
 
-# Predicate names from the scenario schema, mapped onto agent-event kinds.
-# ``done`` is the provider stream finishing its text (``AssistantTextEnded``),
-# which can happen once per inner turn. ``TurnComplete`` is the whole user
-# message and is not ``done``.
 _PREDICATE_KINDS: dict[str, frozenset[str]] = {
     "text": frozenset({"AssistantDelta"}),
     "tool_result": frozenset({"ToolCallResult"}),
@@ -238,9 +186,7 @@ _REALTIME_ONLY = frozenset({"client_text", "interrupt"})
 LIVE_ONLY_ACTIONS = frozenset(
     {"create_loop", "invoke_tick", "read_history", "set_mode", "invoke_command"}
 )
-# Live ids are assigned by the running gateway, so a live resume names "the last frame read".
 LAST_SEEN_EVENT_ID = "last_seen"
-# Every step the live runner runs. The rest drive in-process fakes it does not have.
 LIVE_ACTIONS = LIVE_ONLY_ACTIONS | {
     "reload_config",
     "confirm_tool",
@@ -249,14 +195,11 @@ LIVE_ACTIONS = LIVE_ONLY_ACTIONS | {
 }
 
 
-class StepExecutionError(RuntimeError):
-    """A loop-driver step matched and then could not run."""
+class StepExecutionError(RuntimeError): ...
 
 
 @dataclass(frozen=True)
 class StepFired:
-    """Record that a loop-driver step ran. Inserted just before its trigger."""
-
     kind: Literal["StepFired"] = "StepFired"
     action: str = ""
     detail: str = ""
@@ -264,8 +207,6 @@ class StepFired:
 
 @dataclass(frozen=True)
 class ReloadedConfig:
-    """What a ``reload_config`` step built. The driver applies it on the next ``run``."""
-
     revision: int
     digest: str
     applied: list[str]
@@ -274,8 +215,6 @@ class ReloadedConfig:
 
 @dataclass
 class StepBindings:
-    """Public objects a step may touch. The loop driver fills this in."""
-
     clock: FakeClock
     admission: InputAdmission | None
     cancelled: asyncio.Event | None
@@ -289,7 +228,6 @@ class StepBindings:
 
 
 def loop_driver_rejection(action: str) -> str | None:
-    """Why the loop driver refuses ``action``, or None when it runs the step."""
     if action in _GATEWAY_ONLY:
         return (
             f"loop driver does not run {action}; "
@@ -310,11 +248,6 @@ def loop_driver_rejection(action: str) -> str | None:
 
 
 class DueSteps:
-    """Hand back each step once, on the nth event its ``when`` matches.
-
-    Steps without ``when`` (live setup steps) are never due here.
-    """
-
     def __init__(self, steps: list[Step]) -> None:
         self._pending = [step for step in steps if step.when is not None]
         self._counts: dict[tuple[str, str, str], int] = {}
@@ -346,8 +279,6 @@ class DueSteps:
 
 
 class StepSchedule:
-    """Fire each step once, on the nth matching event."""
-
     def __init__(self, steps: list[Step], bindings: StepBindings) -> None:
         self._due = DueSteps(steps)
         self._bindings = bindings
@@ -356,7 +287,6 @@ class StepSchedule:
         return self._due.pending()
 
     def observe(self, event: object) -> list[object]:
-        """Run steps whose predicate matches ``event``. Records come back first."""
         produced: list[object] = []
         for step in self._due.take(event):
             produced.extend(execute_step(step, event, self._bindings))
@@ -364,7 +294,6 @@ class StepSchedule:
 
 
 def execute_step(step: Step, event: object, bindings: StepBindings) -> list[object]:
-    """Perform one loop-driver step. The returned events are the step's record."""
     reason = loop_driver_rejection(step.action)
     if reason is not None:
         raise StepExecutionError(reason)
@@ -566,11 +495,6 @@ def _predicate_matches(pred: EventPredicate, event: object) -> bool:
 
 
 def predicate_matches(pred: EventPredicate, event: object) -> bool:
-    """Whether ``event`` is the kind ``pred`` names.
-
-    ``nth`` is not applied here. The driver counts matching events and fires
-    the step when the count reaches ``pred.nth``.
-    """
     return _predicate_matches(pred, event)
 
 

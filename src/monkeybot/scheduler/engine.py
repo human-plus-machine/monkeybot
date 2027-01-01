@@ -1,5 +1,3 @@
-"""Poll-and-fire engine for prompt-first scheduled agent loops."""
-
 from __future__ import annotations
 
 import asyncio
@@ -24,7 +22,6 @@ _DEFAULT_HEARTBEAT_INTERVAL_S = 30.0
 
 
 def _read_now_ms(clock: Callable[[], int] | None) -> int:
-    """Epoch milliseconds from ``clock``, or the wall clock when it is omitted."""
     if clock is None:
         return int(time.time() * 1000)
     return clock()
@@ -48,8 +45,7 @@ class TickInvoker(Protocol):
         session_id: str,
         request_id: str,
         user_content: list[ContentBlock],
-    ) -> TickInvokeResult:
-        """Run one scheduled tick."""
+    ) -> TickInvokeResult: ...
 
 
 def _env_float(name: str, default: float) -> float:
@@ -101,11 +97,6 @@ _SCHEDULER_ON = frozenset({"1", "true", "yes", "on"})
 
 
 def scheduler_enabled_from_env() -> bool:
-    """In-process scheduler switch from the YAML snapshot.
-
-    ``scheduler.enabled`` is YAML-only. ``MONKEYBOT_SCHEDULER_ENABLED`` is
-    not read. Missing means off.
-    """
     cfg = get_config_store().current_or_none()
     raw = "" if cfg is None or cfg.tools.scheduler_enabled is None else cfg.tools.scheduler_enabled
     return raw.strip().lower() in _SCHEDULER_ON
@@ -151,11 +142,6 @@ async def run_scheduler_loop(
     shutdown: asyncio.Event | None = None,
     clock: Callable[[], int] | None = None,
 ) -> None:
-    """Poll due loops and invoke agent ticks until ``shutdown`` is set.
-
-    ``clock`` returns epoch milliseconds and is read on every poll and tick
-    write. Omit it to read the wall clock.
-    """
     semaphore = asyncio.Semaphore(max(1, max_concurrency))
     tick_tasks: set[asyncio.Task[None]] = set()
 

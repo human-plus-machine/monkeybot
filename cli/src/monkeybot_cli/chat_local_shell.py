@@ -1,8 +1,3 @@
-"""Run a local shell command from the ``!`` prefix in ``monkeybot chat``.
-
-Output is local-only — never sent to the agent.
-"""
-
 from __future__ import annotations
 
 import subprocess
@@ -12,13 +7,11 @@ from pathlib import Path
 
 from monkeybot_cli.process_tree import IS_WINDOWS, kill_process_tree, popen_kwargs_for_platform
 
-# Cap capture before TUI truncation so `!yes`-style floods cannot OOM the process.
 _MAX_CAPTURE_CHARS = 100_000
 _READ_CHUNK = 4_096
 
 
 def _append_capped(chunks: list[str], total: int, data: str) -> tuple[int, bool]:
-    """Append ``data`` up to the capture cap. Returns (new_total, hit_cap)."""
     remain = _MAX_CAPTURE_CHARS - total
     if remain <= 0:
         return total, True
@@ -30,17 +23,6 @@ def _append_capped(chunks: list[str], total: int, data: str) -> tuple[int, bool]
 
 
 def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple[str, int | None]:
-    """Run ``command`` in a shell, returning merged stdout+stderr and the exit code.
-
-    Runs as the root of its own process group/tree so a timeout can kill
-    everything it spawned — plain ``subprocess.run(..., timeout=...)`` only
-    kills the shell itself, leaving children it spawned (e.g. a backgrounded
-    ``sleep``) running past the reported timeout.
-
-    Output is capped at ``_MAX_CAPTURE_CHARS`` while streaming (never fully
-    buffered first), so unbounded writers cannot exhaust memory before the
-    TUI truncates for display. Works the same on POSIX and Windows.
-    """
     proc = subprocess.Popen(
         command,
         shell=True,
@@ -71,7 +53,6 @@ def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple
                     kill_process_tree(proc.pid)
                     break
         except (ValueError, OSError):
-            # stdout closed from the main thread to unblock a stuck read.
             return
 
     reader = threading.Thread(target=_reader, name="monkeybot-local-shell-reader", daemon=True)
@@ -85,8 +66,6 @@ def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple
             timed_out = True
             kill_process_tree(proc.pid)
 
-        # Shell may have exited while a descendant still holds the pipe —
-        # kill the tree and close stdout so the reader cannot block forever.
         if reader.is_alive():
             kill_process_tree(proc.pid)
             stop_reader.set()
@@ -96,8 +75,6 @@ def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple
                 pass
             reader.join(timeout=2.0)
             if reader.is_alive() and not timed_out:
-                # Still stuck after kill+close: treat as timeout so the TUI
-                # always gets a bounded result instead of hanging.
                 timed_out = True
         else:
             reader.join(timeout=0.1)
@@ -123,7 +100,6 @@ def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple
 
     output = "".join(chunks)
     if timed_out:
-        # ``None`` means timed out (distinct from a real exit status).
         return output + f"\n(timed out after {timeout:.0f}s)", None
     if state["capped"]:
         output += f"\n… (output capped at {_MAX_CAPTURE_CHARS} chars)"
@@ -131,7 +107,6 @@ def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple
 
 
 def truncate_output(text: str, *, max_lines: int = 200, max_chars: int = 10_000) -> str:
-    """Bound output for transcript display, noting how much was dropped."""
     lines = text.splitlines()
     if len(lines) > max_lines:
         dropped = len(lines) - max_lines

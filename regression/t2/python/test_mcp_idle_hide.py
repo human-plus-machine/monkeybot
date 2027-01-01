@@ -1,5 +1,3 @@
-"""Regression cases for hiding an idle MCP server from one chat (T2-MCP-20..24)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,8 +21,6 @@ from testkit.provider import ToolsRecordingProvider
 
 
 class _SharedMCP:
-    """Connected server that records disconnects. Hiding must not call it."""
-
     def __init__(self) -> None:
         self.disconnected: list[str] = []
         self._tools = [ToolDef("browser__goto", "Go", {"type": "object"})]
@@ -134,8 +130,6 @@ def _is_summary_request(messages: list[object]) -> bool:
 
 
 class _SummaryAwareProvider(ToolsRecordingProvider):
-    """Compaction summaries do not consume the chat script."""
-
     async def stream(
         self, messages, tools, *, model, thinking_budget=None, vertex_google_search=False
     ):  # type: ignore[no-untyped-def]

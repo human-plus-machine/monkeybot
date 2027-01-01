@@ -1,5 +1,3 @@
-"""Gateway shutdown closes process-wide SDK HTTP clients."""
-
 from __future__ import annotations
 
 from typing import Any
@@ -43,7 +41,6 @@ async def test_gateway_shutdown_closes_cached_sdk_clients(
 async def test_gateway_shutdown_closes_sdk_clients_when_storage_close_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CPython's sqlite3 raises this exact text when a closed connection is used."""
     import sqlite3
 
     from monkeybot.core.mcp.mcp_client import MCPClient

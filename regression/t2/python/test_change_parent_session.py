@@ -1,5 +1,3 @@
-"""Subagent writes belong to the parent session that can undo them."""
-
 from __future__ import annotations
 
 from pathlib import Path

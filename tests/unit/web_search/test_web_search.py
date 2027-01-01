@@ -1,5 +1,3 @@
-"""Tests for web_search package: build_backend, WebSearchTool, and the CustomTool hook."""
-
 from __future__ import annotations
 
 import json
@@ -30,10 +28,6 @@ from monkeybot.web_search import build_backend
 from monkeybot.web_search.protocol import SearchResult
 from monkeybot.web_search.tool import WebSearchTool
 from testkit.memory import make_memory_subsystem
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 
 class _FakeMCP:
@@ -107,11 +101,6 @@ def _ctx_stub() -> Any:
         parent_run_id=None,
         model="gemini-2.5-flash",
     )
-
-
-# ---------------------------------------------------------------------------
-# build_backend
-# ---------------------------------------------------------------------------
 
 
 def _search_cfg(backend: str | None = None, max_results: str | None = None) -> RuntimeConfig:
@@ -188,11 +177,6 @@ def test_build_backend_firecrawl_with_key(monkeypatch: pytest.MonkeyPatch) -> No
     assert backend.name == "firecrawl"
 
 
-# ---------------------------------------------------------------------------
-# WebSearchTool
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_web_search_tool_returns_results() -> None:
     fake_backend = MagicMock()
@@ -263,14 +247,8 @@ async def test_web_search_tool_backend_error(tmp_path: Path) -> None:
     assert "network error" in err
 
 
-# ---------------------------------------------------------------------------
-# CustomTool protocol and executor dispatch
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_custom_tool_dispatched_by_executor(tmp_path: Path) -> None:
-    """A CustomTool registered via extra_tools is called when the model names it."""
 
     class _EchoTool:
         tool_def = ToolDef("echo", "Echo the input.", {"type": "object", "properties": {}})
@@ -290,7 +268,6 @@ async def test_custom_tool_dispatched_by_executor(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_custom_tool_protocol_check() -> None:
-    """CustomTool is a runtime-checkable Protocol."""
 
     class _Good:
         tool_def = ToolDef("x", "desc", {})
@@ -299,11 +276,6 @@ async def test_custom_tool_protocol_check() -> None:
             return ""
 
     assert isinstance(_Good(), CustomTool)
-
-
-# ---------------------------------------------------------------------------
-# build_context wires extra_tools into TurnContext.tools
-# ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio

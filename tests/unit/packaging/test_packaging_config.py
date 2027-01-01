@@ -52,7 +52,6 @@ def test_mempalace_is_only_a_memory_extra() -> None:
 
 
 def test_cli_wheel_includes_scaffold_defaults(tmp_path: Path) -> None:
-    """Published CLI wheel must ship scaffold_defaults for ``monkeybot new``."""
     if shutil.which("uv") is None:
         pytest.skip("uv not on PATH")
 

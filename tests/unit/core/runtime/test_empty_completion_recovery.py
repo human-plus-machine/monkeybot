@@ -1,5 +1,3 @@
-"""Empty-completion budget refill and thinking-cutoff cap escalation."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -130,7 +128,6 @@ async def _drive(
 
 @pytest.mark.asyncio
 async def test_post_tool_empty_budget_refills_after_a_tool_call() -> None:
-    """Tool, empty, tool, empty, text: the second empty still gets a retry."""
     provider = FakeProvider([_tool("c1"), [Done()], _tool("c2"), [Done()], _answer()])
     events = await _drive(provider, _ctx())
 
@@ -142,7 +139,6 @@ async def test_post_tool_empty_budget_refills_after_a_tool_call() -> None:
 
 @pytest.mark.asyncio
 async def test_truncated_text_does_not_refill_the_empty_budget() -> None:
-    """A cut-off text reply is not progress, so the next silence still exhausts."""
     provider = FakeProvider(
         [
             [Done()],

@@ -1,5 +1,3 @@
-"""Byte-budget trimming and body-read 400 retry for OpenAI-compat providers."""
-
 from __future__ import annotations
 
 import sys

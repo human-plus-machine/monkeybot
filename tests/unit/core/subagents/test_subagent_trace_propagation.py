@@ -1,5 +1,3 @@
-"""Integration tests for subagent W3C trace propagation."""
-
 from __future__ import annotations
 
 import asyncio
@@ -203,7 +201,6 @@ async def test_tool_task_spawns_in_new_session_for_process_group_kill(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Inline task must start_new_session so timeout/cancel can killpg descendants."""
     captured_kwargs: dict[str, object] = {}
 
     async def fake_create_subprocess_exec(

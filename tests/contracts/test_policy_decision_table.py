@@ -1,5 +1,3 @@
-"""T1-POL-01..03. Inspector decisions, empty allowlists, corrupt grants."""
-
 from __future__ import annotations
 
 import json
@@ -187,7 +185,6 @@ def _rows() -> list[dict[str, Any]]:
 @pytest.mark.case("T1-POL-01")
 @pytest.mark.parametrize("row", _rows(), ids=[row["id"] for row in _rows()])
 async def test_policy_decision_table(row: dict[str, Any], tmp_path: Path) -> None:
-    """One inspector decision: allow, deny, or confirm, plus grant_kind."""
     prepared = _substitute(row, _tokens(tmp_path))
     call = InspectorToolCall(
         call_id="c",
@@ -203,7 +200,6 @@ async def test_policy_decision_table(row: dict[str, Any], tmp_path: Path) -> Non
 
 @pytest.mark.case("T1-POL-02")
 def test_empty_allowed_commands_raises(tmp_path: Path) -> None:
-    """An allowlist with allowed_commands: [] raises."""
     path = tmp_path / "command_allowlist.yaml"
     path.write_text("allowed_commands: []\n", encoding="utf-8")
     with pytest.raises(CommandTierConfigError, match="allowed_commands"):
@@ -214,7 +210,6 @@ def test_empty_allowed_commands_raises(tmp_path: Path) -> None:
 def test_corrupt_grants_load_empty_and_log_once(
     tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Bad JSON in grants.json loads as empty and logs once across two loads."""
     path = tmp_path / "grants.json"
     path.write_text("{not json", encoding="utf-8")
     with caplog.at_level(logging.DEBUG, logger="monkeybot.core.tools.grant_store"):

@@ -1,11 +1,3 @@
-"""T4-PROV-01: one live ``stream`` with a trivial tool, plus ``count_input_tokens``, per provider.
-
-Ollama Cloud always runs, on the agent's model; a missing key fails the test. Every other
-provider runs only when its key is set, and otherwise skips with the reason. Providers have no
-default model id, so a provider with a key also needs ``MONKEYBOT_LIVE_MATRIX_MODEL_<ID>``.
-Keys come from the environment or, failing that, the repo-root ``.env``. They are never printed.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -51,7 +43,6 @@ _TARGETS = (
 
 
 def _setting(name: str) -> str:
-    """``name`` from the environment, else from the repo-root ``.env`` (name matched case-insensitively)."""
     value = (os.environ.get(name) or "").strip()
     if value or not preflight.ENV_FILE.is_file():
         return value

@@ -1,5 +1,3 @@
-"""JudgeWorker rate limits, spend units, and fail-open worker loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -179,7 +177,6 @@ async def test_handle_error_does_not_kill_worker() -> None:
 
 @pytest.mark.asyncio
 async def test_rate_limit_holds_while_a_judge_call_is_in_flight() -> None:
-    """A slow port must not let every in-flight turn past max_verdicts_per_message."""
     mailbox = _mailbox()
     port = _SlowPort(delay_s=0.2)
     worker = JudgeWorker(

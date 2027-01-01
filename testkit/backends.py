@@ -1,10 +1,3 @@
-"""Open a sqlite, Postgres, or Firestore storage backend for contract tests.
-
-Sqlite always opens. Postgres and Firestore skip unless
-``MONKEYBOT_TEST_POSTGRES_URL`` or ``FIRESTORE_EMULATOR_HOST`` is set.
-The skip text lives here so every caller uses the same message.
-"""
-
 from __future__ import annotations
 
 import os
@@ -28,11 +21,6 @@ async def open_backend(
     db_url: str | None = None,
     prefix: str = "",
 ) -> Any:
-    """Open ``kind`` (``sqlite``, ``postgres``, or ``firestore``) and return it.
-
-    The caller closes the backend. Sqlite requires ``db_url`` so two scopes can
-    share one file; ``sqlite:///:memory:`` is a distinct database per connection.
-    """
     if kind == "sqlite":
         if not db_url:
             raise ValueError("sqlite open_backend requires db_url")

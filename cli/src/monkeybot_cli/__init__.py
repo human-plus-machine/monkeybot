@@ -1,5 +1,3 @@
-"""monkeybot setup CLI — create, configure, validate, and chat with agents."""
-
 from importlib.metadata import PackageNotFoundError, version
 
 try:

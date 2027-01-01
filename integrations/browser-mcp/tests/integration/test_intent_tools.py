@@ -1,8 +1,3 @@
-"""Live-browser checks for fill_form, click_text, act, and extract.
-
-Skipped unless ``BROWSER_MCP_INTEGRATION=1``.
-"""
-
 from __future__ import annotations
 
 import json

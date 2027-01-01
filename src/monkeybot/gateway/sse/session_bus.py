@@ -1,7 +1,3 @@
-"""
-In-memory per-session SSE bus with replay buffer and live subscribers.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +24,6 @@ from .sse import format_data_event
 
 logger = logging.getLogger(__name__)
 
-# Soft-cancel wait before hard-cancelling an in-flight turn on session delete.
 _QUIESCE_TURN_TIMEOUT_SEC: float = float(os.environ.get("MONKEYBOT_QUIESCE_TURN_TIMEOUT_SEC", "30"))
 _QUIESCE_HARD_CANCEL_TIMEOUT_SEC: float = 5.0
 
@@ -37,8 +32,6 @@ ReplayLane = Literal["primary", "nested"]
 
 @dataclass(frozen=True)
 class RemoveResult:
-    """Outcome of removing a session from the registry."""
-
     deleted: bool
     transcript_dir: str | None = None
 
@@ -53,7 +46,6 @@ def _replay_maxlen_from_env() -> int:
 
 
 def _nested_replay_maxlen_from_env() -> int:
-    """Nested subagent traffic uses a separate replay lane (SSE_NESTED_REPLAY_MAX)."""
     raw = current_env("SSE_NESTED_REPLAY_MAX", "").strip()
     if not raw:
         return _replay_maxlen_from_env()
@@ -63,18 +55,10 @@ def _nested_replay_maxlen_from_env() -> int:
         return _replay_maxlen_from_env()
 
 
-class SessionAlreadyExistsError(Exception):
-    """Raised when POST /sessions repeats an existing client-supplied id."""
+class SessionAlreadyExistsError(Exception): ...
 
 
 class SessionBus:
-    """Broadcasts framed SSE events; buffers numbered data events for replay.
-
-    Primary-turn and nested-subagent events share one monotonic ``_seq`` (for
-    Last-Event-ID ordering) but use **partitioned** replay deques so a chatty
-    subagent cannot evict parent-turn frames from the primary lane.
-    """
-
     def __init__(
         self,
         *,
@@ -164,19 +148,12 @@ class SessionBus:
                 event.set()
 
     def request_cancel(self, request_id: str) -> None:
-        """Record user Stop and set the in-flight turn event before futures are cancelled.
-
-        POST /cancel used to only set ``cancel_requested_for``; a 50ms poller then
-        flipped the turn Event. Confirm ``CancelledError`` always won that race, so
-        Stop-during-HITL never settled. Set the bound Event here, synchronously.
-        """
         self._cancel_requested_for = request_id
         event = self.turn_cancel_event
         if event is not None and request_id == self.current_request_id:
             event.set()
 
     def cancel_follow_up_retry(self) -> None:
-        """Cancel any pending follow-up lock-retry task."""
         task = self.follow_up_retry_task
         self.follow_up_retry_task = None
         if task is not None and not task.done():
@@ -224,19 +201,12 @@ class SessionBus:
         return self._replay_nested if lane == "nested" else self._replay_primary
 
     def _merged_replay(self) -> list[tuple[int, str]]:
-        """Primary + nested frames sorted by shared sequence id."""
         return sorted(
             (*self._replay_primary, *self._replay_nested),
             key=lambda item: item[0],
         )
 
     async def publish_data(self, data_json: str, *, lane: ReplayLane = "primary") -> int:
-        """Buffer and broadcast one JSON data event; returns monotonic sequence id.
-
-        ``lane`` selects which partitioned replay deque stores the frame. Nested
-        subagent progress should use ``lane="nested"`` so it cannot evict
-        primary-turn events.
-        """
         async with self._lock:
             self._seq += 1
             seq = self._seq
@@ -248,19 +218,12 @@ class SessionBus:
         return seq
 
     async def publish_comment(self, comment_line: str) -> None:
-        """Send a comment/heartbeat line to live subscribers only (no replay)."""
         async with self._lock:
             subscribers = list(self._subscribers)
         for q in subscribers:
             await q.put(comment_line)
 
     async def subscribe(self, last_event_id: int | None) -> tuple[list[str], asyncio.Queue[str]]:
-        """
-        Register a subscriber and return buffered frames after last_event_id.
-
-        If last_event_id is None, replay all buffered frames (seq > 0).
-        Merges primary and nested lanes in sequence order.
-        """
         async with self._lock:
             q: asyncio.Queue[str] = asyncio.Queue()
             self._subscribers.add(q)
@@ -269,7 +232,6 @@ class SessionBus:
         return replay_frames, q
 
     async def unsubscribe(self, queue: asyncio.Queue[str]) -> None:
-        """Remove a subscriber queue (call from SSE disconnect finally)."""
         async with self._lock:
             self._subscribers.discard(queue)
 
@@ -278,10 +240,6 @@ class SessionBus:
         *,
         timeout_sec: float | None = None,
     ) -> None:
-        """Soft-cancel the in-flight turn, await it, then drain the transcript writer.
-
-        Teardown must not race late ``ToolCallResult`` / ``TurnComplete`` appends.
-        """
         rid = self.current_request_id
         if rid is not None:
             self.cancel_requested_for = rid
@@ -308,15 +266,6 @@ async def _await_user_response(
     pending_key: str,
     timeout_sec: float | None = None,
 ) -> dict[str, Any]:
-    """Block until POST resolves *pending_key*, timeout, cancel, or disconnect policy.
-
-    Returns:
-        Normal POST payloads (structure depends on flow).
-        On timeout: ``{"_timeout": True}`` (sentinel).
-
-    Raises:
-        asyncio.CancelledError: When the backing Future was cancelled (Stop button path).
-    """
     from monkeybot.core.runtime.tool_batch import _await_user_response_any
 
     fut = bus.pending_responses[pending_key]
@@ -324,16 +273,11 @@ async def _await_user_response(
 
 
 class SessionRegistry:
-    """Process-local registry of SessionBus instances."""
-
     def __init__(self, *, workspace_root: Path | None = None) -> None:
-        self._sessions: dict[
-            str, SessionBus
-        ] = {}  # ponytail: in-process registry, use Redis pub/sub for multi-instance deployments
+        self._sessions: dict[str, SessionBus] = {}
         self._workspace_root = workspace_root
 
     def get(self, session_id: str) -> SessionBus | None:
-        """Return the bus for id or None."""
         return self._sessions.get(session_id)
 
     def create(
@@ -350,7 +294,6 @@ class SessionRegistry:
         swarm_member: str | None = None,
         swarm_role: str | None = None,
     ) -> SessionBus:
-        """Create a new session bus or raise SessionAlreadyExistsError."""
         if session_id in self._sessions:
             raise SessionAlreadyExistsError(session_id)
         bus = SessionBus(
@@ -369,11 +312,9 @@ class SessionRegistry:
         return bus
 
     def iter_buses(self) -> list[SessionBus]:
-        """Snapshot of live session buses (does not mutate the registry)."""
         return list(self._sessions.values())
 
     def _workspace_for_spill(self) -> Path:
-        """Workspace root for spill cleanup: injected path or ``paths.workspace_root`` from yaml."""
         if self._workspace_root is not None:
             return Path(self._workspace_root).resolve()
         from monkeybot.core.workspace_layout import resolve_agent_workspace_root
@@ -381,7 +322,6 @@ class SessionRegistry:
         return resolve_agent_workspace_root()
 
     def _detach(self, session_id: str) -> SessionBus | None:
-        """Pop a session and clear in-process auxiliaries; does not drain spill."""
         bus = self._sessions.pop(session_id, None)
         if bus is None:
             return None
@@ -391,7 +331,6 @@ class SessionRegistry:
         return bus
 
     async def _cleanup_spill(self, session_id: str) -> None:
-        """Best-effort concurrent removal of session + subagent spill dirs."""
         from monkeybot.core.tools.spill_inventory import cleanup_session_spill_files
 
         try:
@@ -404,21 +343,12 @@ class SessionRegistry:
             )
 
     def remove(self, session_id: str) -> RemoveResult:
-        """Drop a session bus and any auxiliary per-session state keyed by it.
-
-        Cancels outstanding pending-response futures so awaiting callers don't
-        hang.
-
-        Does not run spill cleanup — use :meth:`remove_async` for that
-        (DELETE /sessions and gateway shutdown).
-        """
         bus = self._detach(session_id)
         if bus is None:
             return RemoveResult(deleted=False)
         return RemoveResult(deleted=True)
 
     async def remove_async(self, session_id: str) -> RemoveResult:
-        """Detach session, quiesce the turn, drain the transcript writer, clean spill."""
         bus = self._detach(session_id)
         if bus is None:
             return RemoveResult(deleted=False)
@@ -433,9 +363,6 @@ class SessionRegistry:
                     exc_info=True,
                 )
         try:
-            # Quiesce before spill cleanup so an in-flight turn cannot rewrite or
-            # read spill dirs after we delete them. quiesce_active_turn drains
-            # the transcript writer.
             await bus.quiesce_active_turn()
         finally:
             session_jobs = getattr(bus, "session_jobs", None)
@@ -465,12 +392,6 @@ class SessionRegistry:
         return RemoveResult(deleted=True, transcript_dir=str(writer.session_dir))
 
     async def remove_all_async(self) -> None:
-        """Best-effort remove every remaining session (gateway shutdown).
-
-        Session removals (including spill cleanup) run concurrently via
-        ``asyncio.gather`` so shutdown time doesn't scale linearly with the
-        number of open sessions.
-        """
         results = await asyncio.gather(
             *(self.remove_async(sid) for sid in list(self._sessions)),
             return_exceptions=True,

@@ -1,15 +1,4 @@
 # ruff: noqa: INP001 — example entrypoint, not a package
-"""AWS Bedrock AgentCore (Pattern C) — thin adapter around :func:`~monkeybot.core.bootstrap.run_pattern_bc_turn`.
-
-AgentCore invokes your handler with a JSON ``event``; shapes vary by agent configuration.
-This example reads ``sessionId`` / ``session_id`` and ``inputText`` / ``message`` / ``prompt``,
-runs one harness turn, and returns a small JSON envelope you can map into AgentCore's
-required response format for your action group.
-
-Environment: same as ``examples/lambda/handler.py``.
-
-``hook_manager=None``: see ``examples/lambda/handler.py`` module docstring.
-"""
 
 from __future__ import annotations
 
@@ -108,6 +97,5 @@ async def _run_turn(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def handler(event: dict[str, Any], context: object) -> dict[str, Any]:
-    """Sync entry; AgentCore runtimes without native async can use this."""
     del context
     return asyncio.run(_run_turn(event))

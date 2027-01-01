@@ -1,5 +1,3 @@
-"""Idle counting and per-session hiding for MCP servers."""
-
 from __future__ import annotations
 
 from monkeybot.core.mcp.session_visibility import (

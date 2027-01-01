@@ -1,5 +1,3 @@
-"""Tests for gateway health / occupied-port guards."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,9 +34,7 @@ def test_occupied_gateway_message_when_port_taken() -> None:
 
 
 def test_wait_for_health_rejects_dead_child_after_stale_200() -> None:
-    """Health 200 from a pre-existing server must not win if our spawn exited."""
     proc = MagicMock()
-    # Alive on the pre-check, dead after the successful health response.
     proc.poll.side_effect = [None, 1]
 
     class _Resp:
@@ -117,7 +113,6 @@ def test_run_chat_refuses_occupied_port(tmp_path: Path, capsys) -> None:
 
 
 def test_run_chat_spawns_when_port_free(tmp_path: Path, capsys) -> None:
-    """Smoke: occupied check passes, then existing failed-health path still works."""
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
     (cfg_dir / "monkeybot.yaml").write_text(

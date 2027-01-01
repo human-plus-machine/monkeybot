@@ -1,5 +1,3 @@
-"""§5.3.1 assertion keys: one positive and one negative each, plus load-time rules."""
-
 from __future__ import annotations
 
 import json
@@ -773,11 +771,6 @@ def test_nested_verifier_key_in_the_wrong_mode_is_rejected(
     )
 
 
-# Live-runner assertions (``regression/t4/assertions.py`` over ``EvalRun``). Moved in
-# P4-01; the helpers carry an ``_eval_`` prefix so they do
-# not shadow the ``RunView`` helpers above.
-
-
 def _eval_scenario(assertions: dict) -> Scenario:
     return Scenario(id="s", messages=["hi"], assertions=assertions)
 
@@ -855,8 +848,6 @@ def test_tool_errors_count_ignores_success_on_a_different_tool() -> None:
 
 
 def test_tool_errors_count_multi_error_mixed_resolution() -> None:
-    # First read_file error is resolved by the later successful read_file call; the
-    # write_file error has no later successful write_file call, so it stays unresolved.
     run = _eval_run(
         [
             ToolCallRecord(tool="read_file", args_summary="bad/path.md", error="not found"),
@@ -868,8 +859,6 @@ def test_tool_errors_count_multi_error_mixed_resolution() -> None:
 
 
 def test_tool_errors_count_forgives_by_tool_name_not_args() -> None:
-    # Documents the coarse matching semantics: a later success on the same tool
-    # forgives a prior error even against different args (different file paths).
     run = _eval_run(
         [
             ToolCallRecord(tool="write_file", args_summary="a.txt", error="disk full"),

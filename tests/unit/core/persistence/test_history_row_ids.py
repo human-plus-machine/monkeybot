@@ -1,5 +1,3 @@
-"""Stable ``Message.row_id`` across stores and every history rewrite path."""
-
 from __future__ import annotations
 
 import json
@@ -264,7 +262,6 @@ async def test_compaction_keeps_head_and_tail_ids_and_adds_a_summary_row(store) 
 
 @pytest.mark.asyncio
 async def test_compaction_on_raw_rows_keeps_rows_transform_context_would_merge(store) -> None:
-    """A UI-only row between same-role rows is merged by transform_context; raw compaction keeps all."""
     for i in range(12):
         await store.append("t", _text("user" if i % 2 == 0 else "assistant", "x" * 400 + str(i)))
     await store.append(
@@ -295,7 +292,7 @@ async def test_compaction_on_raw_rows_keeps_rows_transform_context_would_merge(s
     )
     tail_ids = {m.row_id for m in raw[-3:]}
     assert tail_ids <= {m.row_id for m in rows}
-    assert {m.row_id for m in rows} - ids_before  # summary row is new
+    assert {m.row_id for m in rows} - ids_before
 
 
 @pytest.mark.asyncio
@@ -306,11 +303,6 @@ async def test_truncate_fallback_preserves_kept_row_ids(store) -> None:
     truncated = truncate_history_preserving_pins(loaded, max_rows=4)
     await store.reset("t", truncated)
     assert await _ids(store) == [m.row_id for m in truncated]
-
-
-# ---------------------------------------------------------------------------
-# Postgres and Firestore: fakes that check what the store writes and reads.
-# ---------------------------------------------------------------------------
 
 
 class _PgConn:
@@ -564,7 +556,6 @@ async def test_reset_matches_legacy_rows_and_duplicate_row_ids_in_order(
     await store._conn.commit()
     loaded = await store.load("t")
     assert loaded[2].row_id is not None and loaded[2].row_id.startswith(LEGACY_ROW_ID_PREFIX)
-    # Both survivors share a row_id, so they pair in stored order rather than by content.
     await store.reset("t", [loaded[1], loaded[0], loaded[2]])
     rows = await _stored(store)
     assert [json.loads(str(row[4]))[0]["text"] for row in rows] == ["second", "first", "old"]

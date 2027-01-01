@@ -1,5 +1,3 @@
-"""The summarizer prompt stays inside the summary budget."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -46,8 +44,6 @@ async def _clear_pending_summaries() -> AsyncIterator[None]:
 
 
 class RecordingProvider:
-    """Records each summary request. ``fail_at`` raises on that 1-based call."""
-
     def __init__(self, *, fail_at: int | None = None, reply: str = "folded") -> None:
         self.fail_at = fail_at
         self.reply = reply
@@ -201,8 +197,6 @@ async def test_background_fold_is_applied_without_another_call() -> None:
 
 
 class _FailingSummarizer:
-    """Raises on the summary call and answers the main call. Counts stay high."""
-
     name = "fake"
 
     def __init__(self) -> None:

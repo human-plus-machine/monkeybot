@@ -1,5 +1,3 @@
-"""Shared helpers for listing persisted chat threads."""
-
 from __future__ import annotations
 
 import json
@@ -38,34 +36,18 @@ _MIME_BY_SUFFIX = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
-# Matches freeze stubs from ``render_tool_media_freeze_text``.
 _FROZEN_TOOL_MEDIA_RE = re.compile(
     r"^\[(?P<tool>\S+)(?:\s+(?P<attachment_id>att_\S+))?\s+result:\s+"
     r"(?P<kind>image|pdf|file)\s+shown earlier;",
     re.IGNORECASE,
 )
 
-# Only these tools can return Image blocks (see core_tool_executor._media_result).
-# Scoping the freeze-stub/path-arg recovery below to this set prevents unrelated
-# tools (write_file, run_command, ...) whose args merely *contain* an
-# image-suffixed path from being misrepresented as image rows on the wire.
 _IMAGE_CAPABLE_TOOLS = frozenset({"load_file"})
 
-# Optional top-level fields elevated from task tool result JSON onto wire rows.
 _TASK_LINKAGE_KEYS: tuple[str, ...] = ("run_id", "child_thread_id", "subagent_type")
 
-# Subagent runs persist their own transcript under f"{SUBAGENT_THREAD_ID_PREFIX}{parent_thread_id}:{suffix}"
-# (see core_tool_executor._run_inline_subagent_with_progress and subagent_worker._async_main) —
-# the same literal, not centrally imported there since neither module otherwise depends on
-# persistence internals. list_threads() implementations filter this prefix out so a subagent
-# that happens to finish after its parent's last turn doesn't outrank the parent's own thread
-# as "newest" — which would make `monkeybot chat --continue` resume the subagent's transcript,
-# under the main-agent prompt and tools, instead of the actual previous conversation.
 SUBAGENT_THREAD_ID_PREFIX = "subagent:"
 
-# Conversation branches persist under f"{BRANCH_THREAD_ID_PREFIX}{session_id}:{branch_id}"
-# (see persistence.branches). Hidden from list_threads for the same reason as
-# subagent transcripts: the session's own row already represents them.
 BRANCH_THREAD_ID_PREFIX = "branch:"
 
 SWARM_WORKER_THREAD_ID_PREFIX = "swarm:"
@@ -76,26 +58,14 @@ _RESERVED_THREAD_PREFIXES: tuple[tuple[str, str], ...] = (
     (SWARM_WORKER_THREAD_ID_PREFIX, "swarm worker sessions"),
 )
 
-# Compaction writes this at the start of its summary assistant row.
 CONTEXT_SUMMARY_PREFIX = "[Context Summary]:"
 
 
 def is_hidden_thread_id(thread_id: str) -> bool:
-    """True for internal threads that ``list_threads`` must not return."""
     return any(thread_id.startswith(prefix) for prefix, _ in _RESERVED_THREAD_PREFIXES)
 
 
 def reserved_thread_id_error(thread_id: str) -> str | None:
-    """Return an error message if ``thread_id`` collides with a reserved
-    internal namespace (case-sensitive, matching the internal prefixes
-    exactly), else ``None``.
-
-    Call this at every entry point that accepts a client-supplied session/
-    thread id before it's persisted — a session that collides is not
-    rejected outright by storage, but silently excluded from
-    ``list_threads``/``--continue`` with no indication why, which is worse
-    than a clear 400 at creation time.
-    """
     for prefix, used_for in _RESERVED_THREAD_PREFIXES:
         if thread_id.startswith(prefix):
             return (
@@ -107,7 +77,6 @@ def reserved_thread_id_error(thread_id: str) -> str | None:
 
 
 def is_user_text_row(message: Message) -> bool:
-    """True for a user turn with visible text. Tool-result-only rows are not turns."""
     return message.role == "user" and any(
         isinstance(block, Text) and block.text.strip() for block in message.content
     )
@@ -121,7 +90,6 @@ def is_context_summary_row(message: Message) -> bool:
 
 
 def last_summary_index(messages: list[Message]) -> int | None:
-    """Index of the newest compaction summary row, or ``None`` if uncompacted."""
     for index in range(len(messages) - 1, -1, -1):
         if is_context_summary_row(messages[index]):
             return index
@@ -130,8 +98,6 @@ def last_summary_index(messages: list[Message]) -> int | None:
 
 @dataclass(frozen=True)
 class ChatThreadSummary:
-    """One row in a chat-thread picker."""
-
     thread_id: str
     last_message_at: int
     message_count: int
@@ -139,7 +105,6 @@ class ChatThreadSummary:
 
 
 def preview_from_content_blob(content_blob: str, *, max_len: int = 120) -> str:
-    """Build a one-line preview from stored JSON content blocks."""
     try:
         raw = json.loads(content_blob)
     except json.JSONDecodeError:
@@ -159,7 +124,6 @@ def preview_from_content_blob(content_blob: str, *, max_len: int = 120) -> str:
 
 
 def text_from_message(message: Message) -> str:
-    """Concatenate Text blocks from a stored message."""
     parts: list[str] = []
     for block in message.content:
         if isinstance(block, Text) and block.text.strip():
@@ -168,11 +132,6 @@ def text_from_message(message: Message) -> str:
 
 
 def _text_from_blocks(blocks: list[ContentBlock], *, call_id: str) -> str:
-    """Concatenate Text blocks; Image rows are emitted separately on the wire.
-
-    Other non-Text result blocks (e.g. File) still have no wire representation
-    and are logged so a missing result is visible when debugging history.
-    """
     parts: list[str] = []
     dropped = 0
     for block in blocks:
@@ -219,12 +178,6 @@ def _path_from_tool_args(args: dict[str, Any]) -> str | None:
 
 
 def _frozen_image_hint(blocks: list[ContentBlock]) -> tuple[str | None, str | None]:
-    """Return ``(attachment_id, kind)`` from a media freeze stub, if present.
-
-    Relies on the invariant in ``_freeze_tool_responses`` (freeze.py): a frozen
-    tool result is always replaced wholesale with a single ``Text`` stub, never
-    mixed with other blocks. If that invariant changes, this must be revisited.
-    """
     for block in blocks:
         if not isinstance(block, Text) or not block.text.strip():
             continue
@@ -254,13 +207,6 @@ def _image_rows_for_tool_response(
     *,
     thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Emit image wire rows for a tool response, including post-freeze stubs.
-
-    After a turn, ``freeze_attachments_in_history`` replaces Image blocks with a
-    short Text stub. During the turn the stored block is an ``AttachmentRef``.
-    Chat-history resume reconstructs from a durable path only (never inline
-    base64).
-    """
     rows: list[dict[str, Any]] = []
     for block in resp.result:
         if isinstance(block, AttachmentRef):
@@ -315,7 +261,6 @@ def _image_rows_for_tool_response(
     if req.name not in _IMAGE_CAPABLE_TOOLS:
         return []
 
-    # Frozen stub recovery: Image bytes were replaced with Text.
     path = _path_from_tool_args(dict(req.args or {}))
     attachment_id, freeze_kind = _frozen_image_hint(resp.result)
     if path is None and freeze_kind == "image":
@@ -337,12 +282,6 @@ def _tool_responses_by_id(messages: list[Message]) -> dict[str, ToolResponse]:
 
 
 def _task_linkage_from_result(result_text: str) -> dict[str, str]:
-    """Parse task tool result JSON and return elevated linkage fields.
-
-    Returns only keys among run_id / child_thread_id / subagent_type whose
-    values are non-empty strings. Returns {} on non-JSON, non-object, or
-    missing/invalid fields. Never raises.
-    """
     try:
         raw = json.loads(result_text)
     except (json.JSONDecodeError, TypeError):
@@ -363,30 +302,6 @@ def messages_to_wire(
     thread_id: str | None = None,
     include_anchors: bool = False,
 ) -> list[dict[str, Any]]:
-    """Serialize turns for the chat-history API.
-
-    Assistant messages expand into multiple wire rows when they contain
-    thinking / tool-request blocks so UIs can restore the same traces that
-    were streamed live over SSE:
-
-    - ``role=thinking`` before assistant text
-    - ``role=tool`` for each ``ToolRequest`` (with matching ``ToolResponse``)
-    - ``role=image`` for Image blocks (or freeze stubs + durable paths)
-    - ``role=assistant`` for Text
-    - ``role=user`` for user Text (tool-result-only user rows are omitted)
-
-    Tool ``args`` / ``result`` / ``error`` strings are capped so a detail
-    response cannot grow without bound (same limit as CLI expand bodies).
-    Image rows never include inline base64 ``data``.
-
-    ``thread_id`` is the chat session that owns attachments. ``include_anchors``
-    stamps each wire row with ``anchor`` (the stored row's ``row_id``) and
-    one flag per op. An op is offered when its cut keeps the newest compaction
-    summary, the same rule the server enforces. ``editable``: a user text row
-    (edit). ``restorable``: an editable row that is not the first (restore).
-    ``rewritable``: the row's turn can be regenerated. ``rewindable``: the row
-    can be rewound or truncated to. Fork applies to any anchored row.
-    """
     responses = _tool_responses_by_id(messages)
     summary_at = last_summary_index(messages) if include_anchors else None
     next_turn_at = _next_turn_indexes(messages) if include_anchors else []
@@ -418,7 +333,6 @@ def messages_to_wire(
 
 
 def _next_turn_indexes(messages: list[Message]) -> list[int]:
-    """For each index, the first user text row after it, or ``len(messages)``."""
     out = [len(messages)] * len(messages)
     for index in range(len(messages) - 2, -1, -1):
         following = messages[index + 1]
@@ -475,7 +389,6 @@ def _append_wire_rows(
             "call_id": req.id,
             "args": truncate_wire_args(dict(req.args)),
         }
-        # Elevate linkage from full result before truncating the stored string.
         if req.name == "task" and result_text:
             row.update(_task_linkage_from_result(result_text))
         if result_text:

@@ -1,5 +1,3 @@
-"""Vertex Gemini streaming via the official ``google-genai`` SDK (no LangChain in this module)."""
-
 from __future__ import annotations
 
 import base64
@@ -50,30 +48,16 @@ from monkeybot.providers.sampling import (
 
 THOUGHT_SIGNATURE_KEY = "thoughtSignature"
 SYNTHETIC_THOUGHT_SIGNATURE = "skip_thought_signature_validator"
-# Prefix marks signatures stored as base64 by :func:`_normalize_signature` so
-# replay can distinguish them from legacy plain UTF-8 strings that happen to
-# be valid base64 alphabet (would otherwise silently mis-decode).
 _SIGNATURE_B64_PREFIX = "b64:"
 
 _log = logging.getLogger(__name__)
 
-# Whole-request cap, in milliseconds. google-genai maps this to
-# ``aiohttp.ClientTimeout(total=...)``, so it bounds a call that never returns.
-# A silent stream that is still open is bounded by the loop's idle timeout.
 _GEMINI_HTTP_TIMEOUT_MS = 900_000
 
-# Keep this in sync when onboarding another Vertex Gemini model that must use "global".
 _GLOBAL_VERTEX_MODEL_IDS = frozenset({"gemini-3-flash-preview"})
 
 
 def _normalize_vertex_model(model: str) -> str:
-    """Return a ``model`` value accepted by ``google.genai`` for Vertex (see SDK docstring).
-
-    Accepts bare ids (``gemini-2.5-flash``), ``models/...``, ``publishers/...``, ``google/...``,
-    or a full ``projects/.../locations/.../publishers/google/models/...`` resource name.
-    Strips a mistaken ``models/`` prefix when using the Vertex client (Vertex uses bare ids
-    or publisher paths, not the AI Studio ``models/`` prefix).
-    """
     m = (model or "").strip()
     if not m:
         raise LLMError("MODEL_NAME (model parameter) is empty.")
@@ -87,7 +71,6 @@ def _normalize_vertex_model(model: str) -> str:
 
 
 def _location_from_full_vertex_model(model: str) -> str | None:
-    """If ``model`` is a full Vertex resource, return the ``locations/{loc}`` segment."""
     if not model.startswith("projects/") or "/locations/" not in model:
         return None
     try:
@@ -98,12 +81,6 @@ def _location_from_full_vertex_model(model: str) -> str | None:
 
 
 def _vertex_project_and_location(model_param: str) -> tuple[str, str]:
-    """Resolve project id and API location for ``genai.Client(vertexai=True, ...)``.
-
-    Some preview model ids are not published under regional
-    endpoints like ``us-central1``; Vertex serves them from ``global`` unless you override
-    ``VERTEX_AI_LOCATION`` / ``GOOGLE_CLOUD_LOCATION``.
-    """
     from monkeybot.core.config.snapshot import current_env
 
     project = (
@@ -163,11 +140,6 @@ _UNKNOWN_GEMINI_LEVELS: set[str] = set()
 
 
 def _known_thinking_level(types: Any, effort: str) -> Any | None:
-    """Return a real ``ThinkingLevel`` member, or None when the SDK does not list it.
-
-    The SDK's enum accepts unknown strings with only a warning and then sends them.
-    Callers must not pass those through.
-    """
     level_enum = getattr(types, "ThinkingLevel", None)
     members = getattr(level_enum, "__members__", None)
     if not isinstance(members, Mapping):
@@ -193,7 +165,6 @@ def _warn_unknown_gemini_level(effort: str) -> None:
 
 
 def _gemini_blames_include_thoughts(exc: BaseException) -> bool:
-    """True when a 400 names Gemini's ``include_thoughts`` field."""
     if not is_status_400(exc):
         return False
     compact = str(exc).lower().replace("_", "")
@@ -201,12 +172,9 @@ def _gemini_blames_include_thoughts(exc: BaseException) -> bool:
 
 
 def _gemini_blames_thinking(exc: BaseException) -> bool:
-    """True when a 400 names Gemini's thinking config as the rejected field."""
     if not is_status_400(exc):
         return False
     compact = str(exc).lower().replace("_", "")
-    # Thinking-only models reject budget 0 with "Budget 0 is invalid. This model
-    # only works in thinking mode." without naming the field.
     return any(
         token in compact
         for token in (
@@ -228,21 +196,6 @@ def _apply_thinking_config(
     model: str = "",
     include_thoughts: bool = False,
 ) -> dict[str, object]:
-    """Set ``thinking_config``. Effort wins over a token budget; they must not both be sent.
-
-    ``off`` / ``none`` / ``disabled`` disable thinking with budget 0. A level the
-    installed SDK lists is sent as ``thinking_level``. Anything else, including any
-    level on an SDK without ``ThinkingLevel``, falls back to the token budget so an
-    unsupported string cannot fail the request. A level, budget 0, or
-    ``include_thoughts`` that ``model`` already rejected is not sent again.
-
-    When ``include_thoughts`` is True and thinking is enabled (by effort or a
-    positive budget), ``include_thoughts=True`` is added so Vertex returns thought
-    summaries instead of omitting them.
-
-    Returns the level, budget 0, or ``include_thoughts`` flag that was sent, so a
-    400 against it can be remembered and retried without it. Empty otherwise.
-    """
     want_thoughts = include_thoughts and not was_rejected("gemini", model, "include_thoughts", True)
     effort = normalize_reasoning_effort(effort)
     if effort == REASONING_EFFORT_NONE:
@@ -263,7 +216,6 @@ def _apply_thinking_config(
     if budget == _THINKING_DISABLED and was_rejected(
         "gemini", model, "thinking_budget", _THINKING_DISABLED
     ):
-        # This model only works in thinking mode, so use its default.
         budget = -1
     if budget == _THINKING_DISABLED:
         cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=budget)
@@ -282,11 +234,6 @@ def _remember_rejected_thinking(
     sent: Mapping[str, object],
     exc: BaseException,
 ) -> bool:
-    """Remember ``sent`` when a 400 blames the thinking config. True when worth retrying.
-
-    Only True once the memory holds what is being remembered, so the retry cannot
-    resend it.
-    """
     if not sent or not _gemini_blames_thinking(exc):
         return False
     blames_include = _gemini_blames_include_thoughts(exc)
@@ -334,10 +281,6 @@ def _flatten_tool_response_result(block: ToolResponse) -> str:
     text = "".join(parts)
     if text:
         return text
-    # A media-only result (e.g. load_file on an image) must not surface as a
-    # nameless empty functionResponse — the pixels arrive as sibling
-    # inline_data parts (see _media_parts_from_blocks), but the model still
-    # needs the functionResponse itself to say something happened.
     return "(see attached image)" if has_media else "(no output)"
 
 
@@ -361,14 +304,6 @@ def _media_parts_from_blocks(blocks: Sequence[object]) -> list[Any]:
 
 
 def _is_user_loop_boundary(message: Message) -> bool:
-    """A pure user turn (no tool results) opens an active thought-signature loop.
-
-    Gemini's turn boundary is the most recent user message that is *not* a
-    ``functionResponse`` turn. Mid-conversation system-context updates are often
-    folded into the trailing tool-result user message as extra ``Text`` blocks;
-    those must not reset the loop or we strip ``thoughtSignature`` from earlier
-    ``functionCall`` parts that Gemini still validates → 400 missing signature.
-    """
     if message.role != "user":
         return False
     if any(isinstance(b, ToolResponse) for b in message.content):
@@ -377,11 +312,6 @@ def _is_user_loop_boundary(message: Message) -> bool:
 
 
 def _active_loop_start_index(messages: Sequence[Message]) -> int | None:
-    """Return the index of the most recent user-loop boundary, or ``None``.
-
-    Goose's contract: only messages from this index onward must replay
-    ``thoughtSignature`` to satisfy Vertex Gemini's strict validation.
-    """
     for i in range(len(messages) - 1, -1, -1):
         if _is_user_loop_boundary(messages[i]):
             return i
@@ -396,15 +326,6 @@ def _signature_from_metadata(metadata: dict[str, object] | None) -> str | None:
 
 
 def _normalize_signature(value: Any) -> str | None:
-    """Coerce SDK ``thought_signature`` (bytes or str) to a JSON-safe string.
-
-    The google-genai SDK exposes signatures as ``bytes``. Real Gemini thought
-    signatures are opaque binary, so we always store ``bytes`` as prefixed
-    standard base64 (``b64:…``). Passing a base64 *string* into
-    ``Part(thought_signature=...)`` makes the SDK base64-decode it; passing
-    ``bytes`` uses them as-is — so replay must restore the original byte
-    sequence (see :func:`_signature_wire_bytes`).
-    """
     if value is None:
         return None
     if isinstance(value, bytes):
@@ -417,15 +338,6 @@ def _normalize_signature(value: Any) -> str | None:
 
 
 def _signature_wire_bytes(sig: str) -> bytes:
-    """Convert a stored signature string to bytes for ``types.Part``.
-
-    - Synthetic skip tokens must be sent as literal UTF-8 bytes (the SDK
-      base64-decodes *strings*, which would corrupt the sentinel).
-    - Prefixed (``b64:``) values from :func:`_normalize_signature` decode as
-      base64 payload.
-    - Unprefixed values: try strict base64 (pre-prefix storage / older PR
-      builds), else legacy/test plain UTF-8 text.
-    """
     if sig == SYNTHETIC_THOUGHT_SIGNATURE:
         return sig.encode("utf-8")
     if sig.startswith(_SIGNATURE_B64_PREFIX):
@@ -450,11 +362,6 @@ def _signature_wire_bytes(sig: str) -> bytes:
 
 
 def _gemini_active_start(rest: Sequence[Message]) -> int | None:
-    """Index of the active tool loop, after rejecting an empty tool name.
-
-    ``None`` when ``rest`` is empty. A history with no user-text boundary is
-    treated as one active loop so signatures are still attached.
-    """
     for message in rest:
         if message.role != "user":
             continue
@@ -466,8 +373,6 @@ def _gemini_active_start(rest: Sequence[Message]) -> int | None:
                 )
 
     active_start = _active_loop_start_index(rest)
-    # No clear user-text boundary (e.g. repaired tool-only history): treat the
-    # whole transcript as the active loop so we still attach signatures / synthetic.
     if active_start is None and rest:
         _log.debug(
             "Gemini history has no user-loop boundary; treating full history as active loop %s",
@@ -478,12 +383,6 @@ def _gemini_active_start(rest: Sequence[Message]) -> int | None:
 
 
 def _content_for_message(message: Message, *, in_active_loop: bool, types: Any) -> Any:
-    """One ``Content`` for ``message``.
-
-    ``in_active_loop`` decides whether thought signatures and thinking blocks
-    are attached. The synthetic signature, when needed, goes on this message's
-    first tool call only.
-    """
     gemini_role = "user" if message.role == "user" else "model"
     needs_synthetic_for_first_model_tool_call = in_active_loop and message.role != "user"
     parts: list[Any] = []
@@ -500,9 +399,6 @@ def _content_for_message(message: Message, *, in_active_loop: bool, types: Any) 
                 kwargs["thought_signature"] = _signature_wire_bytes(block.signature)
             parts.append(types.Part(**kwargs))
         elif isinstance(block, RedactedThinking):
-            # Vertex has no redacted-thinking wire type. Drop so a
-            # credential-egress redaction does not fail the next Gemini turn
-            # (mirrors Bedrock Converse omitting RedactedThinking).
             continue
         elif isinstance(block, ToolRequest):
             fc_kwargs: dict[str, Any] = {
@@ -542,20 +438,6 @@ def _content_for_message(message: Message, *, in_active_loop: bool, types: Any) 
 
 
 def _messages_to_contents(rest: Sequence[Message]) -> list[Any]:
-    """Build ``google.genai.types.Content`` list from harness messages (no system rows).
-
-    Vertex Gemini 2.5+ enforces ``thoughtSignature`` round-trip on the active
-    conversation loop. This builder mirrors Goose's contract:
-
-    - Signatures are re-attached to ``functionCall`` and reasoning parts in the
-      active loop (from the last user-loop boundary onward).
-    - Earlier turns drop signatures (Vertex would reject them as stale).
-    - If the active loop's first model tool call has no captured signature, a
-      synthetic placeholder (``skip_thought_signature_validator``) is inserted
-      so Vertex skips strict validation rather than 400-ing.
-    - ``Thinking`` blocks are round-tripped as ``Part(text, thought=True,
-      thought_signature=...)`` only inside the active loop.
-    """
     from google.genai import types
 
     active_start = _gemini_active_start(rest)
@@ -567,11 +449,6 @@ def _messages_to_contents(rest: Sequence[Message]) -> list[Any]:
 
 
 async def _messages_to_contents_sliced(rest: Sequence[Message]) -> list[Any]:
-    """Same contents as :func:`_messages_to_contents`, handing the loop back between messages.
-
-    Building one ``Content`` per message is pure Python and holds the GIL. At a
-    full window that stalls every other session for the whole conversion.
-    """
     from google.genai import types
 
     active_start = _gemini_active_start(rest)
@@ -605,7 +482,6 @@ def _tool_defs_to_declarations(tools: Sequence[ToolDef]) -> list[Any]:
     return out
 
 
-# Matches context_budget / estimate_anthropic_input_tokens (~4 chars per token).
 _CHARS_PER_TOKEN = 4
 
 
@@ -614,12 +490,6 @@ def _estimate_developer_api_tool_tokens(
     *,
     vertex_google_search: bool = False,
 ) -> int:
-    """Local tool-token estimate for AI Studio CountTokensConfig.
-
-    The Developer API rejects ``tools`` on ``CountTokensConfig``, but ``stream``
-    still sends function declarations (and optional ``google_search``). Without a
-    local add-on, prompt estimates undercount and delay context compaction.
-    """
     payloads: list[dict[str, Any]] = [t.to_model_schema() for t in tools]
     if vertex_google_search:
         payloads.append({"google_search": {}})
@@ -630,12 +500,6 @@ def _estimate_developer_api_tool_tokens(
 
 
 def _grounding_metadata_to_dict(gm: Any) -> dict[str, Any] | None:
-    """Flatten Vertex ``GroundingMetadata`` into a small, wire-friendly dict.
-
-    Only carries what a UI needs for citations/search-suggestion display: source
-    chunks (title/uri) and web search queries. Returns ``None`` when there is
-    nothing worth surfacing.
-    """
     if gm is None:
         return None
     chunks: list[dict[str, str]] = []
@@ -658,18 +522,10 @@ def _grounding_metadata_to_dict(gm: Any) -> dict[str, Any] | None:
     return out
 
 
-# String fragments are buffered until the call is finished. The key is not a
-# tool argument; ``_finalize_function_call_args`` strips it before the call is
-# yielded.
 _PARTIAL_ARGS_KEY = "\x00partial_args"
 
 
 def _merge_function_call_args(existing: dict[str, Any], fc: Any) -> dict[str, Any]:
-    """Merge one function-call chunk.
-
-    Dict ``args`` and ``partial_args`` update the object. String ``partial_args``
-    are concatenated and parsed once, when the call is finalized.
-    """
     raw = existing.get(_PARTIAL_ARGS_KEY, "")
     if not isinstance(raw, str):
         raw = ""
@@ -692,7 +548,6 @@ def _finalize_function_call_args(
     call_id: str,
     tool_name: str,
 ) -> tuple[dict[str, Any], str | None]:
-    """Parse a buffered argument string into tool args and a parse error."""
     raw = merged.get(_PARTIAL_ARGS_KEY, "")
     public = {key: value for key, value in merged.items() if key != _PARTIAL_ARGS_KEY}
     if not isinstance(raw, str) or not raw.strip():
@@ -711,8 +566,6 @@ def _usage_from_response(um: Any) -> UsageEvent | None:
         return None
     inp = int(getattr(um, "prompt_token_count", 0) or 0)
     out = int(getattr(um, "candidates_token_count", 0) or 0)
-    # Vertex Gemini implicit caching reports a single read count; there is no
-    # separate cache-creation cost, so creation is 0 and the total equals the read.
     cache_read = int(getattr(um, "cached_content_token_count", 0) or 0)
     return UsageEvent(
         input_tokens=inp,
@@ -735,19 +588,6 @@ class GeminiProvider:
         reasoning_effort: str | None = None,
         api_key: str | None = None,
     ) -> None:
-        """Gemini streaming provider (Vertex AI or Google AI Studio).
-
-        When ``api_key`` is provided, the provider connects to Google AI Studio
-        (``generativelanguage.googleapis.com``). Otherwise it connects to Vertex AI
-        using application default credentials or the project/location environment variables.
-
-        ``max_output_tokens`` is a backward-compatible alias for ``max_tokens``.
-
-        Native ``google_search`` grounding is opt-in per call via the
-        ``vertex_google_search`` keyword on :meth:`stream` and
-        :meth:`count_input_tokens` (Gemini-only; the runtime loop passes it only
-        when ``provider.name == \"gemini\"``).
-        """
         if (
             max_output_tokens is not None
             and max_tokens is not None
@@ -768,11 +608,6 @@ class GeminiProvider:
         self._api_key = api_key
 
     def _client(self, model_param: str) -> Any:
-        """Reuse a google-genai client for this API key or Vertex project and location.
-
-        Location can follow the model (a global preview id versus ``us-central1``),
-        so the cache key is the endpoint, not the model id.
-        """
         from google import genai
 
         from monkeybot.providers._sdk_client import cached_sdk_client, sdk_env
@@ -785,7 +620,6 @@ class GeminiProvider:
                     api_key=api_key,
                     http_options={"timeout": _GEMINI_HTTP_TIMEOUT_MS},
                 ),
-                # google-genai reads GOOGLE_* and GEMINI_* env in Client.__init__.
                 fingerprint=(api_key, sdk_env("GOOGLE_", "GEMINI_"), _GEMINI_HTTP_TIMEOUT_MS),
             )
         project, location = _vertex_project_and_location(model_param)
@@ -835,7 +669,6 @@ class GeminiProvider:
         )
         system_instruction, rest = _split_system_and_rest(messages)
         contents = await _messages_to_contents_sliced(rest)
-        # Developer API CountTokensConfig rejects system_instruction/tools/gen_cfg; fold system into contents.
         count_cfg_kwargs: dict[str, Any] = {}
         gen_cfg_kwargs: dict[str, Any] | None = None
         effort: str | None = None
@@ -898,8 +731,6 @@ class GeminiProvider:
             except LLMError:
                 raise
             except Exception as exc:
-                # Retry the count without thinking but do not remember the rejection:
-                # count_tokens may check it more strictly than generate_content.
                 if sent and _gemini_blames_thinking(exc):
                     with_thinking = False
                     _log.warning(
@@ -921,8 +752,6 @@ class GeminiProvider:
             break
         total = int(resp.total_tokens or 0)
         if self._api_key:
-            # Developer API cannot count tool schemas; add a local estimate so
-            # context-pressure / summarization gates are not systematically low.
             total += _estimate_developer_api_tool_tokens(
                 tools, vertex_google_search=vertex_google_search
             )
@@ -969,8 +798,6 @@ class GeminiProvider:
             stream_tools.append(types.Tool(google_search=types.GoogleSearch()))
 
         client = self._client(model_param)
-        # Effort wins over the token budget. Auxiliary calls still force budget 0
-        # via ``_resolve_thinking_budget`` and skip the configured effort.
         effort = (
             None
             if suppress_thinking_for_auxiliary_call(messages, tools)
@@ -1072,8 +899,6 @@ class GeminiProvider:
                             merged_args = _merge_function_call_args(prev_args, fc)
                             call_id = fid if fid else key
 
-                            # Per Goose: prefer the part's own signature, else carry forward
-                            # from the most recent signed part in this stream.
                             effective_sig = part_sig or last_signature
                             prev_meta = dict(prev.metadata) if prev and prev.metadata else {}
                             if effective_sig:
@@ -1113,10 +938,6 @@ class GeminiProvider:
                 search_queries=list(grounding_meta.get("search_queries", [])),
             )
 
-        # Insertion order = provider stream arrival order. Do not sort by
-        # call_id: Gemini thought_signature must stay on the first functionCall.
-        # Tool calls come before usage so a token count is not treated as the
-        # end of a reply that still has a tool request.
         for tool_call in pending_tools.values():
             args, parse_error = _finalize_function_call_args(
                 dict(tool_call.args),

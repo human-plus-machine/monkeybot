@@ -1,5 +1,3 @@
-"""Provider → extra → credential mapping (owned by CLI)."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -15,8 +13,6 @@ class ProviderSpec:
     extra: str | None
     credential_env_vars: tuple[str, ...]
     gcp_adc: bool = False
-    # True when the provider needs no API key (e.g. a local server reachable
-    # without auth, such as Ollama). Skips the credentials check in `doctor`.
     credentials_optional: bool = False
 
 
@@ -52,9 +48,6 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
     "openrouter": ProviderSpec(("openrouter",), "openrouter", ("OPENROUTER_API_KEY",)),
     "fireworks": ProviderSpec(("fireworks",), "fireworks", ("FIREWORKS_API_KEY",)),
     "ollama": ProviderSpec(
-        # credential_env_vars is empty: credentials_optional=True short-circuits
-        # credentials_present() before these are ever read, and OLLAMA_BASE_URL
-        # isn't a credential anyway (it's just the server address).
         ("ollama",),
         "ollama",
         (),
@@ -85,7 +78,6 @@ def spec_for_provider(yaml_provider: str) -> ProviderSpec | None:
 
 
 def extra_module(extra: str) -> str:
-    """Return the importable module name used to detect ``extra``."""
     mapping = {
         "gemini": "google.genai",
         "vertex": "google.auth",
@@ -118,16 +110,9 @@ def extra_module(extra: str) -> str:
 
 
 def extra_installed(extra: str) -> bool:
-    """Check ``extra`` in the *current* process (the CLI env).
-
-    Prefer running the check in the interpreter that will host the gateway
-    (see ``monkeybot_cli.runtime_python``) so provider/storage extras declared
-    on the agent project are detected, not the CLI's globals.
-    """
     try:
         return importlib.util.find_spec(extra_module(extra)) is not None
     except ModuleNotFoundError:
-        # find_spec raises when a parent namespace (e.g. google.cloud) is absent.
         return False
 
 

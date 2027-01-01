@@ -1,11 +1,3 @@
-"""Project instructions and the skills list the prompt composer reads.
-
-Production puts ``load_project_instructions`` and ``repo_overview`` on the turn,
-then lists an explicit ``/slug`` under ``## Invoked skill``. Real executors
-already mount the fixture skills tree. Recording executors mount it here so
-the same discovery can resolve ``/diagnostics`` with no workspace.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -26,7 +18,6 @@ def apply_project_context(
     project_instructions: str,
     repo_overview: str,
 ) -> TurnContext:
-    """Copy the coding-context fields onto the turn. The composer adds the headings."""
     if turn.project_instructions == project_instructions and turn.repo_overview == repo_overview:
         return turn
     return replace(
@@ -42,12 +33,6 @@ def message_skills(
     merged: Mapping[str, Any],
     env: Mapping[str, str],
 ) -> list[SkillRef]:
-    """Discover skills for this user message.
-
-    Real executors retarget when ``paths.skills_path`` changes. Recording
-    executors read the tree mounted in ``prepare``. ``apply_invoked_skill``
-    then attaches a ``/slug`` for this turn only.
-    """
     skills_path = _resolve_skills_path(workdir, merged, env)
     if isinstance(executor, _ObservedExecutor):
         executor.retarget_skills(skills_path)

@@ -1,5 +1,3 @@
-"""Cross-backend contracts for native goal columns and tick completion."""
-
 from __future__ import annotations
 
 import asyncio

@@ -1,11 +1,3 @@
-"""Fail when a wire cassette's ``sdk`` field differs from the installed SDK.
-
-Re-record only with ``MONKEYBOT_RECORD_CASSETTES=1``. A lockfile change is the
-reminder (§5.5.2, §9); this check does not update cassettes. When a named
-distribution is not installed in this environment, the version is the pin in
-``uv.lock`` (the file a lockfile PR changes). An installed copy always wins.
-"""
-
 from __future__ import annotations
 
 import json
@@ -39,7 +31,6 @@ def _lock_version(dist_name: str) -> str | None:
 
 
 def sdk_version(dist_name: str) -> tuple[str, str]:
-    """``(version, source)`` for ``dist_name``. Source is ``installed`` or ``uv.lock``."""
     try:
         return version(dist_name), "installed"
     except PackageNotFoundError:
@@ -50,7 +41,6 @@ def sdk_version(dist_name: str) -> tuple[str, str]:
 
 
 def mismatches(directory: Path | None = None) -> list[str]:
-    """One line per cassette whose ``sdk`` field does not match this environment."""
     root = WIRE_ROOT if directory is None else directory
     if not root.is_dir():
         return []

@@ -1,5 +1,3 @@
-"""Resolve a leading `/skill-slug` against the skills installed for this turn."""
-
 from __future__ import annotations
 
 import re
@@ -21,7 +19,6 @@ def is_swarm_invoked(user_text: str) -> bool:
 
 
 def resolve_invoked_skill(text: str, skills: Sequence[SkillRef]) -> SkillRef | None:
-    """Match a `/slug` token against installed skill directory names."""
     by_name = {skill.name.lower(): skill for skill in skills}
     for match in _SLASH_TOKEN.finditer(text):
         skill = by_name.get(match.group(1).lower())
@@ -31,7 +28,6 @@ def resolve_invoked_skill(text: str, skills: Sequence[SkillRef]) -> SkillRef | N
 
 
 def apply_invoked_skill(ctx: TurnContext, user_text: str) -> TurnContext:
-    """Attach a turn-scoped invoked skill without rewriting persisted user text."""
     skill = resolve_invoked_skill(user_text, ctx.skills)
     tools = _with_goal_tools(ctx, skill=skill, user_text=user_text)
     if skill is None and tools is ctx.tools:
@@ -45,13 +41,11 @@ def _with_goal_tools(
     skill: SkillRef | None,
     user_text: str,
 ) -> list[ToolDef]:
-    """Advertise goal tools only on `/goal` invocations and goal continuation ticks."""
     if not ctx.scheduled_loops_available:
         return ctx.tools
     if skill is not None and skill.name.lower() == "goal":
         wanted = GOAL_TOOL_NAMES
     elif user_text.startswith(GOAL_CONTINUATION_PREFIX):
-        # A tick resumes an existing goal, so only completion/resume is offered.
         wanted = frozenset({"update_goal"})
     else:
         return ctx.tools

@@ -1,8 +1,3 @@
-"""T5-GW-02: twenty reconnects, one TurnComplete each, tool call ids still paired.
-
-In-process gateway and a scripted provider. No agent process and no provider key.
-"""
-
 from __future__ import annotations
 
 import pytest

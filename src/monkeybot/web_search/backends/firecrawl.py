@@ -1,5 +1,3 @@
-"""Firecrawl web search backend (requires FIRECRAWL_API_KEY)."""
-
 from __future__ import annotations
 
 from monkeybot.web_search.protocol import SearchResult

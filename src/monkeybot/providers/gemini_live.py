@@ -1,13 +1,3 @@
-"""Gemini Live realtime provider (Vertex AI Agent Engine / google-genai).
-
-Install with the ``realtime-gemini`` extra:
-
-    uv sync --extra realtime-gemini
-
-This adapter maps the google-genai live duplex API to the harness's
-:class:`~monkeybot.core.llm.realtime_provider.RealtimeProvider` protocol.
-"""
-
 from __future__ import annotations
 
 import json
@@ -42,8 +32,6 @@ from monkeybot.providers.gemini import (
 _log = logging.getLogger(__name__)
 
 
-# Gemini Live currently requires 24kHz PCM s16le mono for output.
-# Input is resampled by the service; we send 24kHz to match the gateway contract.
 _GEMINI_LIVE_INPUT_FORMAT = AudioFormat(
     encoding="pcm_s16le", sample_rate_hz=24000, channels=1, frame_ms=200
 )
@@ -53,7 +41,6 @@ _GEMINI_LIVE_OUTPUT_FORMAT = AudioFormat(
 
 
 def _require_genai() -> tuple[Any, Any]:
-    """Import google-genai and return (genai, types)."""
     try:
         from google import genai
         from google.genai import types
@@ -69,18 +56,10 @@ def _build_live_config(
     config: RealtimeSessionConfig,
     types: Any,
 ) -> Any:
-    """Build a ``LiveConnectConfig`` from the harness realtime config."""
-    # Gemini Live preview models (e.g. gemini-3.1-flash-live-preview) do not support the
-    # combined AUDIO+TEXT modality. Use AUDIO by default so the agent responds through
-    # voice; text transcripts are still available via output_audio_transcription.
     voice_name = config.voice or "Puck"
     cfg_kwargs: dict[str, Any] = {
         "response_modalities": ["AUDIO"],
-        # Keep post-tool turns on the audio path. Some Live SDK versions only honor
-        # modalities via generation_config after send_tool_response.
         "generation_config": types.GenerationConfig(response_modalities=["AUDIO"]),
-        # Explicit speech_config keeps post-tool turns on the audio path. Without it,
-        # some Live models fall back to text-only after send_tool_response.
         "speech_config": types.SpeechConfig(
             voice_config=types.VoiceConfig(
                 prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=voice_name)
@@ -97,7 +76,6 @@ def _build_live_config(
         decls = _tool_defs_to_declarations(config.tools)
         cfg_kwargs["tools"] = [types.Tool(function_declarations=decls)]
 
-    # Transcriptions are useful for both text and audio modes.
     try:
         cfg_kwargs["input_audio_transcription"] = types.AudioTranscriptionConfig()
         cfg_kwargs["output_audio_transcription"] = types.AudioTranscriptionConfig()
@@ -114,8 +92,6 @@ def _build_live_config(
 
 
 class GeminiLiveSession(RealtimeSession):
-    """One open Gemini Live duplex session."""
-
     def __init__(
         self,
         *,
@@ -127,7 +103,6 @@ class GeminiLiveSession(RealtimeSession):
         self._system_prompt = config.system_prompt
         self._tools = list(config.tools)
         self._api_key = api_key
-        # Gemini Live currently requires 24kHz PCM s16le mono for I/O.
         self._input_format = _GEMINI_LIVE_INPUT_FORMAT
         self._output_format = _GEMINI_LIVE_OUTPUT_FORMAT
         self._session: Any | None = None
@@ -142,7 +117,6 @@ class GeminiLiveSession(RealtimeSession):
         return self._output_format
 
     async def _connect(self) -> Any:
-        """Enter the Gemini Live session context manager and return the SDK session."""
         if self._session is not None:
             return self._session
 
@@ -155,7 +129,6 @@ class GeminiLiveSession(RealtimeSession):
             project, location = _vertex_project_and_location(model_param)
             client = genai.Client(vertexai=True, project=project, location=location)
 
-        # Pass the full harness config so voice / max_output_tokens are honored.
         live_config = _build_live_config(self._config, types)
 
         cm = client.aio.live.connect(model=model_param, config=live_config)
@@ -179,11 +152,6 @@ class GeminiLiveSession(RealtimeSession):
         )
 
     async def end_audio_turn(self) -> None:
-        """Tell Gemini Live the user stopped speaking so it can respond immediately.
-
-        Without this, Gemini waits on its own VAD silence timeout after the last
-        audio chunk — which is why typed turns feel fast and spoken turns feel slow.
-        """
         session = await self._connect()
         await session.send_realtime_input(audio_stream_end=True)
 
@@ -197,13 +165,6 @@ class GeminiLiveSession(RealtimeSession):
         )
 
     async def send_context(self, text: str) -> None:
-        """Inject tool result/context into the live session as a user turn.
-
-        Gemini Live does not have a dedicated "context" role; the closest equivalent is a
-        turn-complete client content message. This is semantically a user/system message,
-        which is acceptable because the harness already committed the actual tool result to
-        HistoryStore. The live session only needs the compact summary to continue.
-        """
         session = await self._connect()
         from google.genai import types
 
@@ -216,20 +177,11 @@ class GeminiLiveSession(RealtimeSession):
         self,
         results: Sequence[tuple[str, str, dict[str, object], bool]],
     ) -> None:
-        """Return tool results via Gemini Live's dedicated ``send_tool_response`` RPC.
-
-        Gemini Live will not continue the conversation until function responses are
-        returned for outstanding tool calls. Sending them as plain text via
-        ``send_context`` leaves the session hung waiting for tool responses.
-        """
         if not results:
             return
         session = await self._connect()
         from google.genai import types
 
-        # INTERRUPT tells Gemini to speak the follow-up immediately in the configured
-        # AUDIO modality. Default/WHEN_IDLE scheduling often yields text-only turns
-        # after tools, which is why the CLI showed transcripts with no audio.
         function_responses = [
             types.FunctionResponse(
                 id=call_id or None,
@@ -242,10 +194,6 @@ class GeminiLiveSession(RealtimeSession):
         await session.send_tool_response(function_responses=function_responses)
 
     async def interrupt(self) -> None:
-        """Gemini Live has no explicit interrupt RPC; interruption is implicit when the
-        client sends new audio/text. We send an empty client content turn-complete so the
-        server cancels any in-flight generation and emits ``interrupted=True``.
-        """
         session = await self._connect()
         try:
             await session.send_client_content(
@@ -259,8 +207,6 @@ class GeminiLiveSession(RealtimeSession):
         async def _gen() -> AsyncIterator[RealtimeEvent]:
             session = await self._connect()
             try:
-                # Gemini Live's receive() yields one assistant turn. Loop it so the session
-                # stays open across multiple user/assistant turns.
                 while True:
                     async for msg in session.receive():
                         async for event in self._map_message(msg):
@@ -272,7 +218,6 @@ class GeminiLiveSession(RealtimeSession):
         return _gen()
 
     async def _map_message(self, msg: Any) -> AsyncIterator[RealtimeEvent]:
-        """Map one ``LiveServerMessage`` to zero or more harness ``RealtimeEvent``s."""
         if getattr(msg, "error", None):
             yield RealtimeError(error=str(msg.error))
             return
@@ -329,7 +274,6 @@ class GeminiLiveSession(RealtimeSession):
                 ),
             )
 
-        # Emit tool calls before any turn boundary so the gateway buffers them first.
         had_tool_calls = False
         tool_call = getattr(msg, "tool_call", None)
         if tool_call is not None:
@@ -358,8 +302,6 @@ class GeminiLiveSession(RealtimeSession):
                     args = {}
                 yield RealtimeToolCall(call_id=call_id, name=name, args=args)
 
-        # Gemini Live often emits tool calls without turn_complete. Synthesize an
-        # assistant turn boundary so the gateway dispatches tools immediately.
         if turn_complete or had_tool_calls:
             yield RealtimeTurnBoundary(role="assistant")
             if turn_complete:
@@ -380,8 +322,6 @@ class GeminiLiveSession(RealtimeSession):
 
 
 class GeminiLiveProvider(RealtimeProvider):
-    """Gemini Live realtime provider factory."""
-
     def __init__(self, api_key: str | None = None) -> None:
         self._api_key = api_key
 

@@ -1,5 +1,3 @@
-"""T1-COMP-01: computer tools stay off every non-macOS platform."""
-
 from __future__ import annotations
 
 import sys

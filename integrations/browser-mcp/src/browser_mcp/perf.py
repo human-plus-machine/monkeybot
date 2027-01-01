@@ -1,10 +1,3 @@
-"""Opt-in per-tool timing and harness-call counting for browser-mcp.
-
-Enabled with ``BROWSER_MCP_PERF=1``. Records one JSONL line per public tool
-invocation: ``{ts, tool, wall_ms, harness_calls, result_chars, ok}``. Never
-logs tool arguments (typed text and playbooks may contain PII).
-"""
-
 from __future__ import annotations
 
 import json
@@ -48,8 +41,6 @@ def _increment_harness_calls() -> None:
 
 
 class CountingHelpers:
-    """Proxy that counts each callable attribute invocation on the helpers module."""
-
     def __init__(self, inner: Any) -> None:
         object.__setattr__(self, "_inner", inner)
 

@@ -1,5 +1,3 @@
-"""MemPalace outbox, writer, and wake-up tests."""
-
 from __future__ import annotations
 
 import asyncio

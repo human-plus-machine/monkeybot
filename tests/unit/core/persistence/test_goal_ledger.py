@@ -1,5 +1,3 @@
-"""Goal ledger classification, lifecycle, steer tap, and settlement-latency tests."""
-
 from __future__ import annotations
 
 import asyncio

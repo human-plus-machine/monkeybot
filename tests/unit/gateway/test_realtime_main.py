@@ -1,5 +1,3 @@
-"""Smoke test for the realtime gateway entrypoint module."""
-
 from __future__ import annotations
 
 from monkeybot.gateway.realtime_main import app

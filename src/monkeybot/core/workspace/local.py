@@ -1,5 +1,3 @@
-"""Local filesystem :class:`WorkspaceStorage` (zero extra dependencies)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -19,8 +17,6 @@ def _posix_rel(root: Path, path: Path) -> str:
 
 
 class LocalWorkspaceStorage:
-    """``pathlib``-backed storage; blocking I/O runs in ``asyncio.to_thread``."""
-
     def __init__(self, root: Path) -> None:
         self._root = Path(root).expanduser().resolve()
 

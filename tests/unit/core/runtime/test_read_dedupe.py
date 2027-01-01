@@ -1,5 +1,3 @@
-"""A repeated read_file is stored once, and only while the first copy is still there."""
-
 from __future__ import annotations
 
 import json

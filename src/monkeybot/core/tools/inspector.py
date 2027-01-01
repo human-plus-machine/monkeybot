@@ -1,5 +1,3 @@
-"""Tool inspectors: ``run_command`` policy (allowlists + optional deny-regex YAML)."""
-
 from __future__ import annotations
 
 import json
@@ -18,8 +16,6 @@ from monkeybot.core.tools.grant_store import GrantStoreCache
 from monkeybot.core.tools.terminal import ALLOWED_COMMANDS, ALLOWED_PATHS
 from monkeybot.core.types.interfaces import MonkeybotError
 
-# Default deny-regex lines when YAML omits ``deny_patterns``. Blocks package installs
-# via common verbs (pip, uv, npm, apt, brew, etc.) while leaving script execution allowed.
 DEFAULT_DENY_PATTERNS: tuple[str, ...] = (
     r"pip3?\s+install",
     r"python3?\s+-m\s+pip\s+install",
@@ -33,8 +29,6 @@ DEFAULT_DENY_PATTERNS: tuple[str, ...] = (
 
 
 class CommandTierConfigError(MonkeybotError):
-    """Invalid or unloadable run_command policy file."""
-
     def __init__(self, path: Path, reason: str) -> None:
         self.path = path
         self.reason = reason
@@ -43,11 +37,6 @@ class CommandTierConfigError(MonkeybotError):
 
 @dataclass(frozen=True)
 class Decision:
-    """Allow, deny, or confirm outcome from a tool inspector.
-
-    ``confirm`` requires an SSE session so the user can approve via tool-confirmations.
-    """
-
     kind: Literal["allow", "deny", "confirm"]
     message: str | None = None
     grant_key: str | None = None
@@ -73,12 +62,6 @@ class Decision:
 
 
 def format_denial(message: str | None, *, code: str | None, error_kind: str | None = None) -> str:
-    """Tool-error text for an inspector deny.
-
-    A denial with no code and no kind stays a plain sentence. A coded denial,
-    or one that names an ``error_kind``, is the built-in tool-error envelope
-    so callers that only see the tool result can name the reason.
-    """
     text = message or "tool call denied"
     kind = error_kind or ("policy" if code else None)
     if kind is None:
@@ -103,25 +86,17 @@ def format_denial(message: str | None, *, code: str | None, error_kind: str | No
 
 @dataclass(frozen=True)
 class InspectorToolCall:
-    """Normalized tool call at the inspection boundary (Story 6 maps provider calls here)."""
-
     call_id: str
     name: str
     args: dict[str, object]
 
 
 class ToolInspector(Protocol):
-    """Pre-flight gate for tool execution."""
-
-    async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
-        """Return allow or deny before executing the tool."""
-        ...
+    async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision: ...
 
 
 @dataclass(frozen=True)
 class CommandTierPolicy:
-    """Parsed ``command_allowlist.yaml``: execution allowlists + optional deny-regex lines."""
-
     allowed_commands: tuple[str, ...]
     allowed_path_prefixes: tuple[str, ...]
     deny_patterns: tuple[str, ...]
@@ -144,12 +119,6 @@ def _optional_nonempty_str_list(path: Path, data: dict[str, Any], key: str) -> l
 
 
 def coerce_run_command_argv(argv_raw: object) -> list[str] | None:
-    """Normalize ``argv`` to a non-empty ``list[str]``.
-
-    Accepts a real list or a JSON-encoded list string (common LLM tool-arg quirk).
-    Returns ``None`` when ``argv`` is absent or empty.
-    Raises ``ValueError`` when ``argv`` is present but not coercible to a list.
-    """
     if argv_raw is None:
         return None
 
@@ -180,11 +149,6 @@ def coerce_run_command_argv(argv_raw: object) -> list[str] | None:
 
 
 def norm_run_command_line(args: dict[str, object]) -> str | None:
-    """Build one line for deny-regex checks (mirrors ``run_command`` argv shapes).
-
-    Raises ``ValueError`` when ``argv`` is present but not coercible (see
-    ``coerce_run_command_argv``).
-    """
     argv = coerce_run_command_argv(args.get("argv"))
     if argv:
         return shlex.join(argv)
@@ -214,9 +178,7 @@ _SHELL_BINARIES = frozenset({"bash", "sh", "zsh", "dash"})
 _SHELL_C_FLAG_RE = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 _SHELL_PUNCTUATION = frozenset("();<>|&")
 _MAX_SHELL_NESTING = 3
-# Shell options that consume the next argv entry (``bash -o pipefail -c ...``).
 _SHELL_VALUE_OPTS = frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"})
-# Words that run the command after them: keywords, grouping, and builtins.
 _COMMAND_PREFIX_WORDS = frozenset(
     {
         "if",
@@ -235,7 +197,6 @@ _COMMAND_PREFIX_WORDS = frozenset(
         "nohup",
     }
 )
-# Wrapper binaries that run their trailing argv, with the options that take a value.
 _WRAPPER_VALUE_OPTS: dict[str, frozenset[str]] = {
     "env": frozenset({"-u", "--unset", "-C", "--chdir"}),
     "nice": frozenset({"-n", "--adjustment"}),
@@ -244,32 +205,20 @@ _WRAPPER_VALUE_OPTS: dict[str, frozenset[str]] = {
     "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"}),
     "sudo": frozenset({"-u", "-g", "-C", "-h", "-p"}),
 }
-_WRAPPER_POSITIONALS = {"timeout": 1}  # the duration
+_WRAPPER_POSITIONALS = {"timeout": 1}
 _SYSTEM_BIN_DIRS = frozenset({"/bin", "/usr/bin", "/usr/local/bin", "/sbin", "/usr/sbin"})
 _FIND_EXEC_FLAGS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 _ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
-# A ``case`` inside ``$(...)``: its ``pattern)`` would end a paren count early.
 _CASE_WORD_RE = re.compile(r"(?:^|[\s;&|(])case\s")
-# Compound commands: a redirect or pipe on one reaches every command inside it.
 _GROUP_OPENERS = frozenset({"{", "if", "while", "until", "for", "case", "select"})
 _GROUP_CLOSERS = frozenset({"}", "fi", "done", "esac"})
 
 
-class UnscreenableScript(ValueError):
-    """A shell script uses a construct the deny screening does not model (fail closed)."""
+class UnscreenableScript(ValueError): ...
 
 
 @dataclass(frozen=True)
 class StdinSource:
-    """What a shell feeds to a command's stdin: a heredoc, a here-string, ``< file`` or a pipe.
-
-    ``owner`` is the prefix-stripped argv of the command that reads it. At most one
-    of ``text`` / ``path`` is set; neither is set when ``piped`` (the text comes from
-    another command and cannot be known). ``expands`` marks text the shell rewrites
-    before the reader sees it (``$var``, ``$(...)`` and backticks in an unquoted
-    heredoc or a here-string).
-    """
-
     owner: tuple[str, ...]
     text: str | None = None
     path: str | None = None
@@ -279,24 +228,22 @@ class StdinSource:
 
 @dataclass
 class ShellIO:
-    """Filled by :func:`shell_script_segments` when heredocs are screened, not refused."""
-
     stdin: list[StdinSource] = field(default_factory=list)
-    writes: list[str] = field(default_factory=list)  # ``>`` / ``>>`` / ``<>`` redirect targets
-    commands: list[tuple[str, ...]] = field(default_factory=list)  # every simple command seen
+    writes: list[str] = field(default_factory=list)
+    commands: list[tuple[str, ...]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class Heredoc:
     text: str
-    expands: bool  # unquoted delimiter: ``$`` and backticks in the body are live
+    expands: bool
 
 
 @dataclass(frozen=True)
 class HeredocSplit:
     script: str
     bodies: list[Heredoc]
-    token: str  # placeholder prefix; ``f"{token}{i}__"`` stands for ``bodies[i]``
+    token: str
 
     def body_at(self, word: str) -> Heredoc | None:
         if not self.bodies or not word.startswith(self.token) or not word.endswith("__"):
@@ -307,9 +254,7 @@ class HeredocSplit:
         return self.bodies[int(index)]
 
 
-# The delimiter word of ``<<WORD``: any mix of plain, quoted and backslash-escaped parts.
 _HEREDOC_WORD_RE = re.compile(r"""-?[ \t]*((?:[^\s;&|<>()'"\\]|\\.|'[^'\n]*'|"[^"\n]*")+)""")
-# Characters after which an unquoted ``#`` starts a comment (it starts a word).
 _WORD_BREAK = frozenset(" \t\n;&|()")
 
 
@@ -337,21 +282,12 @@ def _line_end(script: str, i: int) -> int:
 
 
 def split_heredocs(script: str) -> HeredocSplit:
-    """Cut heredoc bodies out of ``script``.
-
-    Each ``<<DELIM`` / ``<<-DELIM`` operator (with any ``0`` fd prefix) becomes a
-    placeholder word so the command that owns it can be found after lexing; the body
-    lines are dropped from the returned script and returned in order. A body is
-    ``expands`` when the delimiter is unquoted, as bash then runs ``$(...)`` and
-    backticks inside it. Comments and here-strings (``<<<``) are left alone. An
-    unterminated heredoc raises ``UnscreenableScript``.
-    """
     token = f"__MB_HEREDOC_{secrets.token_hex(4)}_"
     while token in script:
         token = f"__MB_HEREDOC_{secrets.token_hex(4)}_"
     out: list[str] = []
     bodies: list[Heredoc] = []
-    pending: list[tuple[str, bool, bool]] = []  # (delimiter, strip leading tabs, expands)
+    pending: list[tuple[str, bool, bool]] = []
     quote = ""
     word_start = True
     i = 0
@@ -370,7 +306,7 @@ def split_heredocs(script: str) -> HeredocSplit:
             continue
         elif not quote and ch == "#" and word_start:
             end = _line_end(script, i)
-            out.append(script[i:end])  # a comment: ``<<`` in it is not an operator
+            out.append(script[i:end])
             i = end
             continue
         elif not quote and script.startswith("<<<", i):
@@ -383,7 +319,6 @@ def split_heredocs(script: str) -> HeredocSplit:
             if match is None:
                 raise UnscreenableScript("heredoc without a delimiter")
             raw = match[1]
-            # ``0<<EOF``: the fd prefix belongs to the operator, not the command.
             j = i
             while j > 0 and script[j - 1].isdigit():
                 j -= 1
@@ -412,7 +347,7 @@ def split_heredocs(script: str) -> HeredocSplit:
                     line = script[i:end]
                     i = min(end + 1, n)
                     if strip_tabs:
-                        line = line.lstrip("\t")  # ``<<-`` strips leading tabs, as bash does
+                        line = line.lstrip("\t")
                     if line == delim:
                         break
                     body.append(line)
@@ -432,14 +367,6 @@ def split_heredocs(script: str) -> HeredocSplit:
 
 
 def _scan_script(script: str) -> tuple[str, str]:
-    """``(separated, substitutable)`` views of ``script`` from one quote-aware pass.
-
-    ``separated`` turns unquoted newlines into ``;`` so a quoted string spanning lines
-    stays whole when lexed, and drops comments (a ``#`` that starts a word runs to the
-    end of its line, not of the script). ``substitutable`` blanks single-quoted text and
-    escaped ``$``/backticks, where ``$(...)`` is literal. Constructs this screen cannot
-    judge (heredocs, ``$'...'``) raise ``UnscreenableScript`` so the call fails closed.
-    """
     sep: list[str] = []
     sub: list[str] = []
     quote = ""
@@ -460,12 +387,11 @@ def _scan_script(script: str) -> tuple[str, str]:
                 sub.append(" ")
             else:
                 sep.extend((ch, nxt))
-                # An escaped ``$`` or backtick is literal, not a substitution.
                 sub.extend((" ", " ") if nxt in "$`" else (ch, nxt))
             word_start = False
             i += 1
         elif not quote and ch == "#" and word_start:
-            i = _line_end(script, i)  # the newline itself still separates commands
+            i = _line_end(script, i)
             continue
         elif not quote and ch == "$" and script[i + 1 : i + 2] == "'":
             raise UnscreenableScript("ANSI-C $'...' quoting")
@@ -491,7 +417,6 @@ def _scan_script(script: str) -> tuple[str, str]:
 
 
 def _closing_paren(text: str, start: int) -> int:
-    """Index of the ``)`` closing a ``(`` just before ``start``; quotes inside are honoured."""
     depth = 1
     quote = ""
     i = start
@@ -519,12 +444,6 @@ def _closing_paren(text: str, start: int) -> int:
 
 
 def _command_substitutions(text: str) -> list[str]:
-    """The commands in ``$(...)`` (balanced, so ``$( (rm x) )`` counts) and backticks.
-
-    ``$((...))`` arithmetic is searched for substitutions but not run as a command.
-    An unbalanced ``$(`` or backtick, or a ``case`` inside ``$(...)``, raises
-    ``UnscreenableScript``.
-    """
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -537,7 +456,7 @@ def _command_substitutions(text: str) -> list[str]:
                 and inner[-1] == ")"
                 and _closing_paren(inner, 1) == len(inner) - 1
             ):
-                out.extend(_command_substitutions(inner[1:-1]))  # ``$((1 + 2))``
+                out.extend(_command_substitutions(inner[1:-1]))
             elif _CASE_WORD_RE.search(inner):
                 raise UnscreenableScript("case inside a command substitution")
             else:
@@ -555,10 +474,6 @@ def _command_substitutions(text: str) -> list[str]:
 
 
 def _expanded_substitutions(body: str) -> list[str]:
-    """``$(...)`` / backtick commands bash runs in an unquoted heredoc body.
-
-    Quotes do not quote inside a heredoc; only ``\\$``, ``\\``` and ``\\\\`` are escapes.
-    """
     return _command_substitutions(re.sub(r"\\[$`\\]", "  ", body))
 
 
@@ -574,13 +489,6 @@ def _is_pipe(token: str) -> bool:
 
 
 def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) -> list[str]:
-    """Return each simple command in ``script`` as its own normalized line.
-
-    With ``io`` (filled in place), heredocs are cut out instead of failing closed:
-    a body read by a shell is split as a script of its own, every other body,
-    here-string, ``< file`` and pipe is recorded in ``io.stdin`` for its reader,
-    and ``>`` targets in ``io.writes``.
-    """
     segments: list[str] = []
     split: HeredocSplit | None = None
     if io is not None:
@@ -594,46 +502,42 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
                 segments.extend(_split_shell_script(command, depth + 1, io))
     separated, substitutable = _scan_script(script)
     if depth < _MAX_SHELL_NESTING:
-        # ``$(...)`` and backticks run even inside double quotes.
         for command in _command_substitutions(substitutable):
             segments.extend(_split_shell_script(command, depth + 1, io))
     lexer = shlex.shlex(separated, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
-    lexer.commenters = ""  # ``_scan_script`` already dropped the real comments
+    lexer.commenters = ""
     try:
         tokens = list(lexer)
     except ValueError as exc:
         raise UnscreenableScript("unparseable quoting") from exc
     current: list[str] = []
-    fed: list[_Fed] = []  # what ``current`` reads on stdin
-    piped = False  # ``current`` reads the previous command's output (or an unknown fd)
-    # stdin reaches a compound command (``( bash ) <<EOF``, ``a | { b; c; }``), so
-    # it may reach any command inside it.
+    fed: list[_Fed] = []
+    piped = False
     group_stdin = False
     skip_target = ""
     for token in [*tokens, ";"]:
         if skip_target:
-            # Redirect target, not a command word.
             if skip_target == "<<<":
                 fed.append(_Fed(text=token, expands=True))
             else:
                 if ">" in skip_target and io is not None:
-                    io.writes.append(token)  # ``>``, ``>>``, and ``<>`` (read-write)
+                    io.writes.append(token)
                 if "<" in skip_target:
                     if skip_target.endswith("&"):
-                        piped = True  # ``<&3``: stdin from another descriptor
+                        piped = True
                     else:
-                        fed.append(_Fed(path=token))  # ``<`` and ``<>``
+                        fed.append(_Fed(path=token))
             skip_target = ""
             continue
         if token and all(ch in _SHELL_PUNCTUATION for ch in token):
             if ("<" in token or ">" in token) and not token.endswith("("):
                 if current and current[-1].isdigit():
-                    current.pop()  # fd prefix of ``2>&1``
+                    current.pop()
                 skip_target = token
                 continue
             if io is not None and "(" in token and (piped or _is_pipe(token)):
-                group_stdin = True  # ``a | ( b )``, ``a |( b )``
+                group_stdin = True
             if current or fed:
                 if io is not None and (
                     (fed and (not current or current[0] in _GROUP_CLOSERS))
@@ -653,8 +557,6 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
             else:
                 current.append(token)
     if group_stdin and io is not None:
-        # Every command seen may be the one reading it: a shell would run it unseen,
-        # and Python reading stdin cannot be screened.
         for owner in io.commands:
             if Path(owner[0]).name in _SHELL_BINARIES and _shell_reads_stdin(owner):
                 raise UnscreenableScript("stdin into a compound command that runs a shell")
@@ -663,7 +565,6 @@ def _split_shell_script(script: str, depth: int = 0, io: ShellIO | None = None) 
 
 
 def _shell_reads_stdin(argv: Sequence[str]) -> bool:
-    """``bash``, ``bash -s`` or ``bash -``: the shell runs whatever arrives on stdin."""
     if shell_script_arg(list(argv)) is not None:
         return False
     i = 1
@@ -681,7 +582,7 @@ def _shell_reads_stdin(argv: Sequence[str]) -> bool:
                 return True
             i += 1
             continue
-        return False  # a script file operand: stdin is data for it
+        return False
     return True
 
 
@@ -693,7 +594,6 @@ def _finish_command(
     *,
     piped: bool,
 ) -> list[str]:
-    """Lines for one simple command, plus whatever its stdin runs (shell) or feeds (others)."""
     lines = _command_lines(argv, depth, io) if argv else []
     if io is None:
         return lines
@@ -722,7 +622,6 @@ def _finish_command(
 
 
 def _strip_command_prefixes(argv: list[str]) -> list[str]:
-    """The command ``argv`` actually runs: keywords, ``VAR=x``, wrappers and ``""`` removed."""
     i = 0
     while i < len(argv):
         token = argv[i]
@@ -760,7 +659,6 @@ def _command_lines(argv: list[str], depth: int, io: ShellIO | None = None) -> li
     if inner and inner != argv:
         lines.append(shlex.join(inner))
     if inner and str(Path(inner[0]).parent) in _SYSTEM_BIN_DIRS:
-        # ``/bin/rm -rf x`` must meet the same ``^rm`` patterns as ``rm -rf x``.
         lines.append(shlex.join([Path(inner[0]).name, *inner[1:]]))
     nested = shell_script_arg(inner)
     if nested is not None:
@@ -775,7 +673,6 @@ def _command_lines(argv: list[str], depth: int, io: ShellIO | None = None) -> li
 
 
 def _find_exec_lines(argv: list[str], depth: int, io: ShellIO | None = None) -> list[str]:
-    """Commands run by ``find -exec|-execdir|-ok|-okdir <cmd> ;|+``."""
     lines: list[str] = []
     for i, arg in enumerate(argv):
         if arg in _FIND_EXEC_FLAGS:
@@ -790,7 +687,6 @@ def _find_exec_lines(argv: list[str], depth: int, io: ShellIO | None = None) -> 
 
 
 def shell_script_arg(argv: list[str]) -> str | None:
-    """Script text of ``bash|sh|zsh -c <script>``; ``None`` for any other argv."""
     if len(argv) < 3 or Path(argv[0]).name not in _SHELL_BINARIES:
         return None
     i = 1
@@ -808,16 +704,6 @@ def shell_script_arg(argv: list[str]) -> str | None:
 
 
 def shell_script_segments(args: dict[str, object], *, io: ShellIO | None = None) -> list[str]:
-    """The commands a ``run_command`` call really runs, one normalized line each.
-
-    The whole-call line from ``norm_run_command_line`` quotes a ``bash -c`` script
-    as a single token and keeps wrappers like ``env``/``timeout`` in front, so
-    line-anchored deny patterns never see the command that runs.
-
-    Pass ``io=ShellIO()`` to screen heredocs instead of refusing them; it is filled
-    with what each command reads on stdin and the files redirects write (see
-    :func:`_split_shell_script`).
-    """
     try:
         binary, rest = parse_run_command(args)
     except ValueError:
@@ -826,7 +712,6 @@ def shell_script_segments(args: dict[str, object], *, io: ShellIO | None = None)
 
 
 def heredoc_screening_enabled(ctx: TurnContext) -> bool:
-    """``wsp.python_screen`` also turns heredoc refusal into heredoc screening."""
     return ctx.config is not None and ctx.config.wsp.python_screen.enabled
 
 
@@ -837,7 +722,6 @@ def _needs_shell_wrapper(stripped: str, parts: list[str]) -> bool:
 
 
 def _argv_from_command_string(stripped: str) -> tuple[str, list[str]]:
-    """Parse a command string; wrap in ``bash -c`` when shell operators are present."""
     if not any(ch.isspace() for ch in stripped):
         parts = shlex.split(stripped, posix=True)
         if parts and _needs_shell_wrapper(stripped, parts):
@@ -852,15 +736,6 @@ def _argv_from_command_string(stripped: str) -> tuple[str, list[str]]:
 
 
 def parse_run_command(args: dict[str, Any]) -> tuple[str, list[str]]:
-    """Resolve ``run_command`` args to ``(binary, rest_of_argv)``.
-
-    Single source of truth for "what binary is this call actually about" —
-    used both here (to decide whether to ask) and by
-    ``CoreToolExecutor._tool_run_command`` (to decide what actually runs).
-    Keeping one implementation means the inspector's confirm prompt and the
-    executor's allowlist check can never resolve a call to two different
-    binaries.
-    """
     argv = coerce_run_command_argv(args.get("argv"))
     if argv:
         return argv[0], argv[1:]
@@ -891,7 +766,6 @@ def parse_run_command(args: dict[str, Any]) -> tuple[str, list[str]]:
 
 
 def load_command_tier_policy(path: Path) -> CommandTierPolicy:
-    """Load ``run_command`` allowlists and optional ``deny_patterns`` from policy YAML."""
     raw_bytes = path.read_bytes()
     try:
         data = yaml.safe_load(raw_bytes)
@@ -938,19 +812,6 @@ def load_command_tier_policy(path: Path) -> CommandTierPolicy:
 
 
 class CommandTierInspector:
-    """YAML policy: deny-regex preflight, then an allow/ask gate on the binary.
-
-    A binary in ``allowed_commands`` (or durably granted via ``grants.json``,
-    or granted "Allow once" earlier this turn) is allowed and the chain
-    continues — ``permissions.yaml`` can still ask/deny a finer-grained
-    pattern on top, unchanged from before this gate existed. A binary that is
-    none of those now asks (``confirm``) instead of silently falling through
-    to ``TerminalExecutor``, which would have hard-rejected it with no way for
-    the user to grant it. This mirrors how ``deny_patterns`` already
-    short-circuits the chain before ``permissions.yaml`` is even evaluated —
-    the same "position in the chain is authority" convention, not a new one.
-    """
-
     def __init__(self, tier_config_path: Path, *, grants_path: Path | None = None) -> None:
         self._path = tier_config_path
         self._policy = load_command_tier_policy(tier_config_path)
@@ -981,7 +842,6 @@ class CommandTierInspector:
         return binary in ctx.turn_command_grants
 
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
-        """Deny on ``deny_patterns``; else ask for a binary outside every allowlist."""
         if call.name != "run_command":
             return Decision(kind="allow")
 
@@ -1019,11 +879,6 @@ class CommandTierInspector:
         try:
             binary, _rest = parse_run_command(call.args)
         except ValueError:
-            # norm_run_command_line succeeded above, so this call shape is
-            # coherent; treat a parse mismatch here as non-fatal and let the
-            # rest of the chain (and TerminalExecutor's own validation) judge
-            # it, rather than denying a call the deny-regex preflight already
-            # accepted.
             return Decision(kind="allow")
 
         if self._binary_allowed(binary, ctx):
@@ -1038,8 +893,6 @@ class CommandTierInspector:
 
 
 class RulesInspector:
-    """Blocks tool calls whose serialized arguments contain any denied substring."""
-
     def __init__(self, denied_patterns: list[str]) -> None:
         self.denied_patterns = denied_patterns
 

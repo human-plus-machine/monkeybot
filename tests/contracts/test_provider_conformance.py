@@ -1,5 +1,3 @@
-"""Provider adapter contracts T1-PROV-01..10. No network."""
-
 from __future__ import annotations
 
 import base64
@@ -255,9 +253,6 @@ def _plain(value: object) -> object:
     return value
 
 
-# --- T1-PROV-01 -----------------------------------------------------------
-
-
 async def _assert_openai(messages: list[Message]) -> None:
     system, wired = await messages_to_openai(messages)
     thinking = _thinking(messages)
@@ -380,9 +375,6 @@ async def test_converter_conformance(adapter: str) -> None:
         _assert_gemini(messages)
     else:
         _assert_converse(messages)
-
-
-# --- T1-PROV-02 -----------------------------------------------------------
 
 
 _FRAGMENTS = [
@@ -518,9 +510,6 @@ async def test_tool_arg_fragment_conformance(adapter: str, fragments: list[str])
     )
     got = await _fragment_result(adapter, fragments)
     assert got == expected
-
-
-# --- T1-PROV-03 -----------------------------------------------------------
 
 
 async def _order_events(adapter: str) -> list[Any]:
@@ -685,9 +674,6 @@ async def test_stream_order_contract(adapter: str) -> None:
     assert _kinds(events) == _STREAM_ORDER
 
 
-# --- T1-PROV-04 -----------------------------------------------------------
-
-
 async def _usage_events(adapter: str, *, zero: bool, omit: bool = False) -> list[UsageEvent]:
     if adapter == "openai":
         chunk = _usage_chunk(0, 0, cached=0) if zero else _usage_chunk(100, 5, cached=40)
@@ -831,9 +817,6 @@ async def test_usage_semantics(adapter: str) -> None:
     assert usage.output_tokens == 4
 
 
-# --- T1-PROV-05 -----------------------------------------------------------
-
-
 class _YieldThenRaise:
     def __init__(self, chunks: list[Any], exc: BaseException) -> None:
         self.chunks = chunks
@@ -969,9 +952,6 @@ async def test_error_mapping_table(row: dict[str, Any], monkeypatch: pytest.Monk
         assert "image omitted" in second
 
 
-# --- T1-PROV-06 -----------------------------------------------------------
-
-
 def _sampling_client(seen: list[dict[str, Any]], *, fail_before_content: bool) -> Any:
     blames = ("temperature: unsupported", "thinking: unsupported", "output_config: unsupported")
 
@@ -1043,9 +1023,6 @@ async def test_sampling_no_retry_after_content() -> None:
     assert "temperature" in seen[0]
     assert "thinking" in seen[0]
     assert "output_config" in seen[0]
-
-
-# --- T1-PROV-07 -----------------------------------------------------------
 
 
 async def _refusing_count(*_args: Any, **_kwargs: Any) -> int:
@@ -1137,9 +1114,6 @@ async def test_compat_token_count_uses_tiktoken(
     assert seen == [model]
     assert real(model).name == "cl100k_base"
     assert counted == direct
-
-
-# --- T1-PROV-08 -----------------------------------------------------------
 
 
 async def _cache_observation(
@@ -1297,9 +1271,6 @@ async def test_cache_hints(adapter: str, retention: str, monkeypatch: pytest.Mon
         assert observed["session_affinity"] is None
 
 
-# --- T1-PROV-09 -----------------------------------------------------------
-
-
 @pytest.mark.case("T1-PROV-09")
 @pytest.mark.parametrize(
     ("name", "env", "factory"),
@@ -1352,9 +1323,6 @@ async def test_compat_providers_stream(
         )
     ]
     assert isinstance(events[-1], Done)
-
-
-# --- T1-PROV-10 -----------------------------------------------------------
 
 
 @pytest.mark.case("T1-PROV-10")

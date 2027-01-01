@@ -1,5 +1,3 @@
-"""T1-CTX-04: PlanContextHook volatile PRE_TURN summary injection and optional unchecked gating."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -57,7 +55,6 @@ async def test_plan_context_hook_unchecked_gate_behavior(tmp_path: Path) -> None
         max_rejections=1,
     ).register(mgr)
 
-    # Read-only mode (even with writable_paths carve-out) skips the completion gate
     ro_ctx = dataclasses.replace(
         _ctx(workspace_root=ws),
         tool_scope=ToolScope(mode="read_only", writable_paths=(".monkeybot/plans/**/*.md",)),
@@ -77,7 +74,6 @@ async def test_plan_context_hook_unchecked_gate_behavior(tmp_path: Path) -> None
     assert ro_before.hold_assistant_text is False
     assert ro_final.reject_final_answer is None
 
-    # verification_gate_override=False also skips gate
     override_ctx = dataclasses.replace(
         _ctx(workspace_root=ws), tool_scope=ALL_TOOLS, verification_gate_override=False
     )
@@ -91,7 +87,6 @@ async def test_plan_context_hook_unchecked_gate_behavior(tmp_path: Path) -> None
     await mgr.fire(ov_final)
     assert ov_final.reject_final_answer is None
 
-    # Agent mode with unchecked item holds & rejects once, then allows second final answer
     rw_ctx = dataclasses.replace(_ctx(workspace_root=ws), tool_scope=ALL_TOOLS)
     before = HookPayload(
         event=HookEvent.BEFORE_PROVIDER_REQUEST, thread_id="t1", request_id="r3", ctx=rw_ctx
@@ -120,7 +115,6 @@ async def test_plan_context_hook_unchecked_gate_behavior(tmp_path: Path) -> None
     await mgr.fire(second_final)
     assert second_final.reject_final_answer is None
 
-    # New USER_MESSAGE resets budget
     await mgr.fire(
         HookPayload(event=HookEvent.USER_MESSAGE, thread_id="t1", request_id="r5", ctx=rw_ctx)
     )

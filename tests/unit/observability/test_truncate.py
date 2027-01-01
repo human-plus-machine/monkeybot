@@ -1,5 +1,3 @@
-"""Tests for span attribute truncation."""
-
 from __future__ import annotations
 
 from monkeybot.observability.spans import truncate

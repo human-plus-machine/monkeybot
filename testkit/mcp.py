@@ -1,5 +1,3 @@
-"""MCP doubles shared by tool-executor and context tests."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -70,8 +68,6 @@ class NoMCP:
 
 
 class TraceNoMCP:
-    """Looser ``_NoMCP`` from the subagent-trace tests. Not merged with ``NoMCP`` (D7)."""
-
     async def connect(self, *_a: object, **_k: object) -> list[object]:
         return []
 
@@ -110,8 +106,6 @@ class TraceNoMCP:
 
 
 class FakeMCPClient:
-    """Test double implementing :class:`~monkeybot.core.mcp.ports_mcp.MCPClientPort`."""
-
     def __init__(self, tools: list[ToolDef]) -> None:
         self._tools = tools
 

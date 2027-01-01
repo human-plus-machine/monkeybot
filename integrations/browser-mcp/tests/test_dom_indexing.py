@@ -1,10 +1,3 @@
-"""Tests for browser_mcp.dom_indexing (indexed DOM interaction glue).
-
-These test the Python-side wiring (asset loading, chunked injection, expression
-building) against a fake `helpers.js`, not real DOM behavior -- the vendored JS
-itself is exercised by hand against a live browser.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,12 +16,6 @@ def _reset_registry() -> None:
 
 
 def _fake_helpers(*, present: bool = False, tree: dict | None = None):
-    """Simulate helpers.js for inject + getTree.
-
-    First presence probe returns ``present``. After chunked inject, subsequent
-    ``!!window.__bmcp`` probes return True. ``getTree`` returns ``tree``.
-    No ``cdp`` / ``add_init_script`` so hasattr checks take the chunked path.
-    """
     state = {"injected": present}
 
     def js(expression: str):
@@ -111,7 +98,6 @@ def test_assets_load_and_are_nonempty() -> None:
 
 
 def test_driver_source_exceeds_single_ipc_safe_chunk() -> None:
-    """Regression: a single helpers.js(full_script) blows the 64 KiB IPC line limit."""
     assert len(dom_indexing._DRIVER_SOURCE) > dom_indexing._INJECT_CHUNK_CHARS
 
 
@@ -153,7 +139,6 @@ def test_get_elements_chunk_injects_then_calls_getTree() -> None:
     assert any(e.startswith("window.__bmcpChunks.push(") for e in exprs)
     assert any("atob(window.__bmcpChunks.join" in e for e in exprs)
     assert _get_tree_payload(exprs)["viewportOnly"] is True
-    # No single call should carry the full ~60KB source.
     assert all(len(e) < 40_000 for e in exprs)
     assert result["tree"] == "[0]<button>Go</button>"
     assert result["elementCount"] == 1
@@ -240,7 +225,7 @@ def test_select_option_escapes_and_passes_arguments() -> None:
     result = dom_indexing.select_option(helpers, 7, 'Option "A"')
     (expression,), _ = helpers.js.call_args
     assert "window.__bmcp.selectOption(7" in expression
-    assert '\\"A\\"' in expression  # json.dumps escapes embedded quotes
+    assert '\\"A\\"' in expression
     assert result is True
 
 
@@ -273,7 +258,7 @@ def test_register_driver_issues_chunk_plus_join_cdp_calls() -> None:
         assert len(source) < 60_000
         assert "if (window.__bmcp) return;" in source
         assert source.strip().startswith("(function(){")
-    assert helpers.js.call_count >= 2  # current-document inject
+    assert helpers.js.call_count >= 2
 
 
 def test_register_driver_is_once_per_target() -> None:

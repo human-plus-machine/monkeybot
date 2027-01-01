@@ -1,5 +1,3 @@
-"""In-app CDP preference + daemon bounce for Monkeyapp's embedded Chromium."""
-
 from __future__ import annotations
 
 import inspect
@@ -36,7 +34,6 @@ def _reset_bh_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 
 
 def _install_fake_harness(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
-    """Stub ``browser_harness`` so ``from browser_harness import admin, helpers`` works."""
     admin = MagicMock()
     helpers = MagicMock()
     mod = ModuleType("browser_harness")
@@ -49,7 +46,6 @@ def _install_fake_harness(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, M
 def test_apply_in_app_cdp_url_prefers_file_over_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Stale mcp.json-baked ports must not win over Monkeyapp's live bridge file."""
     cdp_file = tmp_path / "in-app-cdp-url"
     cdp_file.write_text("http://127.0.0.1:9333", encoding="utf-8")
     monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", cdp_file)
@@ -115,7 +111,6 @@ def test_apply_in_app_cdp_url_replaces_empty_query_token(
 def test_apply_in_app_cdp_url_query_token_wins_over_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Spaces writes the URL file (with the fresh query token) before the token file."""
     cdp_file = tmp_path / "in-app-cdp-url"
     cdp_file.write_text(
         "ws://127.0.0.1:9333/devtools/browser/monkeybot?token=from-url",
@@ -192,7 +187,6 @@ def test_run_headers_default_label_is_chat(monkeypatch: pytest.MonkeyPatch) -> N
 def test_apply_in_app_cdp_url_ignores_stale_token_without_url_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A leftover token file must not rewrite operator CDP env."""
     monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", tmp_path / "in-app-cdp-url")
     (tmp_path / "in-app-cdp-token").write_text("secret-token", encoding="utf-8")
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9222")
@@ -278,10 +272,6 @@ def test_apply_in_app_cdp_url_missing_file_is_silent(
 def test_apply_in_app_cdp_url_clears_env_once_in_app_file_disappears(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Monkeyapp closes -> file goes away -> must not fall back to the dead port
-
-    it wrote into env on a previous call (that's the exact stale-endpoint bug
-    this module exists to avoid)."""
     cdp_file = tmp_path / "in-app-cdp-url"
     cdp_file.write_text("http://127.0.0.1:9333", encoding="utf-8")
     monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", cdp_file)
@@ -300,9 +290,6 @@ def test_apply_in_app_cdp_url_clears_env_once_in_app_file_disappears(
 def test_apply_in_app_cdp_url_preserves_operator_env_once_in_app_file_disappears(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An operator-supplied BU_CDP_URL (self-hosted headless / Browser Use Cloud,
-    see docs/browser-mcp.md) must never be cleared just because it's later
-    shadowed by an in-app file that then disappears."""
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9222")
     cdp_file = tmp_path / "in-app-cdp-url"
     cdp_file.write_text("http://127.0.0.1:9333", encoding="utf-8")
@@ -312,10 +299,6 @@ def test_apply_in_app_cdp_url_preserves_operator_env_once_in_app_file_disappears
 
     cdp_file.unlink()
 
-    # Operator env was overwritten by the in-app value while the file existed,
-    # so once the file is gone there is no way to recover the original
-    # "http://127.0.0.1:9222" -- only that env vars aren't left pointing at
-    # the dead in-app port.
     assert in_app_cdp._apply_in_app_cdp_url() is None
     assert "BU_CDP_URL" not in os.environ
 
@@ -325,7 +308,6 @@ def test_apply_in_app_cdp_url_logs_oserror(
 ) -> None:
     blocked = tmp_path / "blocked-dir"
     blocked.mkdir()
-    # Point at a directory so read_text raises IsADirectoryError (OSError subclass).
     monkeypatch.setattr(in_app_cdp, "_IN_APP_CDP_URL_FILE", blocked)
 
     with caplog.at_level(logging.WARNING, logger="browser_mcp.in_app_cdp"):
@@ -352,10 +334,6 @@ def test_apply_in_app_cdp_url_logs_token_oserror(
 def test_browser_harness_bounces_alive_daemon_when_cdp_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CDP set + external daemon alive (local Chrome) must restart before ensure.
-
-    Regression: previously called nonexistent admin.daemon_browser_kind().
-    """
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9333")
     admin, helpers = _install_fake_harness(monkeypatch)
     admin.daemon_alive.return_value = True
@@ -465,7 +443,6 @@ def test_tool_redacts_token_in_restart_daemon_error(
 def test_tool_redacts_token_raised_after_daemon_is_bound(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The daemon can hand back a tokenized endpoint long after ensure_daemon()."""
     monkeypatch.setenv("BU_CDP_WS", "ws://127.0.0.1:9333/devtools/browser/monkeybot?token=secret")
     admin, helpers = _install_fake_harness(monkeypatch)
     admin.daemon_alive.return_value = False
@@ -482,7 +459,6 @@ def test_tool_redacts_token_raised_after_daemon_is_bound(
 
 
 def test_every_registered_tool_is_wrapped_for_redaction() -> None:
-    """New tools must not be able to opt out of redaction by forgetting a decorator."""
     unwrapped = [
         name
         for name, obj in vars(server).items()
@@ -494,7 +470,6 @@ def test_every_registered_tool_is_wrapped_for_redaction() -> None:
 
 
 def test_public_tool_preserves_tool_schema() -> None:
-    """FastMCP builds the arg schema from the signature, so wrapping must be transparent."""
     sig = inspect.signature(server.browser_login)
     assert list(sig.parameters) == ["username", "expected_origin"]
     assert server.browser_login.__name__ == "browser_login"
@@ -503,7 +478,6 @@ def test_public_tool_preserves_tool_schema() -> None:
 
 
 def test_loopback_opener_ignores_http_proxy() -> None:
-    """Empty ProxyHandler({}) suppresses urllib's default env-based proxy handler."""
     assert not any(isinstance(h, ProxyHandler) for h in login._LOOPBACK_OPENER.handlers)
 
 
@@ -572,7 +546,6 @@ def test_browser_login_tool_returns_json_without_password(
 def test_sealed_login_returns_origin_the_bridge_acted_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The agent drives tabs by CDP session, so it needs the origin to verify."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
 
     def fake_open(req: Request, timeout: object = None) -> _FakeHttpResponse:
@@ -657,7 +630,6 @@ def test_sealed_login_omits_run_headers_without_run_id(
 def test_sealed_login_surfaces_origin_mismatch_with_actual_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A mismatch must stay verbatim, not collapse to the generic 'login failed'."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps(
         {
@@ -684,7 +656,6 @@ def test_sealed_login_surfaces_origin_mismatch_with_actual_origin(
 def test_sealed_login_fails_when_bridge_cannot_verify_expected_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An older Spaces build drops expectedOrigin — never report that as verified."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
 
     def fake_open(req: Request, timeout: object = None) -> _FakeHttpResponse:
@@ -769,7 +740,6 @@ def test_sealed_login_maps_unknown_errors(tmp_path: Path, monkeypatch: pytest.Mo
 def test_sealed_login_reads_allowlisted_error_from_http_400(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Spaces returns HTTP 400 with a JSON body for every failed login."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps(
         {
@@ -878,7 +848,6 @@ def test_sealed_login_keeps_allowlisted_bridge_error(
 def test_sealed_login_passes_through_needs_attention(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A failed-closed scrub must reach the agent verbatim, not as 'login failed'."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps(
         {
@@ -909,7 +878,6 @@ def test_sealed_login_passes_through_needs_attention(
 def test_sealed_login_passes_through_grant_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str
 ) -> None:
-    """The grant-flow error strings must reach the agent verbatim."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps({"ok": False, "loggedIn": False, "error": error}).encode("utf-8")
 
@@ -959,7 +927,6 @@ def test_sealed_login_passes_through_known_mfa_values(
 def test_sealed_login_drops_unknown_mfa_value(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An allowlist, not a passthrough: an unrecognized mfa value must not reach the agent."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
 
     def fake_open(req: Request, timeout: object = None) -> _FakeHttpResponse:
@@ -1024,12 +991,6 @@ def test_in_app_http_origin_keeps_https_for_wss() -> None:
         login._in_app_http_origin("wss://127.0.0.1:9333/devtools/browser/monkeybot")
         == "https://127.0.0.1:9333"
     )
-
-
-# --- Phase 4.4 (passkeys) — UNVERIFIED against a live browser -------------
-# These only cover the bridge-request/response plumbing on the monkeybot
-# side (mirroring the _sealed_login tests above), not the WebAuthn CDP
-# mechanics in Spaces itself. See docs/credential-broker.md there.
 
 
 def test_sealed_passkey_posts_bearer_and_strips_secrets(
@@ -1149,8 +1110,6 @@ def test_sealed_passkey_reads_allowlisted_error_from_http_400(
 def test_sealed_passkey_passes_through_grant_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Passkey shares the login grant check; a stale grant must read as 'grant
-    expired', not collapse to 'login failed' and prompt a pointless retry."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps({"ok": False, "loggedIn": False, "error": "grant expired"}).encode("utf-8")
 
@@ -1169,7 +1128,6 @@ def test_sealed_passkey_passes_through_grant_expired(
 def test_sealed_passkey_drops_unallowlisted_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An error string not in the passkey allowlist (e.g. a password-only one) is not leaked."""
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps(
         {"ok": False, "loggedIn": False, "error": "this password is not allowed for agent use"}

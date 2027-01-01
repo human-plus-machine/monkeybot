@@ -1,5 +1,3 @@
-"""Content-aware shaping for large tool outputs (no ML, pure Python)."""
-
 from __future__ import annotations
 
 import json
@@ -63,7 +61,6 @@ def max_array_items_from_env() -> int:
 
 
 def classify_content(text: str, *, tool_name: str, hint: str | None = None) -> ContentType:
-    """Route tool text to a shaper category."""
     if hint and hint != "auto":
         return hint  # type: ignore[return-value]
 
@@ -232,7 +229,6 @@ def _shape_json_value(value: Any, *, max_array_items: int, depth: int = 0) -> An
 
 
 def shape_json_value(value: Any, *, max_array_items: int | None) -> Any:
-    """Shape an already-parsed JSON value (no re-parse)."""
     cap = max_array_items if max_array_items is not None else max_array_items_from_env()
     return _shape_json_value(value, max_array_items=cap)
 
@@ -247,7 +243,6 @@ def shape_json(text: str, *, max_array_items: int | None) -> str:
 
 
 def exceeds_tool_output_budget(text: str, *, tool_name: str, budget: ToolOutputBudget) -> bool:
-    """True when source text exceeds configured per-tool caps (safe to shape at append)."""
     if not text.strip():
         return False
     lines = text.splitlines()
@@ -278,7 +273,6 @@ def shape_tool_text(
     budget: ToolOutputBudget | None,
     pressure_tier: ContextPressureTier | None = None,
 ) -> str:
-    """Apply content-aware shaping when policy or context pressure warrants it."""
     if not text or not text.strip():
         return text
 
@@ -316,11 +310,6 @@ def shape_messages_tool_results(
     protect_recent: int,
     pressure_tier: ContextPressureTier | None,
 ) -> list[Message]:
-    """Shape tool results in older history rows when context pressure is elevated.
-
-    The most recent ``protect_recent`` messages are left untouched so the model
-    always sees fresh tool output verbatim.
-    """
     if pressure_tier not in ("moderate", "aggressive"):
         return list(messages)
     cutoff = max(0, len(messages) - protect_recent)

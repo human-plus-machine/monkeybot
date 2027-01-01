@@ -1,5 +1,3 @@
-"""Durable markdown checklist plan parser and workspace store."""
-
 from __future__ import annotations
 
 import re
@@ -16,8 +14,6 @@ _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 @dataclass(frozen=True)
 class PlanItem:
-    """Single checkbox task parsed from a markdown plan file."""
-
     index: int
     checked: bool
     text: str
@@ -26,8 +22,6 @@ class PlanItem:
 
 @dataclass(frozen=True)
 class PlanSummary:
-    """Summary of one workspace markdown plan file."""
-
     path: str
     title: str
     total: int
@@ -38,7 +32,6 @@ class PlanSummary:
 
 
 def parse_plan_markdown(text: str) -> list[PlanItem]:
-    """Parse GFM task list items (`- [ ]` / `- [x]`), ignoring fenced code blocks."""
     items: list[PlanItem] = []
     in_fence = False
     fence_char = ""
@@ -103,8 +96,6 @@ def _normalize_relative(raw: str) -> str | None:
 
 
 class PlanStore:
-    """Reads durable markdown plans under ``workspace_root/<plans_dir>``."""
-
     def __init__(self, workspace_root: Path, plans_dir: str = ".monkeybot/plans") -> None:
         self._ws_root = workspace_root.resolve()
         norm_dir = _normalize_relative(plans_dir)
@@ -153,7 +144,6 @@ class PlanStore:
         )
 
     def list_plans(self) -> list[PlanSummary]:
-        """Return all valid markdown plans under ``plans_root``, newest first."""
         if not self._plans_root.is_dir():
             return []
         summaries: list[PlanSummary] = []
@@ -165,7 +155,6 @@ class PlanStore:
         return summaries
 
     def get_plan(self, rel_path: str) -> PlanSummary | None:
-        """Resolve one plan file safely under ``plans_root`` and return its summary."""
         norm = _normalize_relative(rel_path)
         if norm is None:
             return None
@@ -177,7 +166,6 @@ class PlanStore:
         return self._summarize_file(candidate)
 
     def get_active_plan(self, explicit_path: str | None = None) -> PlanSummary | None:
-        """Return explicitly selected plan, else most recently modified plan with unchecked items."""
         if explicit_path:
             return self.get_plan(explicit_path)
         for plan in self.list_plans():
@@ -187,7 +175,6 @@ class PlanStore:
 
     @staticmethod
     def format_prompt_summary(plan: PlanSummary, *, max_chars: int = 600) -> str:
-        """Format a bounded single-note summary for the volatile prompt tail."""
         header = f"Active plan: `{plan.path}` ({plan.done}/{plan.total} done)."
         if plan.next_item is not None:
             body = (

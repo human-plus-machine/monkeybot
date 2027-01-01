@@ -1,5 +1,3 @@
-"""In-app Electron CDP URL/token resolution and public error rewriting."""
-
 from __future__ import annotations
 
 import logging
@@ -14,20 +12,11 @@ from browser_mcp import chat_scope
 
 logger = logging.getLogger(__name__)
 
-# Written by Monkeyapp when the in-app Electron CDP bridge is live. Prefer this over
-# auto-discovering the user's desktop Chrome (which wins when BU_CDP_URL is empty/stale).
 _IN_APP_CDP_URL_FILE = Path.home() / ".monkeybot" / "runtime" / "in-app-cdp-url"
 
-# True when the last _apply_in_app_cdp_url() call set BU_CDP_URL/WS from the in-app file
-# (as opposed to an operator-supplied env var). Lets us clear that self-set value when the
-# file goes away, instead of falling back to a port we wrote from a now-stale file read.
 _env_set_from_in_app_file = False
-# Serializes BU_CDP_* writes. Re-entrant because ``_apply`` calls ``_bind``.
 _env_lock = threading.RLock()
 
-# Matches monkeyapp BROWSER_TARGET_ID ('monkeybot'). The Spaces upgrade handler
-# accepts any /devtools/browser/* path, so this only has to stay in sync for the
-# URL we advertise, not for routing.
 _IN_APP_BROWSER_WS_PATH = "/devtools/browser/monkeybot"
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _IN_APP_CDP_REJECTED = (
@@ -96,8 +85,6 @@ def _with_query_token(url: str, token: str | None) -> str:
 
 
 def _run_id() -> str | None:
-    """Credential-grant scope: a run_id for routines/queue tasks, else the
-    interactive gateway session key. Set by Monkeyapp on gateway spawn."""
     value = (os.environ.get("MONKEYBOT_RUN_ID") or "").strip()
     return value or None
 
@@ -108,7 +95,6 @@ def _run_label() -> str:
 
 
 def _active_thread_id() -> str | None:
-    """Thread id of the chat bound on this thread, if the in-app bridge is in use."""
     from browser_mcp import chat_context
 
     ctx = chat_context.current_context.get()
@@ -118,7 +104,6 @@ def _active_thread_id() -> str | None:
 
 
 def _run_headers() -> dict[str, str]:
-    """Headers identifying this run and chat to the in-app bridge's login endpoints."""
     headers: dict[str, str] = {}
     run_id = _run_id()
     if run_id:
@@ -146,11 +131,6 @@ def _with_run_param(url: str, run_id: str | None) -> str:
 
 
 def daemon_cdp_endpoint(thread_id: str | None) -> str | None:
-    """CDP URL for one chat's daemon.
-
-    The process-wide env stays free of ``chat=`` so two chats cannot overwrite
-    each other's endpoint. The daemon receives this URL in its own env.
-    """
     base = _apply_in_app_cdp_url()
     if not base or not _env_set_from_in_app_file:
         return base
@@ -158,14 +138,6 @@ def daemon_cdp_endpoint(thread_id: str | None) -> str | None:
 
 
 def _in_app_ws_url(url: str, token: str | None) -> str:
-    """browser-harness treats HTTP 403 as Chrome's Allow-debugging popup.
-
-    The in-app bridge requires a bearer/query token on every request, including
-    ``/json/version``. Point the daemon at the tokenized WebSocket URL so it
-    never does that unauthenticated HTTP probe. The local token is only ever
-    attached to a loopback URL. A query token already on the published URL
-    wins over a leftover token file — Spaces writes the URL first.
-    """
     parsed = urlparse(url)
     if not _is_loopback_host(parsed.hostname):
         return url
@@ -179,7 +151,6 @@ def _in_app_ws_url(url: str, token: str | None) -> str:
 
 
 def _redact_cdp_token(message: str) -> str:
-    """Strip query tokens so harness log tails cannot leak into agent transcripts."""
     return _TOKEN_QUERY_RE.sub(r"\1[redacted]", message)
 
 
@@ -208,25 +179,14 @@ def _looks_like_in_app_cdp_rejection(message: str) -> bool:
 
 
 def _raise_rewritten_in_app_cdp_error(exc: BaseException) -> None:
-    """Replace Chrome-popup copy when a 403 actually came from Spaces.
-
-    Only rewrite when the in-app URL file is published (or we just bound it).
-    A leftover token file is not evidence the bridge is live.
-    """
     if not _looks_like_in_app_cdp_rejection(str(exc)):
         return
     if not (_read_in_app_cdp_file() or _env_set_from_in_app_file):
         return
-    # Drop the cause chain so a tokenized WS URL in the original message
-    # cannot leak into the agent transcript.
     raise RuntimeError(_IN_APP_CDP_REJECTED) from None
 
 
 def _reraise_public_harness_error(exc: BaseException) -> NoReturn:
-    """Rewrite in-app 403s and strip query tokens before they reach the agent.
-
-    Call only from an ``except`` block. Unchanged messages are re-raised as-is.
-    """
     _raise_rewritten_in_app_cdp_error(exc)
     message = _redact_cdp_token(str(exc))
     if message != str(exc):
@@ -235,26 +195,6 @@ def _reraise_public_harness_error(exc: BaseException) -> NoReturn:
 
 
 def _apply_in_app_cdp_url() -> str | None:
-    """Ensure BU_CDP_URL/WS points at Monkeyapp's bridge when one is published.
-
-    The body runs under ``_env_lock``. Callers on the same thread must not
-    already hold it; ``daemon_cdp_endpoint`` calls this only after the outer
-    ``browser_harness`` apply has returned.
-
-    Prefers the in-app runtime file over process env: mcp.json often bakes a
-    concrete ``http://127.0.0.1:PORT`` from a previous launch, and that port is
-    dead after restart (WinError 10061 / connection refused). The file is
-    rewritten every time Electron's CDP bridge comes up.
-
-    When the file disappears (Monkeyapp closed) after having supplied the
-    active endpoint, the env var we set from it is cleared rather than left in
-    place -- otherwise the next call would fall back to that same self-set,
-    now-dead port, reintroducing the stale-endpoint bug this function exists
-    to avoid. Operator-supplied env vars (self-hosted headless Chrome, Browser
-    Use Cloud -- see docs/browser-mcp.md) are never touched by this path.
-
-    Returns the explicit CDP endpoint in use (file or env), or None.
-    """
     with _env_lock:
         return _apply_in_app_cdp_url_locked()
 

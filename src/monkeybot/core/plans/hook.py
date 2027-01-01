@@ -1,5 +1,3 @@
-"""Lifecycle hook injecting durable plan progress into volatile notes and optional completion gating."""
-
 from __future__ import annotations
 
 import logging
@@ -18,15 +16,12 @@ _THREAD_STATE_CAP = 256
 
 
 class PlanContextHook:
-    """Injects active plan progress via ``PRE_TURN`` and optionally gates unchecked completion."""
-
     def __init__(self, config: PlansConfig, *, max_rejections: int = 1) -> None:
         self._config = config
         self._max_rejections = max(0, max_rejections)
         self._rejections_by_thread: OrderedDict[str, int] = OrderedDict()
 
     def register(self, manager: HookManager) -> None:
-        """Register enabled plan hooks on ``manager``."""
         if self._config.inject_active_summary:
             manager.register(HookEvent.PRE_TURN, self.on_pre_turn)
         if self._config.gate_unchecked_on_complete:

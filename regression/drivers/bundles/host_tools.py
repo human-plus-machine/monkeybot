@@ -1,5 +1,3 @@
-"""Attachment store, fake web search, and computer tools for a real executor."""
-
 from __future__ import annotations
 
 import os
@@ -25,11 +23,6 @@ _HUGE_TRASH_ITEMS = 10_001
 
 
 def _web_search_tool(ctx: RunCtx) -> WebSearchTool | None:
-    """Install the backend the scenario names. Unset stays off.
-
-    ``fake`` is harness-only. ``build_backend`` does not know that name, and
-    a real backend would not return the titles these cases assert.
-    """
     name = ctx.env.get("WEB_SEARCH_BACKEND", "").strip().lower()
     if not name or name == "none":
         return None
@@ -42,12 +35,6 @@ def _web_search_tool(ctx: RunCtx) -> WebSearchTool | None:
 
 
 def _plant_huge_trash_tree(workspace: Path) -> Path:
-    """A home-directory tree large enough for ``check_trashable``.
-
-    ``computer_trash`` only counts items under the user's home. The scenario
-    path is ``{workspace}/huge``; that directory is a symlink to this tree so
-    the resolved path is inside home and the count still runs.
-    """
     root = Path.home() / "Downloads" / f"mb-p1-17-comp06-{os.getpid()}"
     if root.exists():
         shutil.rmtree(root)

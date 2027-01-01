@@ -1,5 +1,3 @@
-"""Dirty-repo fixture and the git context hooks."""
-
 from __future__ import annotations
 
 import subprocess
@@ -52,13 +50,6 @@ def _prepare_git_context(
     env: dict[str, str],
     hook_names: Sequence[str],
 ) -> None:
-    """Build repos the git-context hook will read, then drop the fixture env key.
-
-    ``MB_LOOP_GIT_FIXTURE=dirty`` is a dirty workspace repo. A ``GIT_DIR`` that
-    still contains ``{workspace}`` is a decoy under ``other/`` plus a different
-    dirty workspace repo. Both are created with git's repo env stripped, before
-    the scenario env is pushed, so setup itself is not retargeted.
-    """
     if "git_context" not in hook_names or workspace is None:
         env.pop(_GIT_FIXTURE_ENV, None)
         return

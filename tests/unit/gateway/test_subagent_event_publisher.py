@@ -1,5 +1,3 @@
-"""Integration: SessionBus EventPublisher adapts nested subagent events onto SSE."""
-
 from __future__ import annotations
 
 from collections import deque
@@ -30,7 +28,6 @@ async def test_session_bus_event_publisher_forwards_subagent_started() -> None:
     assert "SubagentStarted" in frame
     assert "call-1" in frame
     assert "subagent:sess-integration:abc" in frame
-    # Nested events must not land in the primary replay lane.
     assert bus._replay_primary == deque()
     for line in frame.splitlines():
         if line.startswith("data:"):

@@ -1,5 +1,3 @@
-"""Pure helpers for the ``@`` file-mention palette in ``monkeybot chat``."""
-
 from __future__ import annotations
 
 import os
@@ -25,11 +23,6 @@ _SKIP_DIRS = frozenset(
 
 
 def detect_at_token(line: str, col: int) -> tuple[int, str] | None:
-    """Return ``(start_col, query)`` if the cursor sits in an ``@token``.
-
-    Only triggers when the ``@`` starts the line or follows whitespace, so
-    mid-word ``@`` (e.g. ``a@b.com``) never matches.
-    """
     prefix = line[:col]
     match = _AT_TOKEN_RE.search(prefix)
     if match is None:
@@ -41,7 +34,6 @@ def detect_at_token(line: str, col: int) -> tuple[int, str] | None:
 
 
 def list_workspace_files(root: Path, *, limit: int = 3000) -> list[str]:
-    """List files under ``root``, preferring git (honors .gitignore)."""
     try:
         result = subprocess.run(
             ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
@@ -73,7 +65,6 @@ def _walk_files(root: Path, *, limit: int) -> list[str]:
 
 
 def fuzzy_filter_files(files: list[str], query: str, *, limit: int = 8) -> list[str]:
-    """Case-insensitive subsequence match, ranked basename-prefix > path-prefix > contiguity."""
     if not query:
         return files[:limit]
     q = query.lower()

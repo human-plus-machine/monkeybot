@@ -1,5 +1,3 @@
-"""CLI, fingerprint, and open/mark behavior."""
-
 from __future__ import annotations
 
 import json
@@ -258,7 +256,6 @@ def test_killed_writer_is_marked_incomplete(tmp_path: Path) -> None:
 
 
 def _ledger_stamp(age: timedelta) -> str:
-    """UTC run stamp ``age`` before now. The format sorts oldest first."""
     return (datetime.now(UTC) - age).strftime("%Y%m%dT%H%M%SZ")
 
 
@@ -268,7 +265,6 @@ def test_prune_keeps_recent_runs_and_ignores_subfolders(
     monkeypatch.setenv("MONKEYBOT_TEST_LEDGER_KEEP", "1")
     monkeypatch.setenv("MONKEYBOT_TEST_LEDGER_DAYS", "30")
     old = tmp_path / "20200101T000000Z-abcdef0-1.jsonl"
-    # Inside the 30-day window, but not the newest file, so keep=1 does not protect it.
     recent = tmp_path / f"{_ledger_stamp(timedelta(days=10))}-abcdef0-2.jsonl"
     newest = tmp_path / f"{_ledger_stamp(timedelta(days=1))}-abcdef0-3.jsonl"
     for path in (old, recent, newest):

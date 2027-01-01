@@ -1,5 +1,3 @@
-"""Compose the full system prompt: user AGENT.md plus runtime injections."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -29,28 +27,18 @@ from monkeybot.core.tools.sandbox_executor import SandboxConfig
 from monkeybot.core.types.content_blocks import Text
 from monkeybot.todo_list.store import TodoItem
 
-# Cap injected user text so long pastes do not dominate the context window.
 _MAX_CURRENT_REQUEST_CHARS = 8000
 _TODO_CLIP_NOTE = "Long items are clipped. Start an item to see its full text."
 _ELLIPSIS = "…"
-# One-line skill summaries; the full procedure stays in SKILL.md.
 _MAX_SKILL_DESCRIPTION_CHARS = 200
-# Total budget for skill descriptions; skills past it are listed by name only.
 _MAX_SKILL_DESCRIPTIONS_TOTAL_CHARS = 4000
 
 
 def _user_text_flat(m: Message) -> str:
-    """Concatenate Text blocks from a user turn (tool results use other block types)."""
     return "".join(b.text for b in m.content if isinstance(b, Text))
 
 
 def _last_user_content(messages: Sequence[Message]) -> tuple[str, int] | None:
-    """Return (flattened text, index) of the last user message that carries text.
-
-    User rows that contain only tool-result blocks (no Text) are skipped so that
-    the originating user request — not the synthetic tool-response turn — is
-    used as the "Current request" anchor.
-    """
     last: tuple[str, int] | None = None
     for i, m in enumerate(messages):
         if m.role == "user":
@@ -61,7 +49,6 @@ def _last_user_content(messages: Sequence[Message]) -> tuple[str, int] | None:
 
 
 def latest_user_message_text(messages: Sequence[Message] | None) -> str | None:
-    """Return stripped text of the last user message, or None."""
     if not messages:
         return None
     last = _last_user_content(messages)
@@ -72,11 +59,6 @@ def latest_user_message_text(messages: Sequence[Message] | None) -> str | None:
 
 
 def _current_request_block(chat_messages: Sequence[Message] | None) -> str:
-    """When the transcript continues after the user's last message, restate it in-system.
-
-    Avoids duplicating the latest user row when it is already the final message in
-    ``chat_messages`` (that row is still sent as a normal user message).
-    """
     if not chat_messages:
         return ""
     last_user = _last_user_content(chat_messages)
@@ -107,11 +89,6 @@ def _session_attachments_block(catalog: Sequence[AttachmentRecord] | None) -> st
 
 
 def _current_date_block() -> str:
-    """Host-local calendar date as machine-stable ``YYYY-MM-DD`` (volatile).
-
-    Lives in the volatile tail so a day rollover does not bust the stable
-    cache prefix; within a calendar day the fingerprint is stable.
-    """
     return f"{CURRENT_DATE_HEADING}{date.today().isoformat()}"
 
 
@@ -198,7 +175,6 @@ def _todo_line(item_id: str, status: str, text: str) -> str:
 
 
 def _pending_text(text: str, budget: int) -> str:
-    """Pending item text clipped to ``budget`` characters, with an ellipsis when cut."""
     if len(text) <= budget:
         return text
     if budget <= 1:
@@ -216,7 +192,6 @@ def _join_under_cap(parts: list[str], cap: int) -> str | None:
 
 
 def _drop_todo_lines(item_lines: list[str], tail_lines: list[str], cap: int) -> str:
-    """Drop item lines from the end until the block fits, and say how many went."""
     best: str | None = None
     lo, hi = 0, len(item_lines)
     while lo <= hi:
@@ -243,13 +218,6 @@ def _drop_todo_lines(item_lines: list[str], tail_lines: list[str], cap: int) -> 
 
 
 def _render_todo_lines(items: Sequence[TodoItem], *, cap: int) -> str:
-    """Store lines, shortened only when they would pass ``cap``.
-
-    Under the cap the text matches ``TodoListStore.format_lines``. Over it, done
-    items collapse to one line of ids, pending text is clipped to an equal share,
-    and the in-progress item stays whole. A hand-edited list that is still too
-    long drops lines from the end.
-    """
     if not items:
         return ""
     full = "\n".join(_todo_line(item.id, item.status, item.text) for item in items)
@@ -359,7 +327,6 @@ def compose_stable_baseline_parts(
     *,
     attachment_catalog: Sequence[AttachmentRecord] | None = None,
 ) -> dict[str, str]:
-    """Cacheable prefix split by section. The values join to :func:`compose_stable_baseline`."""
     return {
         "agent_md": ctx.agent_md,
         "harness": f"\n\n{_harness_text(ctx)}",
@@ -374,7 +341,6 @@ def compose_stable_baseline(
     *,
     attachment_catalog: Sequence[AttachmentRecord] | None = None,
 ) -> str:
-    """Cacheable prefix: AGENT.md + harness + project context + session attachments."""
     return "".join(
         compose_stable_baseline_parts(ctx, attachment_catalog=attachment_catalog).values()
     )
@@ -385,7 +351,6 @@ def compose_volatile_tail(
     *,
     chat_messages: Sequence[Message] | None = None,
 ) -> str:
-    """Volatile tail: current date + memory index + skills + invoked skill + current-request anchor."""
     return "".join(compose_volatile_tail_parts(ctx, chat_messages=chat_messages).values())
 
 
@@ -394,12 +359,6 @@ def compose_volatile_tail_parts(
     *,
     chat_messages: Sequence[Message] | None = None,
 ) -> dict[str, str]:
-    """Same sections as :func:`compose_volatile_tail`, individually named.
-
-    Lets callers (e.g. ``ContextEpochTracker``) attribute a mid-epoch volatile
-    change to the specific source that moved — current date, memory, skills,
-    invoked skill, todo list, or the current-request anchor — instead of a catch-all "volatile" label.
-    """
     return {
         "current_date": _current_date_block(),
         "memory": _memory_block(ctx),
@@ -418,17 +377,6 @@ def compose_system_prompt(
     chat_messages: Sequence[Message] | None = None,
     attachment_catalog: Sequence[AttachmentRecord] | None = None,
 ) -> str:
-    """Build the system string: AGENT.md, harness, attachments, then volatile tail.
-
-    ``ctx.agent_md`` is the operator-authored base prompt (typically from AGENT.md).
-    Stable sections (harness, attachments) precede volatile curation (current date,
-    memory, skills, todo list, current-request anchor) so implicit and explicit prompt caching
-    can hit a contiguous prefix across turns.
-
-    Skill names are always taken from ``ctx.skills`` (zero-cost discovery); use
-    ``list_skills``/``read_file`` for the skills root path and full ``SKILL.md`` procedure.
-    An explicit ``/slug`` invocation is listed under ``## Invoked skill`` for this turn.
-    """
     stable = compose_stable_baseline(ctx, attachment_catalog=attachment_catalog)
     volatile = compose_volatile_tail(ctx, chat_messages=chat_messages)
     return f"{stable}{volatile}"

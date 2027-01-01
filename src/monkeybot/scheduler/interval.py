@@ -1,5 +1,3 @@
-"""Parse human interval strings for scheduled loops."""
-
 from __future__ import annotations
 
 import os
@@ -43,7 +41,6 @@ def min_interval_ms() -> int:
 
 
 def parse_interval_ms(value: str | int | float) -> int:
-    """Parse ``20s``, ``5m``, ``1h``, or raw seconds into milliseconds."""
     if isinstance(value, (int, float)):
         seconds = float(value)
         if seconds <= 0:
@@ -69,7 +66,6 @@ def parse_interval_ms(value: str | int | float) -> int:
 
 
 def parse_optional_duration_ms(value: str | int | float | None) -> int | None:
-    """Parse optional max-runtime style durations."""
     if value is None:
         return None
     if isinstance(value, str) and not value.strip():

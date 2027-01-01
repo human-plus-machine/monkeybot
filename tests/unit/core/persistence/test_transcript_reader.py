@@ -1,5 +1,3 @@
-"""Resolve stubbed transcripts and build a retro digest."""
-
 from __future__ import annotations
 
 import json
@@ -318,7 +316,6 @@ async def test_prompt_diff_round_trips_dash_and_plus_lines(
 
 def test_diff_from_old_writer_is_flagged_not_misapplied() -> None:
     base = "\n".join(["a", "b", "---", "c", "d"])
-    # Old writers filtered out the removed "----" line along with the file header.
     old_writer_diff = ["@@ -2,3 +2,2 @@", " b", " c"]
     with pytest.raises(ValueError, match="expected 3 / 2"):
         apply_unified_diff(base, old_writer_diff)

@@ -1,10 +1,3 @@
-"""Pytest plugin for the regression tree.
-
-Loaded once for every test root by ``-p regression.plugin`` in ``pytest.ini``.
-Options live here only: a second ``addoption`` in any conftest makes pytest
-fail with "option names already added".
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -69,7 +62,6 @@ def pytest_configure(config: pytest.Config) -> None:
     if config.getoption("update_golden") and os.environ.get("CI", "").strip():
         raise pytest.UsageError("--update-golden is refused when CI is set")
     if config.getoption("record"):
-        # ``--record`` and the variable mean the same thing. Put it back at the end.
         config.stash[_RECORD_PREVIOUS] = os.environ.get(_RECORD_ENV)
         os.environ[_RECORD_ENV] = "1"
 
@@ -85,12 +77,6 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 
 
 def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.Collector | None:
-    """Turn each scenario YAML into one item.
-
-    T2: ``regression/t2/**/scenarios/**/*.yaml``. T3: ``regression/t3/trajectories/**/*.yaml``,
-    one replay scenario next to each cassette. T4: ``regression/t4/scenarios/**/*.yaml``,
-    only those in ``--suite`` when it is given. ``.yml`` is not collected.
-    """
     if file_path.suffix != ".yaml":
         return None
     root = Path(str(parent.config.rootpath)).resolve()
@@ -113,14 +99,11 @@ def pytest_collect_file(file_path: Path, parent: pytest.Collector) -> pytest.Col
     return None
 
 
-# (scenario ids or None, python filenames or None, suite verifier_mode).
-# None for the first two means no --suite: collect every scenario and every python file.
 _SUITE = pytest.StashKey[tuple[frozenset[str] | None, frozenset[str] | None, str | None]]()
 _POOL = pytest.StashKey[object]()
 
 
 def suite_keeps_python(filename: str, named: frozenset[str] | None) -> bool:
-    """A suite runs only the python files it names. No --suite runs every file."""
     return named is None or filename in named
 
 
@@ -160,10 +143,6 @@ def _is_live_scenario(item: pytest.Item) -> bool:
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Filter python files by the suite, then group live scenarios by config.
-
-    Grouping reads YAML only. It does not start a gateway, run preflight, or open a socket.
-    """
     _, python_names, _ = _suite_state(config)
     if python_names is not None:
         items[:] = [
@@ -176,7 +155,6 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
 
 
 def _group_live_items(items: list[pytest.Item]) -> None:
-    """Python files first, then live scenarios that share a gateway spec."""
     from regression.t4.gateway import group_in_order
 
     indexes = [
@@ -215,7 +193,6 @@ def _spec_of_item(item: pytest.Item):
 
 
 def _gateway_pool(config: pytest.Config, agent_url: str):
-    """The session's pool. Constructing it does not start a process."""
     if _POOL not in config.stash:
         from regression.t4.gateway import GatewayPool
 
@@ -233,8 +210,6 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 
 
 class ScenarioFile(pytest.File):
-    """One scenario YAML file. Collection sets the ledger case id."""
-
     def collect(self) -> object:
         from regression.schema.scenario import load_scenario
 
@@ -247,8 +222,6 @@ class ScenarioFile(pytest.File):
 
 
 class ScenarioItem(pytest.Item):
-    """Runs one YAML scenario through its driver. Loop is the default."""
-
     def runtest(self) -> None:
         from regression.drivers.loop import run_scenario
         from regression.schema.scenario import load_scenario
@@ -298,13 +271,6 @@ class ScenarioItem(pytest.Item):
 
 
 class LiveScenarioFile(pytest.File):
-    """One T4 scenario YAML file. Collection reads only ``case`` and ``tags``.
-
-    The full schema load happens when the item runs: ``verifier_on`` / ``verifier_off`` are a
-    load error while ``EVAL_VERIFIER_MODE`` is unset, and collection must not depend on it.
-    Collection never starts the agent, runs the preflight check, or opens a connection.
-    """
-
     def collect(self) -> object:
         import yaml
 
@@ -320,8 +286,6 @@ class LiveScenarioFile(pytest.File):
 
 
 class LiveScenarioItem(pytest.Item):
-    """Runs one T4 scenario against ``--agent-url``, after the preflight check has passed once."""
-
     def runtest(self) -> None:
         from regression.t4 import preflight, report
         from regression.t4.gateway import effective_verifier_mode, spec_for, verifier_mode_env

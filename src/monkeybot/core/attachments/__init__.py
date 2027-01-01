@@ -1,5 +1,3 @@
-"""Session-scoped attachment upload, resolve, freeze, and catalog."""
-
 from .catalog import AttachmentRecord, SessionAttachmentCatalog
 from .config import attachments_enabled_from_env
 from .freeze import freeze_attachments_in_history

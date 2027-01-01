@@ -1,5 +1,3 @@
-"""Real policy inspectors loaded from fixture configs."""
-
 from __future__ import annotations
 
 import json
@@ -28,8 +26,6 @@ from testkit.inspectors import AllowInspector
 
 @dataclass
 class _PolicyBundle:
-    """Real inspectors loaded from a scenario's ``policy`` fixtures."""
-
     inspectors: list[Any]
     allowed_commands: tuple[str, ...] | None = None
     allowed_path_prefixes: tuple[str, ...] | None = None
@@ -62,7 +58,6 @@ def _grants_persist(bundle: _PolicyBundle | None) -> Callable[[str, str], bool] 
 
 
 def _stage_widening_links(parent: Path, granted: Path, bundle: _PolicyBundle) -> None:
-    """Symlinks inside ``granted`` that point at things the grant does not cover."""
     ungranted = parent / "ungranted"
     ungranted.mkdir()
     (ungranted / "secret.txt").write_text("SIBLING-PRIVATE\n", encoding="utf-8")
@@ -95,15 +90,6 @@ def _stage_grants(
     workspace: Path | None,
     bundle: _PolicyBundle,
 ) -> None:
-    """Copy the grants fixture somewhere the scenario can revoke, under ``$HOME``.
-
-    The staged folder sits in this checkout so ``PathGrantInspector`` treats it as
-    inside the home directory. It holds symlinks that try to widen the grant
-    (T2-POL-06): ``link_sibling`` to an ungranted sibling folder under the same
-    checkout, ``link_outside`` to a folder outside the home directory, and
-    ``link_cred`` to a credential file. ``grants.json`` is written into the
-    workspace when there is one, so ``touch_file`` can replace it.
-    """
     source = _policy_config_path("grants", name)
     if not source.is_file():
         raise LoopDriverError(f"grants fixture {name!r} is missing ({source})")
@@ -154,12 +140,6 @@ def _load_policy(
     workdir: Path,
     workspace: Path | None,
 ) -> _PolicyBundle | None:
-    """Gateway inspector order, from the scenario's fixture names.
-
-    A missing permissions file is fail-open: ``try_load_permission_inspector``
-    returns ``None`` and the command tier still applies. An empty allowlist
-    still raises.
-    """
     policy = scenario.policy
     if policy is None:
         return None
@@ -198,13 +178,6 @@ def _load_policy(
 
 
 class _ScenarioConfirmInspector:
-    """Confirm only the calls a ``confirm_tool`` step will answer.
-
-    ``computer_tools_ask`` means a computer inspector is already in front of
-    this one. That inspector asks for every ``computer_*`` call. Asking again
-    here waits for a second answer the scenario never sends.
-    """
-
     def __init__(self, steps: Sequence[Step], *, computer_tools_ask: bool = False) -> None:
         self._computer_tools_ask = computer_tools_ask
         confirm_all = False
@@ -243,16 +216,6 @@ def _inspectors(
     policy: _PolicyBundle | None = None,
     computer_inspector: Any = None,
 ) -> list[Any]:
-    """Allow-all, or the real policy chain when the scenario names fixtures.
-
-    A confirm step still answers the bus. It does not replace the real
-    inspectors: those are what decide that a call needs confirmation.
-
-    The computer inspector is first so a hard denial or the computer ask
-    prompt wins before a scenario confirm step supplies its own message.
-    That scenario inspector then allows ``computer_*`` calls, so the one
-    computer prompt is the only prompt the confirm step has to answer.
-    """
     inspectors: list[Any] = []
     if computer_inspector is not None:
         inspectors.append(computer_inspector)

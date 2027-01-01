@@ -1,5 +1,3 @@
-"""Tests for SQLite DB helpers and conversation history."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -27,8 +25,6 @@ from monkeybot.core.types.content_blocks import (
     ToolRequest,
     ToolResponse,
 )
-
-# Legacy ChatMessage + tool_* columns removed in story-2-persistence; see design 1B §7.8.
 
 
 def _repo_root() -> Path:
@@ -415,7 +411,6 @@ def test_sqlite_persistence_source_has_no_google_cloud() -> None:
 
 
 def test_importing_sqlite_does_not_import_google_cloud() -> None:
-    """Load ``sqlite.py`` in isolation so package ``__init__`` side effects are avoided."""
     root = _repo_root()
     sqlite_path = root / "src/monkeybot/core/persistence/sqlite.py"
     before = {k for k in sys.modules if k.startswith("google.cloud")}
@@ -434,7 +429,6 @@ def test_importing_sqlite_does_not_import_google_cloud() -> None:
 
 @pytest.mark.asyncio
 async def test_history_reset_is_atomic_on_insert_failure(history_db) -> None:
-    """Crash mid-reset must not leave the thread empty after DELETE committed alone."""
     _conn, history = history_db
     thread_id = "t-atomic-reset"
     await history.append(thread_id, Message.text("user", "keep-me"))

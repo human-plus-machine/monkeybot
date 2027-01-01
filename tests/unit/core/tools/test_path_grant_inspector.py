@@ -1,5 +1,3 @@
-"""Tests for PathGrantInspector — open home reads, ask-per-folder writes."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -40,8 +38,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    # Path.expanduser() reads $HOME directly (not Path.home()), so a tilde
-    # path only resolves against the fake home when this is set too.
     monkeypatch.setenv("HOME", str(fake_home))
     return fake_home
 

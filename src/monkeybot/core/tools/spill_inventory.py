@@ -1,5 +1,3 @@
-"""Spill-file inventory notes for large tool outputs."""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,13 +24,11 @@ logger = logging.getLogger(__name__)
 _INVENTORY_PREFIX = "[Spill inventory —"
 _SPILL_DIR_REL = Path(".monkeybot") / "spill"
 
-# Bounded deterministic preview — no LLM. Keep the in-history note small.
 _PREVIEW_MAX_CHARS = 2000
 _PREVIEW_HEAD_LINES = 40
 _PREVIEW_TAIL_LINES = 20
 _PREVIEW_JSON_ARRAY_ITEMS = 15
 
-# Window-derived spill / read policy (matches context_budget._CHARS_PER_TOKEN).
 CHARS_PER_TOKEN = 4
 SPILL_BASE_FRACTION = 0.02
 INLINE_MULTIPLIER = 2.5
@@ -42,8 +38,6 @@ _DEFAULT_INLINE_HARD_FLOOR = 32_768
 
 @dataclass(frozen=True)
 class SpillBudgets:
-    """Context-window-derived sizing for spill and read_file."""
-
     spill_threshold: int
     inline_budget: int
     spill_read_budget: int
@@ -57,7 +51,6 @@ def _clamp(value: float, lo: float, hi: float) -> int:
 
 @lru_cache(maxsize=8)
 def spill_budgets_from_window(window_tokens: int) -> SpillBudgets:
-    """Derive spill/read budgets from ``model.context_window`` (tokens)."""
     window = max(1, int(window_tokens))
     window_chars = window * CHARS_PER_TOKEN
     base = window_chars * SPILL_BASE_FRACTION
@@ -65,8 +58,6 @@ def spill_budgets_from_window(window_tokens: int) -> SpillBudgets:
     spill_threshold = _clamp(base, min(8_000, window_chars * 0.05), 64_000)
     inline_budget = _clamp(base * INLINE_MULTIPLIER, min(16_000, window_chars * 0.15), 128_000)
     spill_read_budget = _clamp(base * READ_MULTIPLIER, min(32_000, window_chars * 0.25), 256_000)
-    # Tiny / misconfigured windows can clamp threshold and inline to the same
-    # int (often 0). Enforce strict ordering so callers never hit AssertionError.
     inline_budget = max(inline_budget, spill_threshold + 1)
     spill_read_budget = max(spill_read_budget, inline_budget + 1)
     inline_hard_cap = max(_DEFAULT_INLINE_HARD_FLOOR, spill_threshold)
@@ -104,11 +95,6 @@ def _try_parse_json(text: str) -> Any | None:
 
 
 def _unwrap_tool_envelope(text: str) -> tuple[str, bool, Any | None]:
-    """Peel common ``{ok, stdout, stderr}`` wrappers for preview only.
-
-    Returns ``(body, unwrapped, parsed_body_or_none)``. The spill file still
-    stores the original ``text`` verbatim.
-    """
     parsed = _try_parse_json(text)
     if not isinstance(parsed, dict):
         return text, False, parsed
@@ -129,8 +115,6 @@ def _unwrap_tool_envelope(text: str) -> tuple[str, bool, Any | None]:
     return body, True, _try_parse_json(body)
 
 
-# Array caps tried when inlining oversized JSON, widest first. A raw prefix of a
-# JSON payload is unparseable, so prefer shaped-but-valid output.
 _JSON_INLINE_ARRAY_CAPS = (200, 80, 40, 15)
 
 
@@ -140,7 +124,6 @@ def _spill_content_kind(
     *,
     parsed: Any | None,
 ) -> tuple[str, list[str] | None]:
-    """Classify preview body. Returns ``(kind, diff_paths_or_none)``."""
     if parsed is not None:
         return "json", None
     diff_paths = diff_inventory_lines(body)
@@ -190,7 +173,6 @@ def _preview_for_kind(
             header += f", ... and {len(paths) - 80} more"
         return header + "\n" + _head_tail_preview(body)
     if kind == "logs":
-        # Empty keep_patterns → shape_logs uses its default error patterns.
         return shape_logs(
             body,
             max_lines=_PREVIEW_HEAD_LINES + _PREVIEW_TAIL_LINES,
@@ -207,7 +189,6 @@ def _build_spill_preview(
     *,
     tool_name: str = "unknown",
 ) -> tuple[str, str, bool, int]:
-    """Return ``(kind, preview_text, unwrapped, body_lines)``."""
     body, unwrapped, parsed = _unwrap_tool_envelope(text)
     kind, diff_paths = _spill_content_kind(body, tool_name, parsed=parsed)
     preview = _preview_for_kind(kind, body, parsed=parsed, diff_paths=diff_paths)
@@ -265,18 +246,12 @@ def _classify_without_preview(
     *,
     tool_name: str,
 ) -> tuple[str, bool, int, Any | None]:
-    """Return ``(kind, unwrapped, body_lines, parsed)`` without building a preview.
-
-    The preview shapers re-serialize the whole payload, which is wasted work when
-    a body is being inlined instead.
-    """
     body, unwrapped, parsed = _unwrap_tool_envelope(text)
     kind, _diff_paths = _spill_content_kind(body, tool_name, parsed=parsed)
     return kind, unwrapped, _line_count(body), parsed
 
 
 def _json_inline_candidate(parsed: Any, budget: int) -> str | None:
-    """Shaped, still-valid JSON that fits ``budget``, or None when nothing fits."""
     for cap in _JSON_INLINE_ARRAY_CAPS:
         shaped = json.dumps(
             shape_json_value(parsed, max_array_items=cap),
@@ -295,7 +270,6 @@ def _spill_inventory_note_with_kind(
     *,
     tool_name: str = "unknown",
 ) -> tuple[str, str]:
-    """Return ``(inventory_note, kind)`` with deterministic preview (body-less case)."""
     kind, preview, unwrapped, body_lines = _build_spill_preview(text, tool_name=tool_name)
     header = _spill_header(
         text, tool_name=tool_name, kind=kind, unwrapped=unwrapped, body_lines=body_lines
@@ -317,7 +291,6 @@ def spill_inventory_note(
     *,
     tool_name: str = "unknown",
 ) -> str:
-    """Build an inventory note with a deterministic content preview (no LLM)."""
     note, _kind = _spill_inventory_note_with_kind(text, rel_spill_path, tool_name=tool_name)
     return note
 
@@ -329,11 +302,6 @@ def spill_inline_and_note(
     tool_name: str = "unknown",
     inline_budget: int,
 ) -> tuple[str, str]:
-    """Return ``(body_prefix, note)`` for soft spill.
-
-    When ``inline_budget > 0``, the note is preview-free (body already inlined).
-    When ``inline_budget <= 0``, body_prefix is empty and the note carries a preview.
-    """
 
     def _preview_only() -> tuple[str, str]:
         note, _kind = _spill_inventory_note_with_kind(text, rel_spill_path, tool_name=tool_name)
@@ -366,8 +334,6 @@ def spill_inline_and_note(
         return text, _note()
 
     if kind == "json" and parsed is not None:
-        # A raw prefix of JSON is syntactically broken; inline shaped JSON instead,
-        # and fall back to the deterministic preview when even that will not fit.
         shaped = _json_inline_candidate(parsed, inline_budget)
         if shaped is None:
             return _preview_only()
@@ -389,13 +355,6 @@ def _spill_file_matches(out_path: Path, text: str) -> bool:
 
 
 def _spill_dir_for_thread(workspace_root: Path, thread_id: str) -> tuple[str, Path] | None:
-    """Return ``(relative posix dir, absolute dir)`` under spill root, or None.
-
-    ``thread_id`` / ``session_id`` may be client-supplied; sanitize and contain
-    under ``.monkeybot/spill`` so path traversal cannot escape the workspace.
-    When the sanitized dir (or the ``_`` fallback) resolves outside the spill
-    root — typically a planted symlink — skip the write rather than escaping.
-    """
     safe_thread = sanitize_path_component(thread_id)
     root = spill_root(workspace_root)
     for component in (safe_thread, "_"):
@@ -426,18 +385,6 @@ def write_spill_with_inventory(
     inline_budget: int = 0,
     reuse_existing: bool = False,
 ) -> str:
-    """Write raw ``text`` to spill file; return soft-spill history text.
-
-    ``reuse_existing`` skips the write when the spill file already holds the
-    same number of bytes. Only for content-addressed ``call_id`` values (e.g. a
-    content digest), where the same name always means the same payload.
-
-    Persists the full payload when a contained directory exists. When the
-    sanitized dir and the ``_`` fallback both escape the spill root, skip the
-    write and return an inline/truncated note. When ``inline_budget > 0``,
-    history keeps a body prefix plus a preview-free inventory note; otherwise
-    history is the preview-carrying note only (body-less case).
-    """
     rel_dir_out = _spill_dir_for_thread(workspace_root, thread_id)
     if rel_dir_out is None:
         body_prefix, note = spill_inline_and_note(
@@ -479,7 +426,6 @@ _TIMEOUT_PARTIAL_TAIL_CHARS = 1500
 def partial_output_tail(
     stdout: str, stderr: str, *, max_chars: int = _TIMEOUT_PARTIAL_TAIL_CHARS
 ) -> str:
-    """Return a short tail suitable for inlining in a timeout error envelope."""
     parts: list[str] = []
     if stdout:
         parts.append(f"--- stdout ---\n{stdout}")
@@ -529,7 +475,6 @@ def _write_run_command_spill(
         out_dir.mkdir(parents=True, exist_ok=True)
         out_path.write_text(body, encoding="utf-8")
     except OSError as exc:
-        # The command already ran; losing the spill must not lose its result.
         logger.warning("run_command %s spill failed %s", suffix, kv(path=rel, error=str(exc)))
         return ""
     logger.debug(
@@ -548,7 +493,6 @@ def write_run_command_timeout_spill(
     stdout: str,
     stderr: str,
 ) -> str:
-    """Persist drained run_command streams after timeout; return workspace-relative path."""
     return _write_run_command_spill(
         workspace_root=workspace_root,
         thread_id=thread_id,
@@ -569,7 +513,6 @@ def write_run_command_output_spill(
     stderr: str,
     exit_code: int,
 ) -> str:
-    """Persist full streams of a finished run_command; return workspace-relative path."""
     return _write_run_command_spill(
         workspace_root=workspace_root,
         thread_id=thread_id,
@@ -585,7 +528,6 @@ _RUN_COMMAND_HEAD_LINES = 20
 
 
 def _tail_chars(text: str, max_chars: int) -> str:
-    """Last ``max_chars`` of ``text``, cut at a line boundary when one is nearby."""
     if len(text) <= max_chars:
         return text
     cut = text[-max_chars:]
@@ -602,7 +544,6 @@ def _head_chars(text: str, max_chars: int) -> str:
 
 
 def collapse_run_command_streams(stdout: str, stderr: str) -> tuple[str, str]:
-    """Collapse repeated lines (same shaper as the log budget) in both streams."""
     return (
         shape_logs(stdout, max_lines=None, keep_patterns=(), collapse_repeated=True),
         shape_logs(stderr, max_lines=None, keep_patterns=(), collapse_repeated=True),
@@ -616,11 +557,6 @@ def slice_run_command_streams(
     stderr_chars: int,
     unit_chars: int,
 ) -> dict[str, Any]:
-    """Head/tail views of collapsed ``run_command`` streams that always keep the tail.
-
-    ``stdout_head`` is a handful of leading lines, left out when the tail already
-    holds all of stdout; the tails carry test summaries and tracebacks.
-    """
     shaped_out, shaped_err = collapsed
     tail_chars = unit_chars * 2
     shaped: dict[str, Any] = {}
@@ -636,17 +572,10 @@ def slice_run_command_streams(
 
 
 def spill_root(workspace_root: Path) -> Path:
-    """Return ``.monkeybot/spill`` under ``workspace_root`` (fully resolved).
-
-    Resolve the spill directory itself so containment checks stay valid when
-    ``.monkeybot`` or ``spill`` is a symlink into storage outside the workspace
-    tree.
-    """
     return (Path(workspace_root).resolve() / _SPILL_DIR_REL).resolve()
 
 
 def _spill_path_contained(root: Path, candidate: Path) -> Path | None:
-    """Return ``candidate`` when it resolves under ``root``; log and skip otherwise."""
     try:
         candidate.resolve().relative_to(root)
     except ValueError:
@@ -659,12 +588,6 @@ def _spill_path_contained(root: Path, candidate: Path) -> Path | None:
 
 
 def session_spill_dirs(workspace_root: Path, session_id: str) -> list[Path]:
-    """Spill directories owned by a chat session (parent + nested subagent threads).
-
-    Parent turns write ``.monkeybot/spill/{session_id}/``. Subagent workers write
-    ``.monkeybot/spill/subagent:{session_id}:{suffix}/`` so session-end cleanup
-    can remove both with one namespace.
-    """
     root = spill_root(workspace_root)
     safe_session = sanitize_path_component(session_id)
     dirs: list[Path] = [root / safe_session]
@@ -674,10 +597,8 @@ def session_spill_dirs(workspace_root: Path, session_id: str) -> list[Path]:
             legacy = root / session_id
             if legacy.exists():
                 dirs.append(legacy)
-            # Prefix match — do not glob the raw id (it may contain metacharacters).
             prefix = f"subagent:{session_id}:"
             dirs.extend(sorted(p for p in root.iterdir() if p.name.startswith(prefix)))
-    # De-dupe while preserving order; drop anything outside spill root.
     seen: set[Path] = set()
     contained: list[Path] = []
     for path in dirs:
@@ -694,7 +615,6 @@ def session_spill_dirs(workspace_root: Path, session_id: str) -> list[Path]:
 
 
 def _rmtree_spill(path: Path) -> None:
-    """Remove a spill directory; log and re-raise on failure so callers can observe it."""
     if not path.exists():
         return
     try:
@@ -708,12 +628,6 @@ def _rmtree_spill(path: Path) -> None:
 
 
 async def cleanup_session_spill_files(workspace_root: Path, session_id: str) -> None:
-    """Remove session and subagent spill dirs concurrently (off the event loop).
-
-    Spills must survive across user turns within a session so the model can
-    ``read_file`` inventory pointers on later turns. Call this on session end
-    (gateway DELETE / process teardown), not at turn start.
-    """
     targets = [p for p in session_spill_dirs(workspace_root, session_id) if p.exists()]
     if not targets:
         return

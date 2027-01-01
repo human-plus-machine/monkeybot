@@ -1,5 +1,3 @@
-"""AWS Bedrock provider (Claude via Anthropic SDK; other models via Converse)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -39,8 +37,6 @@ _CONVERSE_EFFORT_WARNED: set[str] = set()
 
 
 class BedrockProvider:
-    """Bedrock models via Anthropic (Claude) or Converse (Grok, Nova, Llama, …)."""
-
     @property
     def name(self) -> str:
         return "bedrock"
@@ -83,7 +79,6 @@ class BedrockProvider:
         return cached_sdk_client(
             ("bedrock-anthropic", region),
             lambda: AsyncAnthropicBedrock(aws_region=region),
-            # Read by the constructor when not passed in.
             fingerprint=sdk_env("ANTHROPIC_BEDROCK_", "AWS_BEARER_TOKEN_BEDROCK"),
         )
 
@@ -165,8 +160,6 @@ class BedrockProvider:
         thinking_budget: int | None = None,
         hints: ProviderCallHints | None = None,
     ) -> AsyncIterator[ProviderEvent]:
-        # thinking_budget is not forwarded: Converse has no budget field, and the
-        # Claude path sends reasoning_effort instead of a manual budget.
         del thinking_budget
         size = await request_bytes_sliced(messages, tools)
         messages = trim_message_media_for_byte_budget(

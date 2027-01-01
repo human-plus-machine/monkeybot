@@ -1,5 +1,3 @@
-"""Provider-neutral multimodal request budget tests."""
-
 from __future__ import annotations
 
 import json

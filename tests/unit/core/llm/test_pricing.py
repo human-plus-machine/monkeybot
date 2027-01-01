@@ -19,5 +19,4 @@ def test_unknown_model_still_costs_zero_instead_of_raising() -> None:
 
 
 def test_bedrock_run_reports_nonzero_cost() -> None:
-    # The PRT-5022 symptom: 8.4M in / 81.9K out displayed as $0.0000.
     assert estimate_cost("us.anthropic.claude-sonnet-4-6", 8_433_563, 81_922) > 0

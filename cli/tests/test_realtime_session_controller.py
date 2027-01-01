@@ -1,5 +1,3 @@
-"""Frame → ChatUiEvent mapping for RealtimeSessionController."""
-
 from __future__ import annotations
 
 import asyncio
@@ -214,7 +212,6 @@ def test_hitl_confirmation_maps_to_hitl_required() -> None:
 
 
 def test_abort_and_hitl_retain_background_tasks() -> None:
-    """abort_turn / provide_hitl_answer must keep task refs (not fire-and-forget)."""
     from monkeybot.gateway.realtime.wire import ServerToolConfirmationFrame
     from monkeybot_cli.chat_session import HitlAnswer
 
@@ -249,7 +246,6 @@ def test_abort_and_hitl_retain_background_tasks() -> None:
         ctrl.abort_turn()
         assert ctrl._background_tasks, "abort_turn must retain the interrupt task"
         await asyncio.sleep(0)
-        # Wait for abort task to finish, then exercise HITL send retention.
         while ctrl._background_tasks:
             await asyncio.sleep(0)
         ctrl._pending_hitl = {

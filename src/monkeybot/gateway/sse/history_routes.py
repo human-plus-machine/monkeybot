@@ -1,11 +1,3 @@
-"""History routes: edit, regenerate, rewind, restore, list, switch, truncate, and fork.
-
-Every op needs an idle session: it takes the turn lock and blocks new voice
-calls. Edit and regenerate hand the lock to the reply scheduler, so the new
-turn cannot race another admission. Restore starts no turn: like rewind, it
-drains queued follow-ups onto the new branch.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -73,11 +65,6 @@ def _branch_wire(record: BranchRecord) -> dict[str, Any]:
 
 @dataclass
 class _IdleLease:
-    """Turn lock plus a voice-call block for one history change, or 409 ``SESSION_BUSY``.
-
-    :meth:`hand_off` passes the turn lock to a scheduled turn, which releases it.
-    """
-
     bus: SessionBus
     request: Request
     storage: Any
@@ -132,7 +119,6 @@ async def _publish(
 
 
 def register_history_rewrite_routes(api: APIRouter) -> None:
-    """Attach the branch routes to the gateway router."""
 
     @api.get("/sessions/{session_id}/branches")
     async def list_branches(
@@ -191,7 +177,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                     request_id=request_id,
                 )
                 bus.current_request_id = request_id
-                # Follow-ups queued during the op drain when the replay ends.
                 _schedule_turn(
                     bus=bus,
                     loop_ref=request.app.state.loop,
@@ -203,7 +188,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                 lease.hand_off()
                 return BranchOpResponse(branch_id=result.branch_id, request_id=request_id)
             await _publish(bus, session_id=session_id, branch_id=result.branch_id, op=body.op)
-        # Follow-ups queued while the lease held the turn lock run on the new branch.
         await _drain_follow_up(
             bus=bus, loop_ref=request.app.state.loop, storage=storage, session_id=session_id
         )
@@ -266,8 +250,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
     ) -> ForkResponse:
         bus = _require_bus(reg_dep, session_id)
         storage = _storage_backend(request)
-        # Fork only reads this session, but holds it idle so the copied prefix
-        # is never a turn caught halfway through writing its rows.
         async with _IdleLease(bus, request, storage, session_id, uuid.uuid4().hex):
             try:
                 result = await fork_session(
@@ -280,7 +262,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                 )
             except HistoryRewriteError as exc:
                 raise _rewrite_error(exc) from exc
-        # The fork keeps the source's model and instructions.
         reg_dep.create(
             result.session_id,
             agent_md=bus.agent_md,

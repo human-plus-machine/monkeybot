@@ -1,9 +1,3 @@
-"""FastAPI application factory for the realtime gateway.
-
-This creates a new FastAPI app that mounts the SSE gateway routes **plus** the realtime
-WebSocket endpoint. The existing ``gateway/sse/app.py`` is left untouched.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -23,13 +17,6 @@ from .routes import create_realtime_router
 
 @contextlib.asynccontextmanager
 async def _combined_lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """SSE startup (turn-based /reply) plus realtime Live provider wiring.
-
-    Chat and talk share this process. SSE ``GatewayLoopPort`` reads the module
-    ``gateway_runtime`` singleton from ``gateway.sse.app``, so we must run SSE
-    ``_startup`` here — not only the realtime-only lifespan (which left /reply
-    with a no-op loop).
-    """
     from monkeybot.gateway.sse.app import _shutdown as sse_shutdown
     from monkeybot.gateway.sse.app import _startup as sse_startup
     from monkeybot.gateway.sse.app import gateway_runtime as sse_runtime
@@ -38,12 +25,10 @@ async def _combined_lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     await sse_startup(app)
 
-    # Bridge shared process deps into RealtimeDependencies (no second DB open).
     deps.storage = app.state.storage
     deps.mcp = sse_runtime.mcp
     deps.inspectors = list(sse_runtime.inspectors)
     deps.memory = sse_runtime.memory
-    # Same manager as chat, including the todo-list reminder from rebuild_hooks.
     deps.hook_manager = sse_runtime.hook_manager
     deps.verdict_mailbox = sse_runtime.verdict_mailbox
     deps.web_search_tool = sse_runtime.web_search_tool
@@ -65,17 +50,10 @@ async def _combined_lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_realtime_app(**kwargs: Any) -> FastAPI:
-    """Build a FastAPI app serving both SSE routes and the realtime WebSocket endpoint.
-
-    Extra keyword arguments are forwarded to the underlying SSE app factory.
-    """
     config = get_realtime_config()
     manager = RealtimeSessionManager(config)
     deps = RealtimeDependencies()
 
-    # Wire the real turn-based loop (same as gateway.sse.app). Without this,
-    # build_sse_app installs a no-op default that clears busy and emits nothing —
-    # which leaves the chat TUI stuck on "thinking…".
     from monkeybot.gateway.sse.app import GatewayLoopPort, _StaticUsagePortZeros
     from monkeybot.gateway.sse.session_bus import SessionRegistry
     from monkeybot.gateway.sse.workspace_layout import resolve_agent_workspace_root
@@ -115,5 +93,4 @@ def create_realtime_app(**kwargs: Any) -> FastAPI:
     return app
 
 
-# Module-level app for ``uvicorn monkeybot.gateway.realtime.app:app``.
 app = create_realtime_app()

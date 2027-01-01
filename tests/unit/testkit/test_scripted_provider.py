@@ -1,5 +1,3 @@
-"""Multi-turn strict ScriptedProvider, and the flat fake provider it does not replace."""
-
 from __future__ import annotations
 
 import json

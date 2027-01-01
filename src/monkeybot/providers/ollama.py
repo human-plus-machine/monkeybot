@@ -1,51 +1,3 @@
-"""Ollama provider via the OpenAI-compatible Chat Completions API.
-
-Runs against a local Ollama server, a self-hosted host, or Ollama Cloud.
-Ollama exposes an OpenAI-compatible endpoint at ``/v1`` on top of its native
-API, so this adapter reuses the same request/response plumbing as
-``OpenAIProvider`` and ``HuggingFaceProvider``.
-
-YAML ``model.provider``:
-
-- ``ollama-cloud`` — always ``https://ollama.com``. Ignores a leftover local
-  ``OLLAMA_BASE_URL``. Requires ``OLLAMA_API_KEY``.
-- ``ollama-local`` — always the local/self-hosted host. Ignores a cloud URL.
-- ``ollama`` — legacy auto-route: a key with no URL means cloud; an explicit
-  URL always wins (including ``http://127.0.0.1:11434``).
-
-Configuration (environment variables or ``monkeybot.yaml``):
-
-- ``OLLAMA_BASE_URL`` — OpenAI-compat base host. Used by ``ollama-local`` and
-  legacy ``ollama``. Ignored by ``ollama-cloud`` unless it already points at
-  ollama.com. ``/v1`` is appended when missing.
-- ``OLLAMA_API_KEY`` — required for Ollama Cloud (ollama.com/settings/keys).
-  Local Ollama ignores it; the OpenAI SDK still needs a non-empty string, so a
-  dummy is used when unset.
-- ``model.name`` — model id passed to the API (e.g. ``llama3.1``, ``qwen2.5``,
-  or a cloud id such as ``glm-5.3-flash``). Local models must already be pulled
-  (``ollama pull <model>``).
-- ``model.temperature`` — sampling temperature (default: ``0.7``; YAML-only)
-- ``model.max_tokens`` — max output tokens (default: ``60000``; YAML-only)
-- ``model.thinking_budget`` — thinking control for reasoning models (e.g. Gemma 4):
-  ``-1`` = Ollama default (thinking on when supported), ``0`` = off via
-  ``reasoning_effort: none``, ``N > 0`` = on (no token budget on Ollama).
-- ``model.reasoning_effort`` — when set, sent as ``reasoning_effort`` and wins
-  over ``thinking_budget``. ``off`` / ``none`` / ``disabled`` map to ``none``.
-- ``model.keep_alive`` (YAML only) — local only. How long Ollama keeps the model
-  (and its KV prefix cache) loaded after a request. Default ``24h``. Set ``"0"``
-  (or empty) to omit the field. Cloud mode never sends it. Distinct from the
-  *server* env ``OLLAMA_KEEP_ALIVE``.
-- ``model.num_ctx`` (YAML only) — local only. Optional pinned ``num_ctx``.
-  Omitted = Ollama Modelfile / server default. **Not** ``model.context_window``
-  (that drives summarization/spill). Changing this between requests reloads
-  the model and drops the prefix cache.
-
-Install the required extra::
-
-    uv sync --extra ollama
-    # or: pip install "monkeybot[ollama]"
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -96,11 +48,6 @@ def _is_cloud_host(url: str) -> bool:
 
 
 def _normalize_cloud_base(url: str) -> str:
-    """Return a usable https URL for an Ollama Cloud host.
-
-    Scheme-less values get ``https://``. Plaintext ``http://`` is upgraded so
-    the API key never travels in the clear.
-    """
     if "://" not in url:
         return f"https://{url}"
     parsed = urlparse(url)
@@ -115,14 +62,6 @@ def _normalize_cloud_base(url: str) -> str:
 
 
 def _resolve_host_and_key(mode: OllamaMode = "auto") -> tuple[str, str]:
-    """Pick local vs cloud host from env and provider mode.
-
-    ``cloud`` ignores a leftover localhost URL so a prior local-runtime persist
-    cannot steal cloud traffic. ``local`` ignores a cloud URL and never forwards
-    ``OLLAMA_API_KEY`` (an authenticating reverse proxy uses legacy ``ollama``
-    plus an explicit URL). ``auto`` keeps the legacy rule: an explicit URL
-    always wins.
-    """
     api_key = (os.environ.get("OLLAMA_API_KEY") or "").strip()
     base = (os.environ.get("OLLAMA_BASE_URL") or "").strip().rstrip("/")
     if mode == "cloud":
@@ -163,7 +102,6 @@ def _resolve_host_and_key(mode: OllamaMode = "auto") -> tuple[str, str]:
 
 
 def _is_local_runtime(mode: OllamaMode, host: str) -> bool:
-    """True when this provider instance talks to a local/self-hosted Ollama."""
     if mode == "cloud":
         return False
     if mode == "local":
@@ -172,7 +110,6 @@ def _is_local_runtime(mode: OllamaMode, host: str) -> bool:
 
 
 def _ollama_max_request_bytes(mode: OllamaMode, host: str) -> int:
-    """JSON body cap for Ollama Chat Completions requests."""
     default = (
         _OLLAMA_LOCAL_MAX_REQUEST_BYTES
         if _is_local_runtime(mode, host)
@@ -182,10 +119,6 @@ def _ollama_max_request_bytes(mode: OllamaMode, host: str) -> int:
 
 
 def reasoning_effort_for_thinking_budget(budget: int) -> str | None:
-    """Map monkeybot ``thinking_budget`` to Ollama OpenAI-compat ``reasoning_effort``.
-
-    Returns ``None`` when the field should be omitted (negative = server default).
-    """
     if budget < 0:
         return None
     if budget == 0:
@@ -203,10 +136,6 @@ def ollama_reasoning_effort(
     *,
     budget_override: int | None = None,
 ) -> str | None:
-    """Prefer a per-call budget override, then explicit effort, then configured budget.
-
-    ``off`` / ``none`` / ``disabled`` become ``none``.
-    """
     if budget_override is not None:
         return reasoning_effort_for_thinking_budget(budget_override)
     if configured:
@@ -229,13 +158,6 @@ def _resolve_thinking_budget(
 
 
 class OllamaProvider:
-    """Local, self-hosted, or Ollama Cloud models via the OpenAI-compatible endpoint.
-
-    Requires ``monkeybot[ollama]`` (``openai`` + ``tiktoken``). Local use needs a
-    reachable Ollama server with the model pulled; cloud use needs
-    ``OLLAMA_API_KEY``.
-    """
-
     @property
     def name(self) -> str:
         if self._mode == "cloud":
@@ -303,13 +225,7 @@ class OllamaProvider:
         )
 
     def _resolve_base_url(self, model: str) -> str:
-        """Return the OpenAI-compat base URL for ``model``.
-
-        ``OLLAMA_BASE_URL`` is used as-is when it already ends in ``/v1``;
-        otherwise ``/v1`` is appended. Host selection is mode-driven
-        (``ollama-cloud`` / ``ollama-local`` / legacy ``ollama``).
-        """
-        del model  # model id is passed per request; base URL is env-driven
+        del model
         host = self._base_url
         if host.endswith("/v1"):
             return host
@@ -335,7 +251,6 @@ class OllamaProvider:
         )
 
     async def warm_connection(self) -> None:
-        """Open the cached client's socket with a models list, not a completion."""
         await warm_openai_compat_connection(
             base_url=self._resolve_base_url(""),
             api_key=self._api_key,
@@ -343,7 +258,6 @@ class OllamaProvider:
         )
 
     def is_local(self) -> bool:
-        """True when requests target a local or self-hosted Ollama server (not Ollama Cloud)."""
         return _is_local_runtime(self._mode, self._base_url)
 
     def _extra_body(self) -> dict[str, Any] | None:
@@ -363,13 +277,6 @@ class OllamaProvider:
         tools: Sequence[ToolDef],
         model: str,
     ) -> bool:
-        """Pre-warm Ollama's in-memory KV cache for the static system+tools prefix.
-
-        No-op for Ollama Cloud or empty inputs. Deduplicated per
-        ``(base_url, model, num_ctx, system, tools)`` for ``_PREFIX_WARM_TTL_S``
-        seconds. Propagates ``asyncio.CancelledError``; logs and swallows all
-        other errors.
-        """
         if not self.is_local():
             return False
         model_id = model.strip()

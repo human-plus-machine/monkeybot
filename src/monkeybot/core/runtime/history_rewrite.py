@@ -1,13 +1,3 @@
-"""Edit, regenerate, rewind, truncate, and fork for a session's branch tree.
-
-Each branch is its own linear history thread. A branch op copies a prefix of
-the active thread onto a new branch and makes it active; the caller starts any
-replay turn. Truncate shortens the active thread in place, and fork copies a
-prefix into a new session. Rows are addressed by ``Message.row_id``, which
-copies keep, so a branch finds where it left its parent by id even after
-either side compacts.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -45,10 +35,6 @@ BranchOp = Literal["edit", "regenerate", "rewind", "restore"]
 
 
 class RewriteEffects(Protocol):
-    """Per-thread state outside history (goal ledger, progress tracker) that
-    follows a rewrite. Applied best-effort: a failure is logged, never raised.
-    """
-
     async def branched(
         self, source_thread: str, target_thread: str, dropped_row_ids: Collection[str]
     ) -> None: ...
@@ -74,8 +60,6 @@ def _row_ids(messages: Iterable[Message]) -> set[str]:
 
 
 class HistoryRewriteError(Exception):
-    """A rewrite the server will not apply. ``status_code`` is the HTTP status."""
-
     def __init__(self, status_code: int, code: str, message: str) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -85,8 +69,6 @@ class HistoryRewriteError(Exception):
 
 @dataclass(frozen=True)
 class RewriteResult:
-    """Outcome of a branch op. ``replay_content`` starts a turn when set."""
-
     op: BranchOp
     branch_id: str
     thread_id: str
@@ -108,8 +90,6 @@ class ForkResult:
 
 @dataclass(frozen=True)
 class ActiveHistory:
-    """The branch a session is showing: its newest rows plus navigator points."""
-
     session_id: str
     branch_id: str
     thread_id: str
@@ -148,12 +128,6 @@ def _tool_ids(messages: Iterable[Message]) -> tuple[set[str], set[str]]:
 
 
 def assert_tool_pairs(messages: list[Message], prefix_end: int) -> None:
-    """Reject a cut that separates a tool request from its response.
-
-    Only pairs that straddle the cut count. Stored history can already hold an
-    unpaired call (cancelled tools are repaired in memory, not on disk), and
-    that must not block every later rewrite.
-    """
     kept_requests, kept_responses = _tool_ids(messages[:prefix_end])
     cut_requests, cut_responses = _tool_ids(messages[prefix_end:])
     if kept_requests & cut_responses or kept_responses & cut_requests:
@@ -172,12 +146,6 @@ def _owning_user_index(messages: list[Message], index: int) -> int:
 
 
 def _rewind_end(messages: list[Message], index: int) -> int:
-    """Exclusive end that keeps the turn containing ``index``.
-
-    A user-text row keeps that message and drops the reply after it. Any
-    other row keeps through the following tool results and verdicts, stopping
-    before the next user-text row.
-    """
     if is_user_text_row(messages[index]):
         return index + 1
     end = index + 1
@@ -193,11 +161,6 @@ _USER_ONLY_MESSAGES = {
 
 
 def _assert_keeps_summary(messages: list[Message], end: int) -> None:
-    """Reject a cut at ``end`` that would drop the newest compaction summary.
-
-    The wire op flags apply the same rule, so every op a client offers is one
-    the server takes.
-    """
     summary = last_summary_index(messages)
     if summary is not None and end <= summary:
         raise HistoryRewriteError(
@@ -206,13 +169,11 @@ def _assert_keeps_summary(messages: list[Message], end: int) -> None:
 
 
 def prefix_end_for(messages: list[Message], index: int, op: BranchOp) -> int:
-    """Exclusive end of the prefix ``op`` keeps, after boundary checks."""
     if op == "edit" or op == "restore":
         if not is_user_text_row(messages[index]):
             raise HistoryRewriteError(422, "TURN_BOUNDARY", _USER_ONLY_MESSAGES[op])
         end = index
         if op == "restore" and end == 0:
-            # An empty branch has no row to carry a navigator back to the parent.
             raise HistoryRewriteError(
                 422, "NOTHING_TO_KEEP", "The first message can't be redone. Edit it instead."
             )
@@ -236,7 +197,6 @@ async def branch_op(
     anchor_row_id: str,
     effects: RewriteEffects | None = None,
 ) -> RewriteResult:
-    """Copy a prefix of the active branch onto a new active branch."""
     parent = _active_of(session_id, await branches.list(session_id))
     messages: list[Message] = await history.load(parent.thread_id)
     index = _row_index(messages, anchor_row_id)
@@ -266,7 +226,6 @@ async def branch_op(
     try:
         await branches.create(record)
     except BaseException:
-        # No branch row points at the copy, so nothing else would ever purge it.
         try:
             await history.reset(thread_id, [])
         except Exception:
@@ -288,10 +247,6 @@ async def branch_op(
 def _turn_cut(
     messages: list[Message], anchor_row_id: str, *, must_drop: bool, keep_summary: bool
 ) -> int:
-    """Exclusive end keeping the turn that holds ``anchor_row_id``.
-
-    ``keep_summary`` refuses a cut that drops the summary; an in-place cut must set it.
-    """
     end = _rewind_end(messages, _row_index(messages, anchor_row_id))
     if keep_summary:
         _assert_keeps_summary(messages, end)
@@ -308,11 +263,6 @@ def _strands_a_branch(
     end: int,
     dropped: set[str],
 ) -> bool:
-    """Whether cutting ``messages`` at ``end`` drops a fork row or any offered option.
-
-    The second check covers compacted forks, whose navigator sits on a
-    summary row rather than the fork row itself.
-    """
     if not records:
         return False
     before = {
@@ -335,11 +285,6 @@ async def truncate_active(
     anchor_row_id: str,
     effects: RewriteEffects | None = None,
 ) -> TruncateResult:
-    """Delete the active branch's rows after the anchor's turn, in place.
-
-    Refused while another branch forks from a row that would go: its
-    navigator lives on that row, so the branch would become unreachable.
-    """
     records = await branches.list(session_id)
     active = _active_of(session_id, records)
     messages: list[Message] = await history.load(active.thread_id)
@@ -353,7 +298,6 @@ async def truncate_active(
         )
     kept = {message.row_id for message in messages[:end]}
     if dropped & kept:
-        # A duplicated id would take a kept row with it; rewrite instead.
         await history.reset(active.thread_id, messages[:end])
     else:
         await history.delete_rows(active.thread_id, dropped)
@@ -377,14 +321,8 @@ async def fork_session(
     anchor_row_id: str,
     effects: RewriteEffects | None = None,
 ) -> ForkResult:
-    """Start a new session holding the active branch through the anchor's turn.
-
-    Attachment files are copied first: the new session resolves them under
-    its own id, and a failed copy must not leave a fork with dead references.
-    """
     active = _active_of(session_id, await branches.list(session_id))
     messages: list[Message] = await history.load(active.thread_id)
-    # A fork is a new session, so it may start inside the summarized part.
     end = _turn_cut(messages, anchor_row_id, must_drop=False, keep_summary=False)
     prefix = messages[:end]
     forked_session_id = str(uuid.uuid4())
@@ -415,7 +353,6 @@ async def fork_session(
 async def activate_branch(
     *, branches: BranchStore, session_id: str, branch_id: str
 ) -> BranchRecord:
-    """Point the session at an existing branch. A session never branched is its root."""
     if branch_id == ROOT_BRANCH_ID and not await branches.list(session_id):
         return root_record(session_id, is_active=True, now=0)
     updated = await branches.set_active(session_id, branch_id)
@@ -430,9 +367,6 @@ def _split_position(
     by_id: dict[str, BranchRecord],
     position: Callable[[str | None], float],
 ) -> float:
-    """Active-thread position of the last row branches ``a`` and ``b`` share:
-    the minimum, over the tree path between them, of each hop's fork row.
-    """
     if a == b:
         return math.inf
 
@@ -468,14 +402,6 @@ def divergence_points(
     active_branch_id: str,
     messages: list[Message],
 ) -> list[dict[str, Any]]:
-    """Navigator points on the active thread ``messages`` (the whole thread).
-
-    A point exists for each fork key (a row id, or ``None`` for a fork before
-    the first row) where the key's branches and their parents fall into two
-    or more continuations, and the active branch is in one. Each continuation
-    is offered once, as the active branch or else its most recently active
-    member, ordered by its oldest member.
-    """
     merged: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     for _key, anchor_row, options in _key_points(records, active_branch_id, messages):
@@ -500,7 +426,6 @@ def _key_points(
     active_branch_id: str,
     messages: list[Message],
 ) -> Iterator[tuple[str | None, str, list[str]]]:
-    """``(fork key, anchor row id, options)`` for each fork key with a point."""
     by_id = {record.branch_id: record for record in records}
     row_position: dict[str, int] = {}
     for index, message in enumerate(messages):
@@ -531,8 +456,6 @@ def _key_points(
             continue
 
         def position(fork: str | None, key: str | None = key, r: float = r) -> float:
-            # Every branch here holds the key row, so a fork row the active
-            # thread lacks lies past it.
             if fork == key:
                 return r
             if fork is None:
@@ -575,14 +498,11 @@ async def load_active_history(
     *,
     limit: int | None = None,
 ) -> ActiveHistory:
-    """The active branch's newest ``limit`` rows, plus navigator points on them."""
     records = await branches.list(session_id)
     active = _active_of(session_id, records)
     if not records:
         messages = await history.load(active.thread_id, limit=limit)
         return ActiveHistory(session_id, active.branch_id, active.thread_id, messages, [])
-    # Points are computed on the whole thread so a fork row before the
-    # returned tail still groups branches correctly.
     full: list[Message] = await history.load(active.thread_id)
     shown = full if limit is None else full[-limit:]
     shown_ids = {message.row_id for message in shown}
@@ -599,11 +519,6 @@ async def overlay_active_previews(
     branches: BranchStore,
     summaries: list[ChatThreadSummary],
 ) -> list[ChatThreadSummary]:
-    """Sidebar rows showing each session's active branch rather than its root.
-
-    One branch query covers every row. A failure keeps the root preview for
-    the affected rows instead of hiding them.
-    """
     try:
         active_by_session = await branches.active_non_root([s.thread_id for s in summaries])
     except Exception:
@@ -647,12 +562,6 @@ async def purge_session_branches(
     session_id: str,
     effects: RewriteEffects | None = None,
 ) -> None:
-    """Delete the session transcript, every branch thread, and the branch rows.
-
-    Threads go first so a failure leaves branch rows pointing at whatever
-    survived, and a retry finishes the job. The caller must hold the session
-    idle, or a running turn could write to a thread after its wipe.
-    """
     wiped: set[str] = set()
 
     async def _wipe(thread_id: str) -> None:
@@ -673,12 +582,6 @@ async def purge_session_branches(
 
 
 async def resolve_active_thread_id(backend: Any, session_id: str) -> str:
-    """History thread the session's next turn reads and writes.
-
-    A backend without branch support stays on ``session_id``. A branch-store
-    failure propagates so the turn never silently writes the root thread. The
-    active branch's ``last_active_at`` is bumped so the sidebar sorts by it.
-    """
     store_factory = getattr(backend, "branches", None)
     if store_factory is None:
         return session_id

@@ -1,5 +1,3 @@
-"""Tests for realtime session metrics."""
-
 from __future__ import annotations
 
 import time

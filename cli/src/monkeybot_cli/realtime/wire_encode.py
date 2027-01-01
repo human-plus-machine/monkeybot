@@ -1,5 +1,3 @@
-"""Encode client realtime frames to JSON for the WebSocket wire."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ from monkeybot.gateway.realtime.wire import (
 
 
 def encode_client_frame(frame: Any) -> str:
-    """Encode a client control frame to JSON text."""
     payload: dict[str, Any] = {"kind": frame.kind}
     if isinstance(frame, ClientCloseFrame):
         payload["reason"] = frame.reason

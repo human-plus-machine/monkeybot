@@ -1,5 +1,3 @@
-"""Gemini provider replay: typed ContentBlock → Vertex ``contents``."""
-
 from __future__ import annotations
 
 import types
@@ -82,7 +80,6 @@ def test_gemini_tool_only_assistant_no_text_part() -> None:
 
 
 def _active_loop_messages() -> list[Message]:
-    """Older history + active assistant turn carrying thinking + tool call."""
     return [
         Message(role="user", content=[Text(text="first")]),
         Message(
@@ -117,11 +114,6 @@ def _active_loop_messages() -> list[Message]:
 
 
 def _has_thought_signature(part) -> str | None:
-    """Return ``thought_signature`` on a ``types.Part`` if present, else ``None``.
-
-    The google-genai SDK stores ``thought_signature`` as ``bytes`` on the wire
-    (UTF-8 encoded from any string input). Decode for assertion comparison.
-    """
     sig = getattr(part, "thought_signature", None)
     if isinstance(sig, bytes):
         return sig.decode("utf-8") or None
@@ -132,12 +124,10 @@ def test_gemini_replay_signature_only_in_active_loop() -> None:
     rest = _active_loop_messages()
     contents = _messages_to_contents(rest)
 
-    # Older assistant tool call (index 1) is outside the active loop → signature stripped.
     old_fc_part = contents[1].parts[0]
     assert old_fc_part.function_call is not None
     assert _has_thought_signature(old_fc_part) is None
 
-    # Active assistant turn (last) keeps Thinking + signed function_call.
     active = contents[-1]
     thinking_parts = [p for p in active.parts if getattr(p, "thought", False)]
     assert len(thinking_parts) == 1
@@ -155,7 +145,7 @@ def test_gemini_replay_synthetic_signature_when_missing_on_first_active_tool_cal
         Message(
             role="assistant",
             content=[
-                ToolRequest(id="c1", name="echo", args={}),  # no metadata
+                ToolRequest(id="c1", name="echo", args={}),
             ],
         ),
     ]
@@ -167,7 +157,6 @@ def test_gemini_replay_synthetic_signature_when_missing_on_first_active_tool_cal
 
 
 def test_gemini_tool_result_with_folded_text_does_not_strip_prior_signatures() -> None:
-    """System-context text folded into a tool-result user turn must not reset the loop."""
     rest = [
         Message(role="user", content=[Text(text="list skills")]),
         Message(
@@ -197,7 +186,6 @@ def test_gemini_tool_result_with_folded_text_does_not_strip_prior_signatures() -
 
 
 def test_gemini_binary_thought_signature_roundtrip() -> None:
-    """Opaque binary signatures must survive normalize → store → Part replay."""
     import base64
 
     from monkeybot.providers.gemini import (
@@ -233,7 +221,6 @@ def test_gemini_binary_thought_signature_roundtrip() -> None:
 
 
 def test_gemini_signature_prefix_and_legacy_paths() -> None:
-    """b64: marks new binary storage; unprefixed base64 still replays old opaque sigs."""
     import base64
 
     from monkeybot.providers.gemini import (
@@ -242,20 +229,17 @@ def test_gemini_signature_prefix_and_legacy_paths() -> None:
         _signature_wire_bytes,
     )
 
-    # Plain legacy/test signatures (not valid std base64) round-trip as UTF-8.
     assert _signature_wire_bytes("sig-tool") == b"sig-tool"
 
     raw = bytes([0xFF, 0x00, 0x01, 0xFE])
     assert _normalize_signature(raw).startswith(_SIGNATURE_B64_PREFIX)
 
-    # Pre-prefix storage: old normalize base64-encoded non-UTF-8 bytes with no prefix.
     legacy_b64 = base64.b64encode(raw).decode("ascii")
     assert not legacy_b64.startswith(_SIGNATURE_B64_PREFIX)
     assert _signature_wire_bytes(legacy_b64) == raw
 
 
 def test_gemini_multistep_synthetic_on_each_model_tool_turn() -> None:
-    """Each step's first functionCall needs a signature (Gemini 3 sequential FC)."""
     rest = [
         Message(role="user", content=[Text(text="do things")]),
         Message(
@@ -290,17 +274,13 @@ def test_gemini_replay_thinking_dropped_outside_active_loop() -> None:
         ),
     ]
     contents = _messages_to_contents(rest)
-    # Older assistant turn: Thinking dropped → empty Part injected as filler.
     assert all(not getattr(p, "thought", False) for p in contents[1].parts)
-    # Active assistant turn: Thinking preserved.
     thinking_in_active = [p for p in contents[-1].parts if getattr(p, "thought", False)]
     assert len(thinking_in_active) == 1
     assert thinking_in_active[0].text == "new reasoning"
 
 
 def test_gemini_omits_redacted_thinking_instead_of_failing() -> None:
-    """Credential-egress redaction swaps Thinking for RedactedThinking.
-    Vertex has no wire type for that; omit it rather than raising."""
     rest = [
         Message(role="user", content=[Text(text="hi")]),
         Message(

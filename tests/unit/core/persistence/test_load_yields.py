@@ -1,5 +1,3 @@
-"""Decoding a history load hands the event loop back between rows."""
-
 from __future__ import annotations
 
 import asyncio
@@ -23,7 +21,6 @@ def _block_for(seconds: float) -> None:
 async def test_sqlite_load_does_not_stall_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A slow decode of each row yields, and the loaded rows are unchanged."""
     conn = await open_connection("sqlite:///:memory:")
     await apply_schema(conn)
     store = SQLiteHistoryStore(conn)

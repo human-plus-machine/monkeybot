@@ -1,10 +1,3 @@
-"""Tests for the indexed-element MCP tools in browser_mcp.server.
-
-Covers the error-handling contract: a stale/unknown index must return
-{"ok": False, "error": ...} like the other domain-error tools (playbooks),
-not propagate a raw exception through the MCP boundary.
-"""
-
 from __future__ import annotations
 
 import json

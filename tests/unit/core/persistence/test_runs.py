@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.persistence.runs``."""
-
 from __future__ import annotations
 
 import os

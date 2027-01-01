@@ -1,5 +1,3 @@
-"""Golden MCP tool-surface snapshot. Fail if any tool name, docstring, or schema drifts."""
-
 from __future__ import annotations
 
 import json

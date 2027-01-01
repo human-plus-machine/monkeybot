@@ -1,24 +1,3 @@
-"""NVIDIA NIM provider via the OpenAI-compatible Chat Completions API.
-
-Hosted catalog at https://build.nvidia.com/models — free personal API key,
-~40 requests/minute. Same OpenAI-compat wire format as HuggingFace/Ollama.
-
-Configuration (environment variables or ``monkeybot.yaml``):
-
-- ``NVIDIA_API_KEY`` (**required**) — get one free at https://build.nvidia.com
-  (open any model card → "Get API Key"); starts with ``nvapi-``
-- ``NVIDIA_BASE_URL`` — OpenAI-compat base host (default:
-  ``https://integrate.api.nvidia.com/v1``)
-- ``model.name`` — model id passed to the API (e.g. ``meta/llama-3.3-70b-instruct``)
-- ``model.temperature`` — sampling temperature (default: ``0.7``; YAML-only)
-- ``model.max_tokens`` — max output tokens (default: ``60000``; YAML-only)
-
-Install the required extra::
-
-    uv sync --extra nvidia
-    # or: pip install "monkeybot[nvidia]"
-"""
-
 from __future__ import annotations
 
 import os
@@ -42,11 +21,6 @@ _DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 
 
 class NvidiaProvider:
-    """NVIDIA-hosted models (build.nvidia.com) via the OpenAI-compatible endpoint.
-
-    Requires ``monkeybot[nvidia]`` (``openai`` + ``tiktoken``) and ``NVIDIA_API_KEY``.
-    """
-
     @property
     def name(self) -> str:
         return "nvidia"
@@ -99,7 +73,6 @@ class NvidiaProvider:
         )
 
     async def warm_connection(self) -> None:
-        """Open the cached client's socket with a models list, not a completion."""
         await warm_openai_compat_connection(
             base_url=self._base_url,
             api_key=self._api_key,

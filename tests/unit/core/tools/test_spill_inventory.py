@@ -1,5 +1,3 @@
-"""Tests for session-scoped spill cleanup and inventory previews."""
-
 from __future__ import annotations
 
 import json
@@ -211,7 +209,6 @@ def test_session_spill_dirs_skips_traversal_legacy_id(tmp_path: Path) -> None:
 
 
 def test_write_spill_skips_uncontained_underscore_fallback(tmp_path: Path) -> None:
-    """A symlink at spill/_ must not become a write escape."""
     from monkeybot.core.tools.spill_inventory import write_spill_with_inventory
 
     ws = tmp_path / "ws"
@@ -221,7 +218,6 @@ def test_write_spill_skips_uncontained_underscore_fallback(tmp_path: Path) -> No
     spill = ws / ".monkeybot" / "spill"
     spill.mkdir(parents=True)
     (spill / "_").symlink_to(outside, target_is_directory=True)
-    # Force the sanitized dir itself to escape so the code takes the `_` fallback.
     (spill / "thread-1").symlink_to(outside, target_is_directory=True)
 
     out = write_spill_with_inventory("payload", ws, "thread-1", "call-1")
@@ -276,9 +272,6 @@ def test_write_run_command_output_spill_round_trips(tmp_path: Path) -> None:
     )
     text = (tmp_path / rel).read_text(encoding="utf-8")
     assert "exit_code=2" in text and "out-body" in text and "err-body" in text
-
-
-# --- Finding 9: stdout shown twice when it is small --------------------------------
 
 
 def test_small_stdout_not_duplicated() -> None:

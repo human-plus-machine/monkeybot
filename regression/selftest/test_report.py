@@ -1,6 +1,3 @@
-"""Self-check for the gate logic in ``regression/t4/report.py`` and the aggregation in
-``regression/t4/persistence.py``."""
-
 from __future__ import annotations
 
 import asyncio
@@ -78,13 +75,11 @@ def _share_row(report: str) -> str:
 
 
 def test_cache_read_share_counts_cache_tokens_by_provider() -> None:
-    # 900 reads over 100 uncached + 900 read + 100 creation.
     anthropic = [_agg(input_tokens=100, cache_read_tokens=900, cache_creation_tokens=100)]
     baseline = _baseline([_agg(input_tokens=100, cache_read_tokens=100)])
     report = build_markdown_report(_record(anthropic, provider="claude"), baseline, [], [])
     assert _share_row(report) == "| Cache-read share | 50.0% | 81.8% | +31.8 pp |"
 
-    # Gemini's prompt count already includes the cached tokens, so 900 of 1,100.
     gemini = [_agg(input_tokens=1100, cache_read_tokens=900)]
     report = build_markdown_report(_record(gemini, provider="gemini"), None, [], [])
     assert _share_row(report) == "| Cache-read share | — | 81.8% | — |"
@@ -113,14 +108,14 @@ def test_regression_from_passed_to_failed_vs_baseline() -> None:
 
 def test_token_regression_over_15pct_hard_fails() -> None:
     baseline = _baseline([_agg(input_tokens=1000, output_tokens=500)])
-    current = _record([_agg(input_tokens=1300, output_tokens=500)])  # total +20%
+    current = _record([_agg(input_tokens=1300, output_tokens=500)])
     hard, _ = compare_to_baseline(baseline, current)
     assert any("total tokens" in h for h in hard)
 
 
 def test_token_regression_under_15pct_does_not_fail() -> None:
     baseline = _baseline([_agg(input_tokens=1000, output_tokens=500)])
-    current = _record([_agg(input_tokens=1050, output_tokens=500)])  # total +3.3%
+    current = _record([_agg(input_tokens=1050, output_tokens=500)])
     hard, _ = compare_to_baseline(baseline, current)
     assert hard == []
 
@@ -141,9 +136,6 @@ def test_tool_error_increase_is_hard_fail() -> None:
 
 
 def test_cli_fail_on_regression_does_not_require_baseline() -> None:
-    """--fail-on-regression alone (no --require-baseline, no baseline file committed yet)
-    must not hard-fail just because the baseline is missing — that's the whole point of
-    decoupling the two flags. It must still fail on this run's own scenario failures."""
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
         no_baseline = tmp_path / "does-not-exist.json"
@@ -269,11 +261,11 @@ def test_materialize_workspace_copies_fixture_and_substitutes_subdir() -> None:
         assert (dest / "calc" / "ops.py").is_file()
         assert (dest / "AGENTS.md").is_file()
         assert resolved.messages == ["look in eval-coding-demo/calc"]
-        assert scenario.messages == ["look in {workspace_subdir}/calc"]  # input untouched
+        assert scenario.messages == ["look in {workspace_subdir}/calc"]
 
         (dest / "calc" / "ops.py").write_text("# scribbled\n")
         _, again = materialize_workspace(scenario, root)
-        assert "scribbled" not in (again / "calc" / "ops.py").read_text()  # fresh copy per run
+        assert "scribbled" not in (again / "calc" / "ops.py").read_text()
 
     plain, none_dir = materialize_workspace(Scenario(id="p", messages=["hi"]))
     assert none_dir is None and plain.messages == ["hi"]
@@ -296,8 +288,8 @@ def test_overlays_are_copied_over_the_fixture_and_define_the_pristine_files() ->
     with tempfile.TemporaryDirectory() as tmp:
         _, dest = materialize_workspace(scenario, Path(tmp))
         pricing = (dest / "shop" / "pricing.py").read_text()
-        assert "return int(amount_cents" in pricing  # overlay wins over the green fixture
-        assert (dest / "shop" / "taxes.py").is_file()  # untouched fixture files remain
+        assert "return int(amount_cents" in pricing
+        assert (dest / "shop" / "taxes.py").is_file()
     assert "return int(amount_cents" in fixture_file(scenario, "shop/pricing.py").read_text()
     assert fixture_file(scenario, "shop/taxes.py").is_file()
     assert fixture_file(scenario, "nope.py") is None

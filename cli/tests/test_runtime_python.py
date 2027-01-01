@@ -1,5 +1,3 @@
-"""Tests for runtime_python resolution."""
-
 from __future__ import annotations
 
 import logging
@@ -63,7 +61,6 @@ def test_falls_back_to_uv_run_when_pyproject_present(tmp_path: Path) -> None:
 
 
 def test_falls_back_to_cli_executable_for_config_only_tree(tmp_path: Path) -> None:
-    # No .venv, no pyproject.toml — legacy monkeybot_config/-only agent.
     runtime = resolve_runtime_python(tmp_path)
 
     assert runtime.source == "cli"
@@ -470,7 +467,6 @@ def test_prepare_runtime_python_probes_once_without_pyproject(tmp_path: Path, mo
 def test_prepare_config_only_empty_yaml_reuses_cli_env_when_memory_present(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A config-only agent whose CLI env already has MemPalace needs no managed runtime."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     (tmp_path / "monkeybot_config").mkdir()
     (tmp_path / "monkeybot_config" / "monkeybot.yaml").write_text("{}\n", encoding="utf-8")
@@ -511,7 +507,6 @@ def test_prepare_config_only_memory_disabled_never_provisions(
 def test_prepare_config_only_broken_venv_does_not_provision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A present ``.venv`` is the agent's interpreter; do not swap in a cache venv."""
     _write_memory_config(tmp_path, enabled=True)
     venv_bin = tmp_path / ".venv" / "bin"
     venv_bin.mkdir(parents=True)
@@ -535,7 +530,6 @@ def _isolate_managed_cache(
     extras: tuple[str, ...] = (),
     browser_requirement: str | None = None,
 ) -> Path:
-    """Point the managed-runtime cache at ``tmp_path`` and pretend uv is installed."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     monkeypatch.setattr(
         "monkeybot_cli.runtime_python.shutil.which",
@@ -559,7 +553,6 @@ def _isolate_managed_cache(
 
 
 def _fake_uv(calls: list[list[str]], *, install_returncode: int = 0, stderr: str = ""):
-    """subprocess.run double that materializes a venv interpreter for ``uv venv``."""
 
     def fake_run(argv, **kwargs):
         del kwargs
@@ -702,7 +695,6 @@ def test_managed_runtime_installs_from_local_checkout_when_present(
 def test_managed_runtime_installs_browser_mcp_from_checkout(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The gateway interpreter must be able to run ``python -m browser_mcp.server``."""
     checkout = tmp_path / "monkeybot-src"
     browser = checkout / "integrations" / "browser-mcp"
     browser.mkdir(parents=True)
@@ -749,7 +741,6 @@ def test_browser_mcp_requirement_pins_the_cli_package(
 def test_managed_runtime_reinstalls_when_cached_browser_mcp_is_missing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A memory cache from before the browser package was mirrored is rebuilt."""
     runtime_dir = _isolate_managed_cache(
         tmp_path,
         monkeypatch,
@@ -861,7 +852,6 @@ def test_managed_memory_requirement_uses_checkout_env(
 def test_managed_runtime_retires_existing_dir_instead_of_rmtree(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Re-provision renames the old tree aside so live readers keep their files."""
     runtime_dir = _isolate_managed_cache(tmp_path, monkeypatch)
     old_interpreter = runtime_dir / "bin" / "python"
     old_interpreter.parent.mkdir(parents=True)
@@ -871,7 +861,6 @@ def test_managed_runtime_retires_existing_dir_instead_of_rmtree(
     monkeypatch.setattr("monkeybot_cli.runtime_python.subprocess.run", _fake_uv(calls))
     monkeypatch.setattr(
         "monkeybot_cli.runtime_python.run_probe",
-        # First probe (cache reuse) fails; staged probe after install passes.
         lambda runtime, code, **kwargs: (
             Path(runtime.argv[0]).resolve() != old_interpreter.resolve()
         ),
@@ -969,7 +958,6 @@ def test_managed_runtime_fail_closed_when_probe_still_fails(
 def test_managed_runtime_mirrors_installed_extras(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A provider that lives in an extra must survive the interpreter swap."""
     _isolate_managed_cache(tmp_path, monkeypatch, extras=("openai", "postgres"))
     calls: list[list[str]] = []
     monkeypatch.setattr("monkeybot_cli.runtime_python.subprocess.run", _fake_uv(calls))
@@ -989,7 +977,6 @@ def test_managed_runtime_mirrors_installed_extras(
 def test_managed_runtime_includes_yaml_provider_extra(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Config-only NVIDIA agents need tiktoken even when the CLI env is thin."""
     cfg = tmp_path / "monkeybot_config"
     cfg.mkdir()
     (cfg / "monkeybot.yaml").write_text(
@@ -1014,7 +1001,6 @@ def test_managed_runtime_includes_yaml_provider_extra(
 def test_managed_runtime_uses_explicit_config_for_provider_extra(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``--config`` elsewhere must still drive the provider extra into the pin."""
     agent_root = tmp_path / "agent"
     agent_root.mkdir()
     (agent_root / "monkeybot_config").mkdir()
@@ -1062,7 +1048,6 @@ def test_managed_runtime_fail_closed_on_unreadable_yaml(
 def test_resolve_managed_runtime_tolerates_bad_yaml(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Quiet resolve must stay total; bad YAML is fail-closed only at provision."""
     cfg = tmp_path / "monkeybot_config"
     cfg.mkdir()
     (cfg / "monkeybot.yaml").write_text("model: [\n", encoding="utf-8")
@@ -1079,7 +1064,6 @@ def test_resolve_managed_runtime_tolerates_bad_yaml(
 def test_managed_runtime_dir_separates_checkout_from_pypi(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Checkout installs must not reuse a PyPI-keyed cache directory."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     checkout = tmp_path / "src"
     checkout.mkdir()
@@ -1099,7 +1083,6 @@ def test_managed_runtime_dir_separates_checkout_from_pypi(
 def test_managed_runtime_dir_invalidates_on_source_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Editing packaged source must not silently reuse a snapshot cache dir."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     checkout = tmp_path / "monkeybot-src"
     pkg = checkout / "src" / "monkeybot"
@@ -1110,7 +1093,6 @@ def test_managed_runtime_dir_invalidates_on_source_edit(
 
     before = managed_memory_runtime_dir("3.1.2", ("nvidia",), checkout=checkout)
     source.write_text("x = 2\n", encoding="utf-8")
-    # Force a newer mtime even on filesystems with coarse timestamp resolution.
     st = source.stat()
     os.utime(source, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
     after = managed_memory_runtime_dir("3.1.2", ("nvidia",), checkout=checkout)
@@ -1121,7 +1103,6 @@ def test_managed_runtime_dir_invalidates_on_source_edit(
 def test_managed_runtime_dir_separates_distinct_extra_sets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Changing the installed extras must not silently reuse a stale runtime."""
     monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
     bare = managed_memory_runtime_dir("3.1.2")
     openai = managed_memory_runtime_dir("3.1.2", ("openai",))
@@ -1146,7 +1127,6 @@ def test_mirrored_extras_uses_extra_installed_and_skips_unmirrored(
 def test_mirrored_extras_skips_base_probe_modules(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``google.genai`` is a core dep — gemini / realtime-gemini must not pollute the mirror."""
     monkeypatch.setattr("monkeybot_cli.runtime_python.extra_installed", lambda extra: True)
 
     mirrored = mirrored_monkeybot_extras()

@@ -1,5 +1,3 @@
-"""Self-check for ``regression/t4/paired.py`` and the ``--stats`` / ``--guards`` report flags."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -90,7 +88,6 @@ def test_guard_evidence_failure_is_hard() -> None:
 
 
 def test_guard_noisy_failure_is_a_warning() -> None:
-    # One of ten scenarios flips: past a 5 pp limit at the point, not at the bound.
     baseline = _scenarios(10, passed=10)
     current = _scenarios(10, passed=9)
     results = evaluate_guards([Guard("pass rate", "passed", limit_pp=5)], baseline, current)
@@ -204,9 +201,6 @@ def test_cli_guard_needs_baseline(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert "--guards needs a baseline" in capsys.readouterr().out
 
 
-# --------------------------------------------------------------------- review follow-ups
-
-
 def test_load_guards_wraps_bad_yaml_and_rejects_nan(tmp_path: Path) -> None:
     bad = tmp_path / "bad.yaml"
     bad.write_text("- {name: x, metric: passed, limit_pp: [\n", encoding="utf-8")
@@ -223,7 +217,7 @@ def test_single_cluster_is_flagged_not_hidden() -> None:
     assert change is not None and change.degenerate
     assert change.ci95_pp == (change.change_pp, change.change_pp)
     assert "one cluster" in change.describe()
-    guard = Guard(name="g", metric=PASSED, limit_pp=200)  # within limit
+    guard = Guard(name="g", metric=PASSED, limit_pp=200)
     base = [_agg("memory/a", "passed"), _agg("memory/b", "passed")]
     cur = [_agg("memory/a", "passed"), _agg("memory/b", "passed")]
     [result] = evaluate_guards([guard], base, cur, cluster_by="category")
@@ -240,7 +234,7 @@ def test_trials_compare_pairs_pass_rates() -> None:
         "scenarios": {
             "s1": {"passed": 2, "runs": 2},
             "s2": {"passed": 2, "runs": 2},
-            "s3": {"passed": 0, "runs": 0},  # never ran: not paired
+            "s3": {"passed": 0, "runs": 0},
             "only_a": {"passed": 1, "runs": 1},
         },
     }
@@ -270,7 +264,7 @@ def test_cli_guard_failure_exits_without_fail_on_regression(
     argv = ["--run", str(run_path), "--baseline", str(baseline_path), "--no-ledger"]
     assert main([*argv, "--guards", str(guards)]) == 1
     assert "guard 'pass rate'" in capsys.readouterr().out
-    assert main(argv) == 0  # without guards the same drift only fails under the flag
+    assert main(argv) == 0
 
 
 def test_cli_malformed_guards_yaml_exits_2(

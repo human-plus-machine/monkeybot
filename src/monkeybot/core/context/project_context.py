@@ -1,15 +1,3 @@
-"""Project instructions (``AGENTS.md``) and a deterministic repo overview for coding mode.
-
-Both land in the *stable* system-prompt prefix, so the output must be byte-identical
-for an unchanged workspace: sorted, no timestamps, no git state (that arrives per turn
-via ``core.coding.git_context_hook``), and no listing of files an agent routinely
-creates mid-task (only fixed well-known root files and directories), so ordinary
-edits do not rewrite the prefix and open a new context epoch.
-
-Filesystem surprises degrade to a skip, not a failed turn: symlink loops, paths that
-resolve outside the workspace, and directory names that would break a line are ignored.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +15,6 @@ _MAX_OVERVIEW_ENTRIES = 80
 _MAX_SUBDIRS_PER_KEY_DIR = 12
 _MAX_JSON_BYTES = 256_000
 
-# Directories never shown (same spirit as grep/glob noise dirs).
 _SKIP_DIRS = frozenset(
     {
         "node_modules",
@@ -42,11 +29,9 @@ _SKIP_DIRS = frozenset(
         "site-packages",
     }
 )
-# Directories whose child *directories* (packages/modules) are worth one more level.
 _KEY_DIRS = frozenset(
     {"src", "lib", "app", "apps", "packages", "pkg", "cmd", "internal", "crates", "services"}
 )
-# Root files shown by name; anything else at the root is omitted on purpose.
 _ROOT_FILES = (
     "AGENTS.md",
     "CLAUDE.md",
@@ -74,16 +59,10 @@ _VOLATILE_TITLE_LINE = re.compile(
 
 
 def _neutralize_volatile_headings(text: str) -> str:
-    """Demote ``## Skills`` etc. so the cache splitter cannot mistake them for the volatile tail."""
     return _VOLATILE_TITLE_LINE.sub(r"### \1", text)
 
 
 def _contained(root: Path, candidate: Path) -> Path | None:
-    """Resolved ``candidate`` when it stays inside ``root``.
-
-    ``Path.resolve`` raises ``RuntimeError`` on a symlink loop (not ``OSError``), which
-    must not fail the turn.
-    """
     try:
         resolved = candidate.resolve()
         resolved.relative_to(root)
@@ -93,16 +72,10 @@ def _contained(root: Path, candidate: Path) -> Path | None:
 
 
 def _line_safe_name(name: str) -> bool:
-    """False when ``name`` could inject a new line or a NUL into the cached prefix."""
     return bool(name) and not any(char in name for char in "\n\r\x00")
 
 
 def _instruction_file(root: Path, name: str) -> Path | None:
-    """Instruction file under ``root``, or ``None`` when ``name`` escapes or is unusable.
-
-    Absolute paths and ``..`` are not special-cased: ``_contained`` keeps whatever
-    still resolves inside the workspace, and skips what does not.
-    """
     if not _line_safe_name(name):
         return None
     resolved = _contained(root, root / name)
@@ -119,7 +92,6 @@ def _regular_file(root: Path, name: str) -> Path | None:
 
 
 def _read_capped(path: Path, limit: int) -> tuple[bytes, bool] | None:
-    """Read at most ``limit`` bytes. The bool is true when the file continues past them."""
     try:
         with path.open("rb") as handle:
             raw = handle.read(limit + 1)
@@ -132,14 +104,6 @@ def load_project_instructions(
     workspace_root: Path,
     names: Sequence[str] = DEFAULT_PROJECT_INSTRUCTIONS_FILES,
 ) -> str:
-    """Contents of the first instruction file found under ``workspace_root``, or ``""``.
-
-    ``names`` is tried in order. A file that resolves outside the workspace (a symlink
-    escape or loop) is skipped. Text beyond ``MAX_INSTRUCTIONS_CHARS`` — or a file whose
-    byte window is larger than we will read — is cut with a note that says where to read
-    the rest. A blank window on a longer file still counts as that file, so a leading
-    pad cannot hide it and fall through to the next name.
-    """
     try:
         root = Path(workspace_root).resolve()
     except (OSError, RuntimeError):
@@ -193,7 +157,6 @@ def _has_make_test_target(path: Path) -> bool:
 
 
 def _toolchains(root: Path) -> list[str]:
-    """One ``language (markers) — tests: `cmd``` line per detected toolchain."""
     lines: list[str] = []
 
     def present(*names: str) -> list[str]:
@@ -244,7 +207,6 @@ def _child_dirs(root: Path, path: Path) -> list[str]:
 
 
 def repo_overview(workspace_root: Path) -> str:
-    """Toolchain guess plus a short, sorted layout of ``workspace_root``; ``""`` if unremarkable."""
     try:
         root = Path(workspace_root).resolve()
     except (OSError, RuntimeError):
@@ -269,7 +231,6 @@ def repo_overview(workspace_root: Path) -> str:
 
 
 def _overview_text(toolchain: list[str], entries: list[str], shown: int) -> str:
-    """Toolchain plus the first ``shown`` layout entries. The rest is one count."""
     out: list[str] = []
     if toolchain:
         out.append("Toolchain: " + "; ".join(toolchain))
@@ -284,7 +245,6 @@ def _overview_text(toolchain: list[str], entries: list[str], shown: int) -> str:
 
 
 def _fit_overview(toolchain: list[str], entries: list[str]) -> str:
-    """Most entries that fit the character cap, never more than ``_MAX_OVERVIEW_ENTRIES``."""
     cap = SECTION_CHAR_CAPS["repo_overview"]
     limit = min(len(entries), _MAX_OVERVIEW_ENTRIES)
     best = 0
