@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from monkeybot.core.types.content_blocks import ContentBlock, Text
 
@@ -16,6 +16,7 @@ class ToolExecutionResult:
     file_changes: tuple[FileChangeRecord, ...] = ()
     mcp_registry_mutated: bool = False
     park_turn: bool = False
+    mcp_app: dict[str, Any] | None = None
 
     @staticmethod
     def ok_text(text: str) -> ToolExecutionResult:

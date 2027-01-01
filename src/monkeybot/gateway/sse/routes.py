@@ -53,6 +53,7 @@ from monkeybot.todo_list.store import TodoListStore
 
 from .goal_routes import build_goals_router
 from .loop_port import LoopPort, UsagePort
+from .mcp_app_routes import build_mcp_apps_router
 from .models import (
     AdmissionAcceptedResponse,
     AgentUsageResponse,
@@ -1231,6 +1232,14 @@ def create_app(
         modes_cfg = _current_modes_config()
         target_mode = _validate_mode_name(modes_cfg, body.mode) if body.mode is not None else None
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
+        if bus.mcp_app_contexts:
+            app_context_blocks = [
+                Text(text=f'<mcp-app-context app="{app_id}">\n{ctx_text}\n</mcp-app-context>')
+                for app_id, ctx_text in bus.mcp_app_contexts.items()
+                if ctx_text.strip()
+            ]
+            if app_context_blocks:
+                user_content = [*app_context_blocks, *user_content]
         storage = getattr(request.app.state, "storage", None)
         await _try_acquire_turn(
             bus=bus,
@@ -1298,6 +1307,14 @@ def create_app(
                 uuid.uuid4().hex,
             )
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
+        if bus.mcp_app_contexts:
+            app_context_blocks = [
+                Text(text=f'<mcp-app-context app="{app_id}">\n{ctx_text}\n</mcp-app-context>')
+                for app_id, ctx_text in bus.mcp_app_contexts.items()
+                if ctx_text.strip()
+            ]
+            if app_context_blocks:
+                user_content = [*app_context_blocks, *user_content]
         try:
             position = bus.admission.enqueue_steer(user_content)
         except AdmissionQueueFullError as exc:
@@ -1331,6 +1348,14 @@ def create_app(
     ) -> AdmissionAcceptedResponse:
         bus = _require_bus(reg_dep, session_id)
         user_content = _parse_user_content(body=body, session_id=session_id, request=request)
+        if bus.mcp_app_contexts:
+            app_context_blocks = [
+                Text(text=f'<mcp-app-context app="{app_id}">\n{ctx_text}\n</mcp-app-context>')
+                for app_id, ctx_text in bus.mcp_app_contexts.items()
+                if ctx_text.strip()
+            ]
+            if app_context_blocks:
+                user_content = [*app_context_blocks, *user_content]
         storage = getattr(request.app.state, "storage", None)
         acquired = await _try_acquire_turn(
             bus=bus,
@@ -2083,6 +2108,7 @@ def create_app(
     app.include_router(build_scheduler_router(loop_port=loop, registry=reg))
     app.include_router(build_goals_router())
     app.include_router(build_swarms_router())
+    app.include_router(build_mcp_apps_router())
     app.include_router(build_admin_router())
 
     @app.get("/health", response_model=HealthResponse)

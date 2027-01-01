@@ -133,6 +133,7 @@ def _tool_outcome(
         call_id=call.call_id,
         error_kind=_envelope_error_kind(result.error, body),
         duration_ms=duration_ms,
+        mcp_app=result.mcp_app,
     )
     response = ToolResponse(
         id=call.call_id,

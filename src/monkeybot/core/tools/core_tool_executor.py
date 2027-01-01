@@ -72,6 +72,7 @@ from monkeybot.core.mcp.mcp_client import (
     MCPServerNotConnectedError,
 )
 from monkeybot.core.mcp.ports_mcp import MCPClientPort
+from monkeybot.core.mcp.ui_ext import compact_mcp_app_event_payload
 from monkeybot.core.memory.subsystem import MemorySubsystem
 from monkeybot.core.persistence.backends import RunStore, ScheduledLoopStore
 from monkeybot.core.persistence.runs import make_run_id
@@ -1348,6 +1349,7 @@ class CoreToolExecutor(ToolExecutorPort):
             return egress_denial
         result_text: str | None = None
         err_text: str | None = None
+        mcp_app_payload: dict[str, Any] | None = None
         handler = _tool_handler_kind(name, mcp=self._mcp, extra_tools=self._extra_tools)
         logger.debug(
             "tool dispatch %s",
@@ -1494,9 +1496,31 @@ class CoreToolExecutor(ToolExecutorPort):
                         result_text, err_text = None, hidden
                     else:
                         try:
-                            text = await self._mcp.call_tool(
-                                server_name, tool_name, args, meta=_mcp_call_meta(ctx)
+                            get_ui_meta = getattr(self._mcp, "get_tool_ui_meta", None)
+                            ui_meta = (
+                                get_ui_meta(server_name, tool_name)
+                                if callable(get_ui_meta)
+                                else None
                             )
+                            call_raw = getattr(self._mcp, "call_tool_raw", None)
+                            if ui_meta is not None and ui_meta.resource_uri and callable(call_raw):
+                                text, raw_result = await call_raw(
+                                    server_name,
+                                    tool_name,
+                                    args,
+                                    meta=_mcp_call_meta(ctx),
+                                )
+                                mcp_app_payload = compact_mcp_app_event_payload(
+                                    server=server_name,
+                                    tool=tool_name,
+                                    ui_meta=ui_meta,
+                                    args=args,
+                                    raw_result=raw_result,
+                                )
+                            else:
+                                text = await self._mcp.call_tool(
+                                    server_name, tool_name, args, meta=_mcp_call_meta(ctx)
+                                )
                             result_text, err_text = text, None
                             _record_mcp_use(ctx, server_name)
                         except MCPServerNotConnectedError as exc:
@@ -1596,6 +1620,8 @@ class CoreToolExecutor(ToolExecutorPort):
         if err_text is not None:
             return ToolExecutionResult.err(err_text)
         result = ToolExecutionResult.ok_text(result_text or "")
+        if mcp_app_payload is not None:
+            result = replace(result, mcp_app=mcp_app_payload)
         if preimages:
             records = await self._off_loop(
                 commit_file_changes,

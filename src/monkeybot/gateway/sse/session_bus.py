@@ -108,6 +108,7 @@ class SessionBus:
         """Coding-mode read/write ledger; per session because ``CoreToolExecutor`` is per request."""
         self.mcp_visibility = MCPSessionVisibility()
         """Idle hiding for MCP servers in this chat. The connection stays process-wide."""
+        self.mcp_app_contexts: dict[str, str] = {}
         self.transcript_writer: TranscriptWriter | None = None
         """Lazily-created ``TranscriptWriter`` (internal debugging only); None when disabled."""
         self.admission = InputAdmission()
