@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import difflib
 import json
 import logging
@@ -18,8 +17,6 @@ _DRIVER_JS = (_ASSETS_DIR / "pa_driver.js").read_text(encoding="utf-8")
 
 _DRIVER_SOURCE = _DOM_TREE_JS + "\n" + _DRIVER_JS
 
-_INJECT_CHUNK_CHARS = 24_000
-_CDP_SOURCE_JSON_LIMIT = 60_000
 _FILL_MODES = frozenset({"auto", "keys", "fast"})
 _STALE_INDEX_MSG = (
     "Element index not found (stale or navigated). "
@@ -29,46 +26,15 @@ _FOOTER_BELOW = (
     "… {n} more interactive elements below the viewport (scroll or pass viewport_only=false)"
 )
 _FOOTER_TRUNCATED = "… truncated, {k} elements omitted; use contains= or scroll"
-_IPC_WAIT_CHUNK_S = 4.0
+_IPC_WAIT_TIMEOUT_HEADROOM_S = 5.0
 _NAVIGATED_MARKERS = (
     "context destroyed",
     "inspected target navigated",
     "execution context was destroyed",
 )
 
-_INJECT_EVAL_JS = (
-    "(() => {"
-    "if (window.__bmcp) return;"
-    "try {"
-    "const src = atob(window.__bmcpChunks.join(''));"
-    "delete window.__bmcpChunks;"
-    "(0, eval)(src);"
-    "} catch (e) {"
-    "window.__bmcpInjectError = String((e && e.message) || e);"
-    "}"
-    "})()"
-)
-
-_CDP_JOIN_SCRIPT = (
-    "(function(){"
-    "if (window.__bmcp) return;"
-    "try {"
-    "const src = atob((window.__bmcpChunks || []).join(''));"
-    "delete window.__bmcpChunks;"
-    "(0, eval)(src);"
-    "} catch (e) {"
-    "window.__bmcpInjectError = String((e && e.message) || e);"
-    "}"
-    "})()"
-)
-
 
 class ElementNotFoundError(RuntimeError): ...
-
-
-def _b64_chunks(source: str, size: int = _INJECT_CHUNK_CHARS) -> list[str]:
-    encoded = base64.b64encode(source.encode("utf-8")).decode("ascii")
-    return [encoded[i : i + size] for i in range(0, len(encoded), size)]
 
 
 def _has_helper(helpers: Any, name: str) -> bool:
@@ -120,16 +86,6 @@ def mark_driver_stale(target: Any | None = None) -> None:
         handle.state.driver_registered = False
 
 
-def _cdp_chunk_script(chunk: str) -> str:
-    return (
-        "(function(){"
-        "if (window.__bmcp) return;"
-        "window.__bmcpChunks = window.__bmcpChunks || [];"
-        f"window.__bmcpChunks.push({json.dumps(chunk)});"
-        "})()"
-    )
-
-
 def _wrapped_driver_source() -> str:
     return (
         "(function(){\n"
@@ -142,13 +98,7 @@ def _wrapped_driver_source() -> str:
 
 
 def _register_via_cdp(handle: TabHandle) -> None:
-    for chunk in _b64_chunks(_DRIVER_SOURCE):
-        source = _cdp_chunk_script(chunk)
-        payload = json.dumps({"source": source})
-        if len(payload) >= _CDP_SOURCE_JSON_LIMIT:
-            raise RuntimeError("DOM driver registration chunk exceeds IPC JSON limit")
-        handle.cdp("Page.addScriptToEvaluateOnNewDocument", source=source)
-    handle.cdp("Page.addScriptToEvaluateOnNewDocument", source=_CDP_JOIN_SCRIPT)
+    handle.cdp("Page.addScriptToEvaluateOnNewDocument", source=_wrapped_driver_source())
 
 
 def _register_via_init_script(handle: TabHandle) -> None:
@@ -158,11 +108,7 @@ def _register_via_init_script(handle: TabHandle) -> None:
 
 
 def _inject_current(target: Any) -> None:
-    handle = as_handle(target)
-    handle.evaluate("window.__bmcpChunks = []")
-    for chunk in _b64_chunks(_DRIVER_SOURCE):
-        handle.evaluate(f"window.__bmcpChunks.push({json.dumps(chunk)})")
-    handle.evaluate(_INJECT_EVAL_JS)
+    as_handle(target).evaluate(_wrapped_driver_source())
 
 
 def _register_driver_for_new_documents(target: Any) -> None:
@@ -453,23 +399,19 @@ def wait_for_selector(
     timeout: float = 10.0,
 ) -> dict:
     handle = as_handle(target)
-    remaining = max(float(timeout), 0.0)
-    last: dict[str, Any] = {"found": False}
-    while True:
-        chunk_s = min(remaining, _IPC_WAIT_CHUNK_S) if remaining > 0 else 0.0
-        try:
-            result = handle.evaluate(_wait_for_expr(selector, visible, chunk_s))
-        except RuntimeError as exc:
-            msg = str(exc).lower()
-            if any(marker in msg for marker in _NAVIGATED_MARKERS):
-                return {"found": False, "navigated": True}
-            raise
-        last = _as_wait_result(result)
-        if last.get("found") or last.get("error") or remaining <= 0:
-            return last
-        remaining -= chunk_s
-        if remaining <= 0:
-            return last
+    wait_s = max(float(timeout), 0.0)
+    response_timeout = wait_s + _IPC_WAIT_TIMEOUT_HEADROOM_S
+    try:
+        result = handle.evaluate(
+            _wait_for_expr(selector, visible, wait_s),
+            response_timeout=response_timeout,
+        )
+    except RuntimeError as exc:
+        msg = str(exc).lower()
+        if any(marker in msg for marker in _NAVIGATED_MARKERS):
+            return {"found": False, "navigated": True}
+        raise
+    return _as_wait_result(result)
 
 
 def _ensure_call(target: Any, expression: str) -> Any:

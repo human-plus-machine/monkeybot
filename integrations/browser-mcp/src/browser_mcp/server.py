@@ -28,18 +28,6 @@ def tool_surface() -> dict[str, object]:
     }
 
 
-def _use_per_chat_async_tools() -> None:
-    for tool in mcp._tool_manager.list_tools():
-        entry = getattr(tool.fn, "_async_entry", None)
-        if entry is None:
-            continue
-        tool.fn = entry
-        tool.is_async = True
-
-
-_use_per_chat_async_tools()
-
-
 def _stop_daemon_for_shutdown() -> None:
     try:
         backend.stop_all_backends_best_effort()
