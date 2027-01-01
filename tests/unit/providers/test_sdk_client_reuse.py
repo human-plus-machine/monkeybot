@@ -217,6 +217,7 @@ async def test_gemini_client_follows_endpoint_not_model(monkeypatch: pytest.Monk
     monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
     monkeypatch.delenv("VERTEX_AI_LOCATION", raising=False)
     monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
 
     keyed = GeminiProvider(api_key="studio-key")
     assert keyed._client("gemini-2.5-flash") is keyed._client("gemini-2.5-pro")
@@ -232,7 +233,10 @@ async def test_gemini_client_follows_endpoint_not_model(monkeypatch: pytest.Monk
 
     http_options = {"timeout": _GEMINI_HTTP_TIMEOUT_MS}
     assert constructed == [
-        {"api_key": "studio-key", "http_options": http_options},
+        {
+            "api_key": "studio-key",
+            "http_options": {**http_options, "api_version": "v1beta"},
+        },
         {
             "vertexai": True,
             "project": "proj",
@@ -246,6 +250,11 @@ async def test_gemini_client_follows_endpoint_not_model(monkeypatch: pytest.Monk
             "http_options": http_options,
         },
     ]
+
+    constructed.clear()
+    monkeypatch.setenv("GOOGLE_GENAI_API_VERSION", "v1")
+    GeminiProvider(api_key="studio-key")._client("gemini-2.5-flash")
+    assert constructed == [{"api_key": "studio-key", "http_options": http_options}]
 
 
 class _LocalOkHandler(BaseHTTPRequestHandler):

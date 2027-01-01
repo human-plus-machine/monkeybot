@@ -59,6 +59,7 @@ class ToolCallResult:
     call_id: str = ""
     error_kind: str | None = None
     duration_ms: int | None = None
+    mcp_app: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -936,6 +937,8 @@ def event_to_json(event: AgentEvent) -> str:
         payload = {**base, "tool": event.tool, "result": event.result, "error": event.error}
         if event.call_id:
             payload["call_id"] = event.call_id
+        if event.mcp_app is not None:
+            payload["mcp_app"] = dict(event.mcp_app)
     elif isinstance(event, FileChange):
         payload = {
             **base,
@@ -1134,6 +1137,8 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool)
             else None
         )
+        mcp_app_raw = payload.get("mcp_app")
+        mcp_app = dict(mcp_app_raw) if isinstance(mcp_app_raw, dict) else None
         return ToolCallResult(
             request_id=rid,
             tool=tool,
@@ -1142,6 +1147,7 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             call_id=call_id,
             error_kind=error_kind,
             duration_ms=duration_ms,
+            mcp_app=mcp_app,
         )
     if t == "TurnComplete":
         usage = _usage_from_obj(payload.get("usage"))

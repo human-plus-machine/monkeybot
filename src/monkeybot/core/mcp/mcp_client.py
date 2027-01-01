@@ -32,6 +32,14 @@ from monkeybot.core.mcp.skills_ext import (
     skill_entry_file,
     verify_skill_digest,
 )
+from monkeybot.core.mcp.ui_ext import (
+    MCP_UI_CLIENT_CAPABILITY,
+    MCP_UI_EXTENSION_ID,
+    MCPToolUIMeta,
+    extract_tool_ui_meta,
+    serialize_call_tool_result_raw,
+    tool_visible_to_model,
+)
 from monkeybot.core.types.types_tools import ToolDef
 
 logger = logging.getLogger(__name__)
@@ -426,6 +434,7 @@ class _ServerRecord:
     tools: list[ToolDef]
     capabilities: dict[str, bool] | None = None
     skills: list[MCPSkillEntry] = field(default_factory=list)
+    tool_ui: dict[str, MCPToolUIMeta] = field(default_factory=dict)
     task: asyncio.Task[None] | None = None
     stop: asyncio.Event | None = None
 
@@ -454,7 +463,15 @@ MCP_STATUS_CONNECTING = "connecting"
 
 _SessionOpener = Callable[
     [AsyncExitStack],
-    Awaitable[tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]],
+    Awaitable[
+        tuple[
+            Any,
+            list[ToolDef],
+            dict[str, bool],
+            list[MCPSkillEntry],
+            dict[str, MCPToolUIMeta],
+        ]
+    ],
 ]
 
 
@@ -511,6 +528,11 @@ def _normalize_resource_read(result: Any) -> dict[str, Any]:
     contents: list[dict[str, Any]] = []
     for block in contents_raw:
         entry = _dump_mcp_model(block)
+        raw_meta = getattr(block, "meta", None)
+        if raw_meta is None:
+            raw_meta = getattr(block, "_meta", None)
+        if isinstance(raw_meta, Mapping) and "_meta" not in entry:
+            entry["_meta"] = dict(raw_meta)
         text_val = getattr(block, "text", None)
         blob_val = getattr(block, "blob", None)
         if isinstance(text_val, str):
@@ -583,7 +605,10 @@ class _ProductionStdioHooks:
             ClientSession(
                 read_stream,
                 write_stream,
-                extensions={MCP_SKILLS_EXTENSION_ID: {}},
+                extensions={
+                    MCP_SKILLS_EXTENSION_ID: {},
+                    MCP_UI_EXTENSION_ID: dict(MCP_UI_CLIENT_CAPABILITY),
+                },
             ),
         )
 
@@ -616,13 +641,21 @@ def _tool_input_schema(tool: object) -> dict[str, object]:
     return {}
 
 
-def _tool_defs_from_listing(server_name: str, listing: Any) -> list[ToolDef]:
+def _tool_defs_and_ui_from_listing(
+    server_name: str, listing: Any
+) -> tuple[list[ToolDef], dict[str, MCPToolUIMeta]]:
     tools_raw = getattr(listing, "tools", None) or []
     defs: list[ToolDef] = []
+    tool_ui: dict[str, MCPToolUIMeta] = {}
     sorted_tools = sorted(tools_raw, key=lambda t: getattr(t, "name", "") or "")
     for tool in sorted_tools:
         tn = getattr(tool, "name", None)
         if not isinstance(tn, str) or not tn:
+            continue
+        ui_meta = extract_tool_ui_meta(tool)
+        if ui_meta is not None:
+            tool_ui[tn] = ui_meta
+        if not tool_visible_to_model(ui_meta):
             continue
         desc_val = getattr(tool, "description", None) or ""
         desc = desc_val if isinstance(desc_val, str) else str(desc_val)
@@ -633,6 +666,11 @@ def _tool_defs_from_listing(server_name: str, listing: Any) -> list[ToolDef]:
                 input_schema=_tool_input_schema(tool),
             )
         )
+    return defs, tool_ui
+
+
+def _tool_defs_from_listing(server_name: str, listing: Any) -> list[ToolDef]:
+    defs, _ = _tool_defs_and_ui_from_listing(server_name, listing)
     return defs
 
 
@@ -748,7 +786,7 @@ class MCPClient:
         published = False
         try:
             try:
-                session, defs, capabilities, skills = await opener(stack)
+                session, defs, capabilities, skills, tool_ui = await opener(stack)
             except asyncio.CancelledError as exc:
                 if not _is_scope_cancellation(exc):
                     raise
@@ -768,6 +806,7 @@ class MCPClient:
                 tools=list(defs),
                 capabilities=capabilities,
                 skills=list(skills),
+                tool_ui=dict(tool_ui),
                 task=current,
                 stop=stop,
             )
@@ -845,7 +884,13 @@ class MCPClient:
 
         async def opener(
             stack: AsyncExitStack,
-        ) -> tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]:
+        ) -> tuple[
+            Any,
+            list[ToolDef],
+            dict[str, bool],
+            list[MCPSkillEntry],
+            dict[str, MCPToolUIMeta],
+        ]:
             env_arg: dict[str, str] | None = env if env else None
             params = self._hooks.stdio_server_parameters(command, args, env_arg)
             transport_cm = self._hooks.stdio_client(params)
@@ -857,7 +902,7 @@ class MCPClient:
             session = await stack.enter_async_context(session_cm)
             await session.initialize()
             listing = await session.list_tools()
-            defs = _tool_defs_from_listing(name, listing)
+            defs, tool_ui = _tool_defs_and_ui_from_listing(name, listing)
             caps = _server_capabilities_snapshot(session)
             skills: list[MCPSkillEntry] = []
             if caps.get("skills"):
@@ -865,7 +910,7 @@ class MCPClient:
                     skills = await fetch_session_skills(session, name)
                 except Exception as exc:
                     logger.warning("mcp skills/list failed for %s: %s", name, exc)
-            return session, defs, caps, skills
+            return session, defs, caps, skills, tool_ui
 
         try:
             record = await self._spawn_held_session(name, opener)
@@ -895,7 +940,13 @@ class MCPClient:
 
         async def opener(
             stack: AsyncExitStack,
-        ) -> tuple[Any, list[ToolDef], dict[str, bool], list[MCPSkillEntry]]:
+        ) -> tuple[
+            Any,
+            list[ToolDef],
+            dict[str, bool],
+            list[MCPSkillEntry],
+            dict[str, MCPToolUIMeta],
+        ]:
             hdr = dict(headers) if headers else {}
             if auth is not None:
                 hdr.pop("Authorization", None)
@@ -920,7 +971,10 @@ class MCPClient:
             session_cm = ClientSession(
                 read_s,
                 write_s,
-                extensions={MCP_SKILLS_EXTENSION_ID: {}},
+                extensions={
+                    MCP_SKILLS_EXTENSION_ID: {},
+                    MCP_UI_EXTENSION_ID: dict(MCP_UI_CLIENT_CAPABILITY),
+                },
             )
             session = await stack.enter_async_context(session_cm)
             try:
@@ -936,7 +990,7 @@ class MCPClient:
                         raise err from exc
                 raise
             listing = await session.list_tools()
-            defs = _tool_defs_from_listing(name, listing)
+            defs, tool_ui = _tool_defs_and_ui_from_listing(name, listing)
             caps = _server_capabilities_snapshot(session)
             skills: list[MCPSkillEntry] = []
             if caps.get("skills"):
@@ -944,7 +998,7 @@ class MCPClient:
                     skills = await fetch_session_skills(session, name)
                 except Exception as exc:
                     logger.warning("mcp skills/list failed for %s: %s", name, exc)
-            return session, defs, caps, skills
+            return session, defs, caps, skills, tool_ui
 
         try:
             record = await self._spawn_held_session(name, opener)
@@ -1064,6 +1118,34 @@ class MCPClient:
             if not pending.cancelled():
                 pending.exception()
 
+    def get_tool_ui_meta(self, server_name: str, tool_name: str) -> MCPToolUIMeta | None:
+        rec = self._servers.get(server_name)
+        if rec is None:
+            return None
+        return rec.tool_ui.get(tool_name)
+
+    def list_server_tools_ui(self, server_name: str) -> dict[str, MCPToolUIMeta]:
+        rec = self._servers.get(server_name)
+        if rec is None:
+            return {}
+        return dict(rec.tool_ui)
+
+    async def call_tool_raw(
+        self,
+        server_name: str,
+        tool_name: str,
+        args: Mapping[str, object],
+        *,
+        meta: Mapping[str, object] | None = None,
+    ) -> tuple[str, dict[str, Any]]:
+        await self.wait_until_ready()
+        rec = self._servers.get(server_name)
+        if rec is None:
+            raise MCPServerNotConnectedError(server_name)
+        kwargs: dict[str, Any] = {"meta": dict(meta)} if meta else {}
+        result = await rec.session.call_tool(tool_name, arguments=dict(args), **kwargs)
+        return _normalize_call_tool_result(result), serialize_call_tool_result_raw(result)
+
     async def call_tool(
         self,
         server_name: str,
@@ -1072,13 +1154,8 @@ class MCPClient:
         *,
         meta: Mapping[str, object] | None = None,
     ) -> str:
-        await self.wait_until_ready()
-        rec = self._servers.get(server_name)
-        if rec is None:
-            raise MCPServerNotConnectedError(server_name)
-        kwargs: dict[str, Any] = {"meta": dict(meta)} if meta else {}
-        result = await rec.session.call_tool(tool_name, arguments=dict(args), **kwargs)
-        return _normalize_call_tool_result(result)
+        text, _raw = await self.call_tool_raw(server_name, tool_name, args, meta=meta)
+        return text
 
     def _require_connected(self, server_name: str) -> _ServerRecord:
         rec = self._servers.get(server_name)

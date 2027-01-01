@@ -50,7 +50,7 @@ council = ["google-cloud-storage>=2.18.0"]
 web-search = ["ddgs>=7.0"]
 # Live E2E eval report (regression/t4/report.py). google-genai is required by deepeval's
 # GeminiModel judge (not bundled with deepeval); harmless when the judge is OpenAI/Anthropic.
-evals = ["deepeval>=3.0.0", "langfuse>=3.0.0", "google-genai>=1.0.0"]
+evals = ["deepeval>=4.0.7", "langfuse>=3.0.0", "google-genai>=1.0.0"]
 realtime = ["websockets>=14.0"]
 realtime-gemini = ["monkeybot[realtime]", "google-genai>=1.0.0"]
 # Realtime talk helpers (imported by monkeybot-cli's `talk` subcommand).
