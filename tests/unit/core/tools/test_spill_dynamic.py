@@ -91,16 +91,30 @@ def _ctx(
     )
 
 
-@pytest.mark.parametrize("window", [1, 2, 3, 8_000, 128_000, 200_000, 1_000_000])
+@pytest.mark.parametrize("window", [-5, 0, 1, 2, 3, 8_000, 128_000, 200_000, 1_000_000])
 def test_spill_budgets_scale_and_order(window: int) -> None:
     b = spill_budgets_from_window(window)
-    assert b.spill_threshold < b.inline_budget < b.spill_read_budget
+    assert 0 < b.spill_threshold < b.inline_budget < b.spill_read_budget
+    assert b.summary_max_chars >= 1
     if window < 8_000:
         return
     window_chars = window * 4
     assert b.inline_budget <= max(16_000, int(window_chars * 0.15) + 1)
     if window == 8_000:
         assert b.inline_budget <= window_chars * 0.15 + 1
+
+
+def test_spill_budgets_rejects_invalid_ordering() -> None:
+    from monkeybot.core.tools.spill_inventory import SpillBudgets
+
+    with pytest.raises(ValueError, match="spill budget ordering broken"):
+        SpillBudgets(
+            spill_threshold=100,
+            inline_budget=100,
+            spill_read_budget=200,
+            inline_hard_cap=200,
+            summary_max_chars=10,
+        )
 
 
 def test_soft_spill_inlines_body_without_duplicate_preview() -> None:

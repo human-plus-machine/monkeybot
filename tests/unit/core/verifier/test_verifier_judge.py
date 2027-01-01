@@ -356,6 +356,21 @@ async def test_signal_judge_shares_tracker_status_confidence() -> None:
     assert stuck.confidence == 0.9
 
 
+def test_judge_worker_warns_when_model_set_with_signal_judge(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING", logger="monkeybot.core.verifier.judge"):
+        worker = JudgeWorker(
+            _mailbox(),
+            SignalJudge(),
+            ledger_fn=lambda: None,
+            config=VerifierJudgeConfig(enabled=True, model="custom-judge"),
+        )
+    worker.close()
+    assert "verifier.judge.model is ignored by SignalJudge" in caplog.text
+    assert "custom-judge" in caplog.text
+
+
 class _ScriptedProvider:
     def __init__(
         self, text: str, *, hang_s: float = 0.0, usage: tuple[int, int] | None = None

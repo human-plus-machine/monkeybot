@@ -257,6 +257,18 @@ def _opt_model(data: dict[str, Any]) -> str:
     return val
 
 
+async def _read_ndjson_line(stdout: Any) -> bytes:
+    readuntil = getattr(stdout, "readuntil", None)
+    if callable(readuntil):
+        try:
+            data: bytes = await readuntil(b"\n")
+            return data
+        except asyncio.IncompleteReadError as exc:
+            return exc.partial
+    line: bytes = await stdout.readline()
+    return line
+
+
 async def spawn_subagent(
     script: str,
     envelope: SubagentEnvelope,
@@ -299,8 +311,8 @@ async def spawn_subagent(
     with progress_path.open("a", encoding="utf-8") as progress_fh:
         while True:
             try:
-                line_b = await stdout.readline()
-            except ValueError as exc:
+                line_b = await _read_ndjson_line(stdout)
+            except asyncio.LimitOverrunError as exc:
                 msg = str(exc)
                 logger.warning(
                     "subagent NDJSON line exceeded pipe limit %s",

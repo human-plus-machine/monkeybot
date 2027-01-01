@@ -101,6 +101,11 @@ class JudgeWorker:
         self._last_turn: OrderedDict[ScopeKey, int] = OrderedDict()
         self._spend: OrderedDict[ScopeKey, int] = OrderedDict()
         self._agent_spend: OrderedDict[ScopeKey, int] = OrderedDict()
+        if config.model and isinstance(port, SignalJudge):
+            logger.warning(
+                "verifier.judge.model is ignored by SignalJudge %s",
+                kv(model=config.model),
+            )
 
     def close(self) -> None:
         self._closed = True

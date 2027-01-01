@@ -165,5 +165,8 @@ class LocalWorkspaceStorage:
 
         return await asyncio.to_thread(_sweep)
 
+    async def aclose(self) -> None:
+        return None
+
 
 __all__ = ["LocalWorkspaceStorage"]

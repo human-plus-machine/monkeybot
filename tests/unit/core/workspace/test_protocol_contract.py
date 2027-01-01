@@ -41,3 +41,23 @@ async def test_protocol_move(workspace_storage: WorkspaceStorage) -> None:
     await workspace_storage.move("src.md", "dst.md")
     assert await workspace_storage.exists("src.md") is False
     assert await workspace_storage.read_text("dst.md") == "x"
+
+
+@pytest.mark.asyncio
+async def test_protocol_aclose(workspace_storage: WorkspaceStorage) -> None:
+    assert isinstance(workspace_storage, WorkspaceStorage)
+    await workspace_storage.aclose()
+
+
+def test_cloud_workspace_storage_implements_protocol() -> None:
+    from unittest.mock import MagicMock
+
+    from monkeybot.core.workspace.gcs import GCSWorkspaceStorage
+    from monkeybot.core.workspace.s3 import S3WorkspaceStorage
+
+    gcs = GCSWorkspaceStorage.__new__(GCSWorkspaceStorage)
+    gcs._client = MagicMock()
+    s3 = S3WorkspaceStorage.__new__(S3WorkspaceStorage)
+    s3._s3 = MagicMock()
+    assert isinstance(gcs, WorkspaceStorage)
+    assert isinstance(s3, WorkspaceStorage)
