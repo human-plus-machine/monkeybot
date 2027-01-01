@@ -262,3 +262,92 @@ class TestGeminiLiveConfigWiring:
         session = GeminiLiveSession(config=cfg)
         assert session._config.voice == "Kore"
         assert session._config.max_output_tokens == 128
+
+    def test_build_live_config_serializes_response_modalities_without_duplicate_generation_config(
+        self,
+    ) -> None:
+        from google import genai
+        from google.genai import _common, _live_converters, types
+
+        from monkeybot.core.llm.realtime_provider import RealtimeSessionConfig
+        from monkeybot.providers.gemini_live import _build_live_config
+
+        cfg = RealtimeSessionConfig(
+            model="gemini-3.1-flash-live-preview",
+            system_prompt="hi",
+            tools=[],
+            voice="Charon",
+        )
+        live_cfg = _build_live_config(cfg, types)
+        assert live_cfg.generation_config is None
+        assert [m.value for m in live_cfg.response_modalities] == ["AUDIO"]
+
+        params = types.LiveConnectParameters(
+            model="models/gemini-3.1-flash-live-preview",
+            config=live_cfg,
+        ).model_dump(exclude_none=True)
+
+        mldev_client = genai.Client(api_key="fake", http_options={"api_version": "v1beta"})
+        mldev_payload = _common.convert_to_dict(
+            _live_converters._LiveConnectParameters_to_mldev(
+                api_client=mldev_client._api_client,
+                from_object=params,
+            )
+        )
+        mldev_gen_cfg = mldev_payload["setup"]["generationConfig"]
+        assert mldev_gen_cfg["responseModalities"] == ["AUDIO"]
+        assert "response_modalities" not in mldev_gen_cfg
+
+        vertex_client = genai.Client(vertexai=True, project="test-proj", location="us-central1")
+        vertex_payload = _common.convert_to_dict(
+            _live_converters._LiveConnectParameters_to_vertex(
+                api_client=vertex_client._api_client,
+                from_object=params,
+            )
+        )
+        assert vertex_payload["setup"]["generationConfig"]["responseModalities"] == ["AUDIO"]
+
+    async def test_connect_pins_v1beta_for_api_key_clients(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from google import genai
+
+        from monkeybot.core.llm.realtime_provider import RealtimeSessionConfig
+
+        captured: dict[str, Any] = {}
+
+        class _FakeCM:
+            async def __aenter__(self) -> object:
+                return object()
+
+            async def __aexit__(self, *_args: object) -> None:
+                return None
+
+        class _FakeLive:
+            def connect(self, *, model: str, config: Any) -> _FakeCM:
+                captured["model"] = model
+                captured["config"] = config
+                return _FakeCM()
+
+        class _FakeAio:
+            live = _FakeLive()
+
+        class _FakeClient:
+            def __init__(self, **kwargs: Any) -> None:
+                captured["client_kwargs"] = kwargs
+                self.aio = _FakeAio()
+
+        monkeypatch.setattr(genai, "Client", _FakeClient)
+        session = GeminiLiveSession(
+            config=RealtimeSessionConfig(
+                model="gemini-3.1-flash-live-preview",
+                system_prompt="hi",
+                tools=[],
+            ),
+            api_key="test-key",
+        )
+        await session._connect()
+        assert captured["client_kwargs"] == {
+            "api_key": "test-key",
+            "http_options": {"api_version": "v1beta"},
+        }

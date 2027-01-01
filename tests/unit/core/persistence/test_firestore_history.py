@@ -667,3 +667,34 @@ async def test_purge_removes_same_scope_raw_summary_only(firestore_history) -> N
     assert shared.exists is True
     assert (shared.to_dict() or {})["agent_scope"] == "other-agent"
     assert (await threads.document(store._summary_doc_id("shared")).get()).exists is False
+
+
+@pytest.mark.asyncio
+async def test_transaction_snapshots_works_around_broken_async_transaction_get_all() -> None:
+    from google.cloud.firestore_v1.async_transaction import AsyncTransaction
+
+    class _FakeRef:
+        def __init__(self, path: str) -> None:
+            self.path = path
+
+    class _FakeSnap:
+        def __init__(self, path: str) -> None:
+            self.reference = _FakeRef(path)
+            self.exists = True
+
+    class _FakeClient:
+        async def get_all(self, refs, transaction=None):
+            assert transaction is not None
+            for ref in refs:
+                yield _FakeSnap(ref.path)
+
+    client = _FakeClient()
+    txn = AsyncTransaction(client)  # type: ignore[arg-type]
+    refs = [_FakeRef("col/a"), _FakeRef("col/b")]
+
+    with pytest.raises(TypeError, match="async_generator"):
+        await txn.get_all(refs)
+
+    store = FirestoreHistoryStore(client, "prefix", "agent-a")  # type: ignore[arg-type]
+    found = await store._transaction_snapshots(txn, refs)
+    assert sorted(found.keys()) == ["col/a", "col/b"]

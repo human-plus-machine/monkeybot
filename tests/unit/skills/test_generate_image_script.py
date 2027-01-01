@@ -203,3 +203,36 @@ def test_generate_image_script_uses_credentials_file_path(
         "location": "global",
     }
     assert os.environ["GOOGLE_APPLICATION_CREDENTIALS"] == str(creds_file.resolve())
+
+
+def test_generate_image_script_api_key_pins_v1beta_by_default(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mock_vertex_genai: dict[str, Any],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GEMINI_API_KEY", "studio-key")
+    monkeypatch.delenv("GOOGLE_GENAI_API_VERSION", raising=False)
+    monkeypatch.delenv("VERTEX_AI_PROJECT_ID", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GCP_PROJECT_ID", raising=False)
+
+    captured_client_kwargs: dict[str, object] = {}
+
+    def _client_factory(**kwargs: object) -> MagicMock:
+        captured_client_kwargs.update(kwargs)
+        client = MagicMock()
+        client.models.generate_content.return_value = _vertex_response(_MINIMAL_PNG)
+        return client
+
+    mock_vertex_genai["install"](client_factory=_client_factory)
+    monkeypatch.setattr(sys, "argv", ["generate_image.py", "--prompt", "circle"])
+
+    mod = _load_module()
+    with pytest.raises(SystemExit) as exc:
+        mod.main()
+    assert exc.value.code == 0
+    assert captured_client_kwargs == {
+        "api_key": "studio-key",
+        "http_options": {"api_version": "v1beta"},
+    }

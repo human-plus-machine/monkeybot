@@ -213,6 +213,11 @@ def test_classify_status_and_sdk_errors() -> None:
     assert classify(ConnectionError("reset")).kind == "connection"
     assert classify(TimeoutError()).kind == "connection"
 
+    import httpx2
+
+    assert classify(httpx2.TimeoutException("timed out")).kind == "connection"
+    assert classify(httpx2.NetworkError("reset")).kind == "connection"
+
     when = datetime.now(UTC) + timedelta(seconds=30)
     dated = openai.RateLimitError(
         "later",
