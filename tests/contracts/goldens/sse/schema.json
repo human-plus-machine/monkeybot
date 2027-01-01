@@ -293,6 +293,10 @@
             "null"
           ]
         },
+        "mcp_app": {
+          "type": "object",
+          "additionalProperties": true
+        },
         "result": {
           "type": "string"
         },
