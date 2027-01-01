@@ -54,11 +54,11 @@
 ### Negative
 
 - Browser MCP currently relies on private `browser_harness._ipc`/`helpers._send` monkey-patching, 24 KiB base64 driver chunking for the 64 KiB IPC line limit, and FastMCP private `_tool_manager` swapping.
-- Phase 4.4 `/json/passkey` WebAuthn CDP plumbing has not yet been exercised against a live Electron instance, and CLI ships an `overrides.txt` for `browser-harness`'s Pillow 12 pin.
+- Phase 4.4 `/json/passkey` WebAuthn CDP plumbing has not yet been exercised against a live Electron instance.
 
 ### Follow-up
 
-- Track `overrides.txt` removal, Textual parser/scroll workarounds, `.retired-*` cache GC, `browser-harness` public routing API, FastMCP async registration, live passkey verification, and operator `BU_CDP_URL` snapshot/restore under **CLI & Browser MCP** in [comment-excuses.md](../../comment-excuses.md).
+- Track Textual parser/scroll workarounds, `.retired-*` cache GC, `browser-harness` public routing API, FastMCP async registration, live passkey verification, and operator `BU_CDP_URL` snapshot/restore under **CLI & Browser MCP** in [comment-excuses.md](../../comment-excuses.md).
 
 ## Validation
 
