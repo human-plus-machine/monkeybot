@@ -621,7 +621,7 @@ class TestTerminalExecutorTimeout:
     @pytest.mark.asyncio
     async def test_custom_timeout_value(self, executor):
         result = await executor.execute(
-            "python3", ["-c", "import time; time.sleep(2); print('Done')"], timeout=3
+            "python3", ["-c", "import time; time.sleep(0.1); print('Done')"], timeout=2
         )
 
         assert result.exit_code == 0

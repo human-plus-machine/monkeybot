@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import importlib
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -193,7 +195,30 @@ def test_init_observability_rejects_unknown_exporter(
     assert is_observability_enabled() is False
 
 
-@pytest.mark.skip(
-    reason="Dev dependency group always installs opentelemetry; use optional-extra CI job to enforce"
-)
-def test_import_loop_without_observability_extra() -> None: ...
+def test_import_loop_without_observability_extra() -> None:
+    script = (
+        "import os, sys\n"
+        "from importlib.abc import MetaPathFinder\n"
+        "class _BlockOtel(MetaPathFinder):\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname == 'opentelemetry' or fullname.startswith('opentelemetry.'):\n"
+        "            raise ModuleNotFoundError(f'No module named {fullname!r}', name=fullname)\n"
+        "        return None\n"
+        "os.environ['MONKEYBOT_OTEL_ENABLED'] = 'true'\n"
+        "os.environ['OTEL_TRACES_EXPORTER'] = 'console'\n"
+        "sys.meta_path.insert(0, _BlockOtel())\n"
+        "import monkeybot.core.runtime.loop as loop_mod\n"
+        "from monkeybot.observability import get_tracer, init_observability, is_observability_enabled\n"
+        "assert loop_mod.run is not None\n"
+        "assert init_observability() is False\n"
+        "assert is_observability_enabled() is False\n"
+        "with get_tracer().start_as_current_span('probe') as span:\n"
+        "    assert span.is_recording() is False\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout

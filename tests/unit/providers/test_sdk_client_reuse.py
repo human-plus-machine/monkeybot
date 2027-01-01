@@ -557,34 +557,35 @@ async def test_openai_compat_client_follows_openai_org_env(
 
 
 def test_building_a_client_does_not_block_other_threads() -> None:
-    started = threading.Event()
-    release = threading.Event()
-    other_done = threading.Event()
-    threads: list[threading.Thread] = []
+    entered_both = threading.Barrier(2, timeout=5)
+    errors: list[BaseException] = []
 
-    def slow_factory() -> object:
-        started.set()
-        release.wait(30)
+    def concurrent_factory() -> object:
+        entered_both.wait()
         return object()
 
-    async def build(key: tuple[str, ...], factory: Any) -> None:
-        cached_sdk_client(key, factory)
+    def worker(key: tuple[str, ...]) -> None:
+        async def build() -> None:
+            cached_sdk_client(key, concurrent_factory)
 
-    threads.append(threading.Thread(target=lambda: asyncio.run(build(("slow",), slow_factory))))
-    threads[0].start()
+        try:
+            asyncio.run(build())
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=worker, args=(("slow",),)),
+        threading.Thread(target=worker, args=(("fast",),)),
+    ]
+    for thread in threads:
+        thread.start()
     try:
-        assert started.wait(5)
-        threads.append(
-            threading.Thread(
-                target=lambda: (asyncio.run(build(("fast",), object)), other_done.set())
-            )
-        )
-        threads[1].start()
-        assert other_done.wait(10), "fast lookup waited on the slow constructor"
-    finally:
-        release.set()
         for thread in threads:
-            thread.join(10)
+            thread.join(timeout=5)
+            assert not thread.is_alive(), "concurrent client construction deadlocked"
+    finally:
+        entered_both.abort()
+    assert not errors, f"concurrent client construction failed: {errors}"
 
 
 @pytest.mark.asyncio

@@ -75,8 +75,14 @@ class _FakeQuery:
     def where(self, *_args, **_kwargs) -> _FakeQuery:
         return self
 
-    def order_by(self, *_args, **_kwargs) -> _FakeQuery:
-        return self
+    def order_by(self, field: str, direction: str = "ASCENDING") -> _FakeQuery:
+        reverse = str(direction).upper() == "DESCENDING"
+        ordered = sorted(
+            self._docs,
+            key=lambda doc: doc.to_dict().get(field, 0),
+            reverse=reverse,
+        )
+        return _FakeQuery(ordered)
 
     def start_after(self, doc: _FakeDoc) -> _FakeQuery:
         try:
@@ -200,6 +206,40 @@ async def test_list_threads_exhausts_collection_of_only_subagent_docs() -> None:
     store = FirestoreHistoryStore(client, "prefix", "agent-a")  # type: ignore[arg-type]
     threads = await store.list_threads(limit=5)
     assert threads == []
+
+
+@pytest.mark.asyncio
+async def test_list_threads_orders_by_last_message_at_descending() -> None:
+    docs = [
+        _FakeDoc(
+            {
+                "thread_id": "t10",
+                "last_message_at": 10,
+                "message_count": 1,
+                "last_content": "",
+            }
+        ),
+        _FakeDoc(
+            {
+                "thread_id": "t30",
+                "last_message_at": 30,
+                "message_count": 1,
+                "last_content": "",
+            }
+        ),
+        _FakeDoc(
+            {
+                "thread_id": "t20",
+                "last_message_at": 20,
+                "message_count": 1,
+                "last_content": "",
+            }
+        ),
+    ]
+    client = _FakeFirestoreClient(docs)
+    store = FirestoreHistoryStore(client, "prefix", "agent-a")  # type: ignore[arg-type]
+    threads = await store.list_threads(limit=10)
+    assert [t.thread_id for t in threads] == ["t30", "t20", "t10"]
 
 
 @pytest.mark.asyncio

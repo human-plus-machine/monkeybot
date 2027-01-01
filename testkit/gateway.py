@@ -101,6 +101,28 @@ class GatewaySession:
 
 
 @asynccontextmanager
+async def _lifespan(
+    app: Any,
+    *,
+    startup_timeout: float = 60,
+    shutdown_timeout: float = 45,
+) -> AsyncIterator[None]:
+    manager = LifespanManager(
+        app,
+        startup_timeout=startup_timeout,
+        shutdown_timeout=shutdown_timeout,
+    )
+    started = False
+    try:
+        await manager.__aenter__()
+        started = True
+        yield
+    finally:
+        if started:
+            await manager.__aexit__(None, None, None)
+
+
+@asynccontextmanager
 async def open_gateway(
     *,
     script: str | Path,
@@ -137,12 +159,8 @@ async def open_gateway(
             base_url="http://gateway.test",
             timeout=30,
         )
-        manager = LifespanManager(app, startup_timeout=60, shutdown_timeout=45)
-        started = False
         try:
-            await manager.__aenter__()
-            started = True
-            async with client:
+            async with _lifespan(app), client:
                 yield GatewaySession(
                     app,
                     client,
@@ -150,8 +168,6 @@ async def open_gateway(
                     script_path=script_path,
                 )
         finally:
-            if started:
-                await manager.__aexit__(None, None, None)
             _pop_env(previous)
             reset_runtime_env_state_for_tests()
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -237,14 +238,28 @@ def test_factory_postgres_scheme_alias_without_asyncpg(monkeypatch: pytest.Monke
 
 
 def test_importing_backends_does_not_load_sqlite_impl() -> None:
-    import monkeybot.core.persistence.backends as backends_mod
-
-    assert "SQLiteStorageBackend" not in backends_mod.__dict__, (
-        "backends.py should not import SQLiteStorageBackend at module level"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, monkeybot.core.persistence.backends; "
+                "forbidden = {"
+                "'monkeybot.core.persistence.sqlite_backend', "
+                "'monkeybot.core.persistence.postgres', "
+                "'monkeybot.core.persistence.firestore', "
+                "'aiosqlite', "
+                "'asyncpg'"
+                "}; "
+                "bad = [k for k in sys.modules if k in forbidden or k == 'google.cloud' or k.startswith('google.cloud.')]; "
+                "assert not bad, bad"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    assert "PostgresStorageBackend" not in backends_mod.__dict__, (
-        "backends.py should not import PostgresStorageBackend at module level"
-    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 @pytest.mark.asyncio
