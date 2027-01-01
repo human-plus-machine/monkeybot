@@ -10,7 +10,6 @@ import json
 import logging
 import os
 import tempfile
-import weakref
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -31,9 +30,19 @@ _LEGACY_GRANTS = frozenset({"client_credentials", "password"})
 _CALLBACK_PATH = "/callback"
 _METADATA_PATH = "/.well-known/oauth-protected-resource"
 
-_TOKEN_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Path, asyncio.Lock]] = (
-    weakref.WeakKeyDictionary()
-)
+
+class TokenLockRegistry:
+    def __init__(self) -> None:
+        self._locks: dict[Path, asyncio.Lock] = {}
+
+    def for_path(self, path: Path) -> asyncio.Lock:
+        key = path.resolve()
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
 
 _PAGE_OK = b"<html><body><p>You can close this window and return to Spaces.</p></body></html>"
 _PAGE_FAIL = (
@@ -88,10 +97,17 @@ def find_auth_error(exc: BaseException) -> MCPAuthError | None:
 
 
 class FileTokenStorage:
-    def __init__(self, directory: Path, url: str) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        url: str,
+        *,
+        lock: asyncio.Lock | None = None,
+    ) -> None:
         self.directory = directory
         self.url = url.strip()
         self.path = directory / token_filename(self.url)
+        self._lock = lock if lock is not None else asyncio.Lock()
 
     def has_access_token(self) -> bool:
         data = self._read()
@@ -254,8 +270,7 @@ class FileTokenStorage:
 
     @contextlib.asynccontextmanager
     async def _locked(self) -> AsyncIterator[None]:
-        locks = _TOKEN_LOCKS.setdefault(asyncio.get_running_loop(), {})
-        async with locks.setdefault(self.path, asyncio.Lock()):
+        async with self._lock:
             self._ensure_directory()
             with self.path.with_suffix(".lock").open("a+b") as handle:
                 await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_EX)
@@ -316,11 +331,20 @@ def _needs_sign_in() -> MCPAuthError:
     )
 
 
-def oauth_auth_for_connect(url: str) -> StoredBearerAuth | None:
+def oauth_auth_for_connect(
+    url: str,
+    *,
+    lock_registry: TokenLockRegistry | None = None,
+) -> StoredBearerAuth | None:
     directory = oauth_storage_dir()
     if directory is None:
         return None
-    storage = FileTokenStorage(directory, url)
+    lock = (
+        lock_registry.for_path(directory / token_filename(url.strip()))
+        if lock_registry is not None
+        else None
+    )
+    storage = FileTokenStorage(directory, url, lock=lock)
     if not storage.has_access_token():
         return None
     return StoredBearerAuth(storage)

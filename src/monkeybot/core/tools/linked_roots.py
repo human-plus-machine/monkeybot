@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from monkeybot.core.config.store import current_env_or_none
+
 logger = logging.getLogger(__name__)
 
 _RESERVED_NAMES = frozenset({".", "..", ".monkeybot", "skills", "artifacts"})
@@ -21,8 +23,6 @@ class MountedLink:
 
 
 def default_links_file() -> Path | None:
-    from monkeybot.core.config.snapshot import current_env_or_none
-
     raw = (
         current_env_or_none("MONKEYBOT_LINKS_FILE") or os.environ.get("MONKEYBOT_LINKS_FILE", "")
     ).strip()

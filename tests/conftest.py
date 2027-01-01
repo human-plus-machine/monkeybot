@@ -86,14 +86,6 @@ def _fail_on_leaked_aiosqlite_connections(monkeypatch: pytest.MonkeyPatch) -> An
 
 
 @pytest.fixture(autouse=True)
-def _fast_provider_retries() -> Any:
-    from monkeybot.core.runtime.provider_retry import testing_policy, use_retry_policy
-
-    with use_retry_policy(testing_policy()):
-        yield
-
-
-@pytest.fixture(autouse=True)
 def _clear_provider_sdk_clients() -> Any:
     from monkeybot.providers._sdk_client import clear_sdk_clients
 

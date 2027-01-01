@@ -1095,3 +1095,99 @@ async def test_converse_stream_is_closed() -> None:
     ):
         pass
     assert stream.closed
+
+
+def test_converse_request_kwargs_forwards_reasoning_fields_by_vendor() -> None:
+    msgs = [Message.text("user", "think")]
+    nova2 = converse_request_kwargs(
+        model="us.amazon.nova-2-lite-v1:0",
+        messages=msgs,
+        tools=[],
+        max_tokens=4096,
+        temperature=0.5,
+        reasoning_effort="high",
+    )
+    assert nova2["additionalModelRequestFields"] == {
+        "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "high"}
+    }
+    assert "temperature" not in nova2["inferenceConfig"]
+
+    nova1 = converse_request_kwargs(
+        model="us.amazon.nova-pro-v1:0",
+        messages=msgs,
+        tools=[],
+        max_tokens=4096,
+        temperature=0.5,
+        reasoning_effort="high",
+    )
+    assert "additionalModelRequestFields" not in nova1
+
+    oai = converse_request_kwargs(
+        model="openai.gpt-oss-120b-1:0",
+        messages=msgs,
+        tools=[],
+        max_tokens=4096,
+        temperature=0.5,
+        thinking_budget=4096,
+    )
+    assert oai["additionalModelRequestFields"] == {"reasoning_effort": "medium"}
+
+    anth = converse_request_kwargs(
+        model="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        messages=msgs,
+        tools=[],
+        max_tokens=4096,
+        temperature=0.5,
+        thinking_budget=2048,
+    )
+    assert anth["additionalModelRequestFields"] == {
+        "thinking": {"type": "enabled", "budget_tokens": 2048}
+    }
+    assert "temperature" not in anth["inferenceConfig"]
+
+    qwen = converse_request_kwargs(
+        model="qwen.qwen3-32b-v1:0",
+        messages=msgs,
+        tools=[],
+        max_tokens=4096,
+        temperature=0.5,
+        reasoning_effort="low",
+    )
+    assert qwen["additionalModelRequestFields"] == {"reasoning_config": "low"}
+
+
+@pytest.mark.asyncio
+async def test_converse_stream_retries_without_rejected_additional_model_request_fields() -> None:
+    class _ValidationException(Exception):
+        pass
+
+    seen: list[dict[str, object]] = []
+
+    def _converse_stream(**kw: object) -> dict[str, object]:
+        seen.append(dict(kw))
+        if "additionalModelRequestFields" in kw:
+            raise _ValidationException("Model does not support reasoningConfig field")
+        return {"stream": iter(_text_stream())}
+
+    client = MagicMock()
+    client.converse_stream.side_effect = _converse_stream
+    events = [
+        e
+        async for e in iter_converse_stream(
+            client,
+            {
+                "modelId": "us.amazon.nova-2-lite-v1:0",
+                "messages": [],
+                "inferenceConfig": {"maxTokens": 128},
+                "additionalModelRequestFields": {
+                    "reasoningConfig": {"type": "enabled", "maxReasoningEffort": "low"}
+                },
+            },
+            provider="bedrock",
+            error_message="err %s",
+        )
+    ]
+    assert len(seen) == 2
+    assert "additionalModelRequestFields" in seen[0]
+    assert "additionalModelRequestFields" not in seen[1]
+    assert any(isinstance(e, TextDelta) for e in events)

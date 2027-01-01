@@ -15,6 +15,11 @@ BEDROCK_GEO_PREFIXES: frozenset[str] = frozenset(
     {"us", "eu", "apac", "ap", "global", "au", "jp", "ca", "us-gov"}
 )
 GLOBAL_VERTEX_MODEL_IDS: frozenset[str] = frozenset({"gemini-3-flash-preview"})
+REALTIME_SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"google_vertexai", "google_genai"})
+
+
+def supports_realtime(provider: str) -> bool:
+    return provider.strip().lower() in REALTIME_SUPPORTED_PROVIDERS
 
 
 def requires_global_vertex_location(model: str) -> bool:
@@ -72,3 +77,39 @@ def supports_param(model: str, param: str) -> bool:
     if best_key is None:
         return True
     return param not in UNSUPPORTED_SAMPLING_PARAMS[best_key]
+
+
+TEXT_ONLY_MODEL_PREFIXES: tuple[str, ...] = (
+    "deepseek-chat",
+    "deepseek-reasoner",
+    "deepseek-r1",
+    "deepseek-v3",
+    "deepseek-coder",
+    "o1-mini",
+    "o1-preview",
+    "o3-mini",
+    "gpt-3.5",
+    "gpt-oss",
+    "codestral",
+    "llama-3.1",
+    "llama-3.3",
+    "llama-3.2-1b",
+    "llama-3.2-3b",
+    "qwen-2.5-coder",
+    "qwen2.5-coder",
+)
+
+_VISION_MODEL_TOKENS: tuple[str, ...] = ("-vl", "vision", "pixtral", "multimodal")
+
+
+def _normalize_model_tail(model: str) -> str:
+    return normalize_model(model).rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
+
+
+def supports_vision(model: str) -> bool:
+    tail = _normalize_model_tail(model)
+    if not tail:
+        return True
+    if any(token in tail for token in _VISION_MODEL_TOKENS):
+        return True
+    return not any(tail.startswith(prefix) for prefix in TEXT_ONLY_MODEL_PREFIXES)

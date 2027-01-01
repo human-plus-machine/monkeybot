@@ -39,7 +39,10 @@ class RequestHistory:
         self._inner = inner
         self._thread_id = thread_id
         self._rows: list[Message] | None = None
-        self._lock = asyncio.Lock()
+        self._version: int | None = None
+        lock_fn = getattr(inner, "thread_write_lock", None)
+        self._lock: asyncio.Lock = lock_fn(thread_id) if callable(lock_fn) else asyncio.Lock()
+        self._has_version = callable(getattr(inner, "thread_version", None))
         self._can_probe = callable(getattr(inner, "last_row", None))
         if callable(getattr(inner, "append_with_outbox", None)):
             self.append_with_outbox = self._append_with_outbox
@@ -49,13 +52,31 @@ class RequestHistory:
         return cls(inner, thread_id)
 
     def _tracks(self, thread_id: str) -> bool:
-        return self._can_probe and thread_id == self._thread_id
+        return (self._has_version or self._can_probe) and thread_id == self._thread_id
+
+    def _current_version(self) -> int:
+        return int(cast(Any, self._inner).thread_version(self._thread_id))
 
     def _drop(self) -> None:
         self._rows = None
+        self._version = None
 
     async def _is_current(self) -> bool:
         assert self._rows is not None
+        if self._has_version:
+            current_ver = self._current_version()
+            current = self._version is not None and current_ver == self._version
+            if not current:
+                logger.warning(
+                    "request history snapshot stale %s",
+                    kv(
+                        thread_id=self._thread_id,
+                        snapshot_rows=len(self._rows),
+                        snapshot_version=self._version,
+                        store_version=current_ver,
+                    ),
+                )
+            return current
         probed = await self._inner.last_row(self._thread_id)
         rows = self._rows
         if probed is None:
@@ -76,8 +97,10 @@ class RequestHistory:
         return current
 
     async def _fill(self) -> list[Message]:
+        ver = self._current_version() if self._has_version else None
         rows = await self._inner.load(self._thread_id)
         self._rows = rows
+        self._version = ver
         return _copy_rows(rows)
 
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
@@ -105,6 +128,31 @@ class RequestHistory:
         if remember is not None:
             remember()
 
+    async def _append_tracked(
+        self,
+        thread_id: str,
+        normalized: Message,
+        write: Callable[[], Awaitable[None]],
+    ) -> None:
+        before = self._current_version() if self._has_version else None
+
+        def remember() -> None:
+            if not self._has_version:
+                if self._rows is not None:
+                    self._rows.append(normalized)
+                return
+            assert before is not None
+            after = self._current_version()
+            if after == before:
+                return
+            if after == before + 1 and self._rows is not None and self._version == before:
+                self._rows.append(normalized)
+                self._version = after
+            else:
+                self._drop()
+
+        await self._commit(thread_id, write, remember)
+
     async def append(
         self,
         thread_id: str,
@@ -124,17 +172,12 @@ class RequestHistory:
                 )
                 return
             normalized = _normalize(message)
-
-            def remember() -> None:
-                if self._rows is not None:
-                    self._rows.append(normalized)
-
-            await self._commit(
+            await self._append_tracked(
                 thread_id,
+                normalized,
                 lambda: self._inner.append(
                     thread_id, normalized, turn_id=turn_id, message_id=message_id
                 ),
-                remember,
             )
 
     async def _append_with_outbox(
@@ -162,13 +205,9 @@ class RequestHistory:
                 )
                 return
             normalized = _normalize(message)
-
-            def remember() -> None:
-                if self._rows is not None:
-                    self._rows.append(normalized)
-
-            await self._commit(
+            await self._append_tracked(
                 thread_id,
+                normalized,
                 lambda: store.append_with_outbox(
                     thread_id,
                     normalized,
@@ -176,7 +215,6 @@ class RequestHistory:
                     message_id=message_id,
                     outbox=outbox,
                 ),
-                remember,
             )
 
     async def reset(self, thread_id: str, messages: list[Message]) -> None:
@@ -192,6 +230,7 @@ class RequestHistory:
 
             def remember() -> None:
                 self._rows = normalized
+                self._version = self._current_version() if self._has_version else None
 
             await self._commit(
                 thread_id,
@@ -244,6 +283,7 @@ class RequestHistory:
                 self._drop()
                 raise
             self._rows = normalized
+            self._version = self._current_version() if self._has_version else None
             return archived
 
     async def load_archive(self, thread_id: str) -> list[ArchivedRow]:

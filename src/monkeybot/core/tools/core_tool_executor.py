@@ -104,7 +104,9 @@ from monkeybot.core.subagents.subagent_proto import (
 from monkeybot.core.subprocess_groups import (
     SUPPORTS_PROCESS_GROUPS,
     process_group_id,
+    register_subagent_process,
     stop_subagent_process,
+    unregister_subagent_process,
     write_subagent_pid,
 )
 from monkeybot.core.tools.ask_user import await_ask_user_answer, parse_ask_user_args
@@ -615,6 +617,7 @@ async def _run_inline_subagent_with_progress(
     accum = _SubagentDrainAccum()
     proc_holder: list[asyncio.subprocess.Process | None] = [None]
     pgid_holder: list[int | None] = [None]
+    death_write_fd: list[int | None] = [None]
     fail_count: list[int] = [0]
     label = subagent_type or "subagent"
     pub = ctx.event_publisher if publisher is None else publisher
@@ -650,17 +653,37 @@ async def _run_inline_subagent_with_progress(
         env = dict(os.environ)
         env.update(child_env)
         env["PYTHONUNBUFFERED"] = "1"
-        p = await asyncio.create_subprocess_exec(
-            *cmd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            env=env,
-            limit=SUBAGENT_STDOUT_LINE_LIMIT,
-            start_new_session=SUPPORTS_PROCESS_GROUPS,
-        )
+        r_fd: int | None = None
+        w_fd: int | None = None
+        pass_fds: tuple[int, ...] = ()
+        if SUPPORTS_PROCESS_GROUPS:
+            r_fd, w_fd = os.pipe()
+            env["MONKEYBOT_PARENT_DEATH_FD"] = str(r_fd)
+            pass_fds = (r_fd,)
+        try:
+            p = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                env=env,
+                limit=SUBAGENT_STDOUT_LINE_LIMIT,
+                start_new_session=SUPPORTS_PROCESS_GROUPS,
+                pass_fds=pass_fds,
+            )
+        except BaseException:
+            if w_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(w_fd)
+            raise
+        finally:
+            if r_fd is not None:
+                with contextlib.suppress(OSError):
+                    os.close(r_fd)
+        death_write_fd[0] = w_fd
         proc_holder[0] = p
         pgid_holder[0] = process_group_id(p.pid)
+        register_subagent_process(p.pid, pgid_holder[0])
         if p.pid is not None:
             await run_fs(write_subagent_pid, scratch, p.pid)
         await _publish_started()
@@ -757,6 +780,11 @@ async def _run_inline_subagent_with_progress(
                 "subagent_type": subagent_type,
             }
     finally:
+        unregister_subagent_process(proc_holder[0].pid if proc_holder[0] is not None else None)
+        if death_write_fd[0] is not None:
+            with contextlib.suppress(OSError):
+                os.close(death_write_fd[0])
+            death_write_fd[0] = None
         done = payload or {
             "ok": False,
             "exit_reason": accum.exit_reason or "error",

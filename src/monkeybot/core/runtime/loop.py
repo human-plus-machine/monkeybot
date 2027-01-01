@@ -26,6 +26,7 @@ from .loop_hooks import _drain_hook_settlement
 from .loop_messages import _normalize_user_content
 from .loop_ports import ToolExecutorPort
 from .loop_usage import _effective_max_turns, _usage_to_totals
+from .provider_retry import RetryPolicy
 from .turn_loop import _drain_verdicts, _run_inner, _verdict_grace_s
 
 __all__ = [
@@ -54,6 +55,8 @@ async def run(
     vertex_google_search: bool = False,
     input_admission: InputAdmission | None = None,
     input_provenance: str = "human",
+    retry_policy: RetryPolicy | None = None,
+    stream_idle_timeout_s: float | None = None,
 ) -> AsyncIterator[AgentEvent]:
     usage = Usage()
     t0 = time.monotonic()
@@ -93,6 +96,8 @@ async def run(
             vertex_google_search=vertex_google_search,
             input_admission=input_admission,
             input_provenance=input_provenance,
+            retry_policy=retry_policy,
+            stream_idle_timeout_s=stream_idle_timeout_s,
         ):
             yield evt
     except asyncio.CancelledError:

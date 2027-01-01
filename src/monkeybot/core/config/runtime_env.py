@@ -9,6 +9,8 @@ from typing import Any
 
 import yaml
 
+from monkeybot.core.config.store import get_config_store, load_into_store, pinned_env_names
+
 logger = logging.getLogger(__name__)
 
 _GCP_PROJECT_ENV_KEYS = frozenset({"VERTEX_AI_PROJECT_ID", "ANTHROPIC_VERTEX_PROJECT_ID"})
@@ -550,12 +552,6 @@ def apply_monkeybot_runtime_env(
     agent_root: Path | None = None,
     mutate_os_env: bool = True,
 ) -> Path | None:
-    from monkeybot.core.config.snapshot import (
-        get_config_store,
-        load_into_store,
-        pinned_env_names,
-    )
-
     store = get_config_store()
     try:
         cfg = store.current_or_none()

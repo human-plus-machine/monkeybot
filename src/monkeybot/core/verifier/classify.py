@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from contextlib import aclosing
 from typing import Any, Protocol, cast
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.llm.provider import Done, Message, Provider, TextDelta, UsageEvent
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.persistence.goal_ledger import (
@@ -224,7 +224,7 @@ async def collect_verifier_stream(
         agent_md="",
         memory_index=[],
         skills=[],
-        tools=[],
+        tools=ActiveToolSet(),
         user_id=None,
         parent_run_id=None,
         model=model,

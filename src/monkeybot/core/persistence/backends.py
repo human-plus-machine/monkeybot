@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -66,6 +67,27 @@ class HistoryStore(Protocol):
     async def last_row(self, thread_id: str) -> tuple[int, str] | None: ...
 
     async def list_threads(self, limit: int = 50) -> list[ChatThreadSummary]: ...
+
+
+class _ThreadMutationTracker:
+    __slots__ = ("_thread_versions", "_thread_locks")
+
+    def __init__(self) -> None:
+        self._thread_versions: dict[str, int] = {}
+        self._thread_locks: dict[str, asyncio.Lock] = {}
+
+    def thread_version(self, thread_id: str) -> int:
+        return self._thread_versions.get(thread_id, 0)
+
+    def _bump_thread_version(self, thread_id: str) -> None:
+        self._thread_versions[thread_id] = self._thread_versions.get(thread_id, 0) + 1
+
+    def thread_write_lock(self, thread_id: str) -> asyncio.Lock:
+        lock = self._thread_locks.get(thread_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_locks[thread_id] = lock
+        return lock
 
 
 @runtime_checkable

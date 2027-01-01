@@ -2084,6 +2084,58 @@ async def test_run_loads_full_history_not_silent_100_slide(tmp_path: Path) -> No
     assert hist.reset_calls == []
 
 
+@pytest.mark.asyncio
+async def test_oversized_history_is_bounded_without_tool_dispatch_clamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import monkeybot.core.runtime.history_compaction as hc
+    import monkeybot.core.runtime.turn_loop as tl
+
+    monkeypatch.setattr(tl, "HISTORY_LOAD_MAX", 6)
+    monkeypatch.setattr(hc, "HISTORY_LOAD_MAX", 6)
+    stream_counts: list[int] = []
+
+    class _CountingProvider(FakeProvider):
+        async def stream(
+            self,
+            messages: list[Message],
+            tools: list[object],
+            *,
+            model: str,
+            thinking_budget: int | None = None,
+            vertex_google_search: bool = False,
+        ) -> Any:
+            stream_counts.append(len(messages))
+            async for ev in super().stream(
+                messages,
+                tools,  # type: ignore[arg-type]
+                model=model,
+                thinking_budget=thinking_budget,
+                vertex_google_search=vertex_google_search,
+            ):
+                yield ev
+
+    preload = [
+        Message(role="user" if i % 2 == 0 else "assistant", content=[Text(text=f"m-{i}")])
+        for i in range(15)
+    ]
+    hist = FakeHistory(preload)
+    ctx = _ctx(workspace_root=tmp_path, context_window_tokens=2_000_000)
+    async for _ in run(
+        "go",
+        ctx,
+        provider=_CountingProvider([[TextDelta(text="ok"), Done()]]),
+        history=hist,
+        inspectors=[],
+        tool_executor=RecordingExecutor(),
+        max_turns=2,
+    ):
+        pass
+    assert hist.reset_calls
+    assert len(hist.reset_calls[-1][1]) == 6
+    assert stream_counts and max(stream_counts) <= 7
+
+
 def test_messages_for_provider_no_update_is_passthrough() -> None:
     system = Message(role="system", content=[Text(text="SYS")])
     history = [Message(role="user", content=[Text(text="hi")])]
@@ -3887,6 +3939,8 @@ class _SilentErrorProvider:
 
 @pytest.mark.asyncio
 async def test_provider_failure_with_empty_message_still_reports_something() -> None:
+    from monkeybot.core.runtime.provider_retry import testing_policy
+
     events = [
         e
         async for e in run(
@@ -3897,6 +3951,7 @@ async def test_provider_failure_with_empty_message_still_reports_something() -> 
             inspectors=[],
             tool_executor=RecordingExecutor(),
             max_turns=2,
+            retry_policy=testing_policy(),
         )
     ]
     errors = [e.error for e in events if type(e).__name__ == "Error"]

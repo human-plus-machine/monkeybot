@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.path_safety import (
     is_legacy_path_component_safe,
@@ -192,7 +193,6 @@ def runtime_manifest_fields(
 ) -> dict[str, Any]:
     from monkeybot import __version__ as monkeybot_version
     from monkeybot.computer import should_enable_computer_tools
-    from monkeybot.core.config.snapshot import current_env
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
 
     uri = memory_storage_uri

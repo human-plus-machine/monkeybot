@@ -33,7 +33,7 @@ from monkeybot.core.memory.outbox import (
     is_permanent_error,
 )
 from monkeybot.core.persistence.archive import archived_row, kept_row_ids, unmatched_indexes
-from monkeybot.core.persistence.backends import ArchivedRow
+from monkeybot.core.persistence.backends import ArchivedRow, _ThreadMutationTracker
 from monkeybot.core.persistence.branches import (
     BRANCH_COLUMNS,
     ROOT_BRANCH_ID,
@@ -363,8 +363,9 @@ async def _warn_if_legacy_unscoped_history(pool: asyncpg.Pool) -> None:
         )
 
 
-class PostgresHistoryStore:
+class PostgresHistoryStore(_ThreadMutationTracker):
     def __init__(self, pool: asyncpg.Pool, agent_scope: str = "") -> None:
+        super().__init__()
         self._pool = pool
         self._agent_scope = agent_scope
 
@@ -398,7 +399,7 @@ class PostgresHistoryStore:
         message_id: str | None = None,
         created_at: int | None = None,
         strict: bool = False,
-    ) -> None:
+    ) -> bool:
         role = message.role
         if role not in _VALID_ROLES:
             raise ValueError(f"invalid role: {role!r}")
@@ -408,7 +409,7 @@ class PostgresHistoryStore:
                 message_id,
             )
             if existing is not None:
-                return
+                return False
         payload = json.dumps(
             [b.to_dict() for b in message.content],
             separators=(",", ":"),
@@ -437,6 +438,7 @@ class PostgresHistoryStore:
             message_id,
             row_id,
         )
+        return True
 
     async def append(
         self,
@@ -447,9 +449,11 @@ class PostgresHistoryStore:
         message_id: str | None = None,
     ) -> None:
         async with self._pool.acquire() as conn:
-            await self._insert_message(
+            inserted = await self._insert_message(
                 conn, thread_id, message, turn_id=turn_id, message_id=message_id
             )
+        if inserted:
+            self._bump_thread_version(thread_id)
 
     async def append_with_outbox(
         self,
@@ -462,12 +466,14 @@ class PostgresHistoryStore:
     ) -> None:
         try:
             async with self._pool.acquire() as conn, conn.transaction():
-                await self._insert_message(
+                inserted = await self._insert_message(
                     conn, thread_id, message, turn_id=turn_id, message_id=message_id
                 )
                 await _insert_outbox_pending(conn, **outbox)
         except (TimeoutError, OSError, ConnectionError, asyncpg.InterfaceError) as extra:
             raise AmbiguousCommitError(str(extra)) from extra
+        if inserted:
+            self._bump_thread_version(thread_id)
 
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
         async with self._pool.acquire() as conn:
@@ -578,6 +584,7 @@ class PostgresHistoryStore:
                     created_at=created_at,
                     strict=True,
                 )
+        self._bump_thread_version(thread_id)
 
     async def reset_archiving(
         self,
@@ -666,6 +673,7 @@ class PostgresHistoryStore:
                     created_at=created_at,
                     strict=True,
                 )
+        self._bump_thread_version(thread_id)
         return len(dropped)
 
     async def load_archive(self, thread_id: str) -> list[ArchivedRow]:
@@ -739,6 +747,8 @@ class PostgresHistoryStore:
                 stored,
                 legacy_ids,
             )
+        if rows:
+            self._bump_thread_version(thread_id)
         return len(rows)
 
     async def last_row(self, thread_id: str) -> tuple[int, str] | None:

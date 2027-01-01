@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import signal
 import sys
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -318,6 +320,75 @@ def _resolve_provider() -> Provider:
     return ScriptedFakeProvider(flat)
 
 
+def _install_parent_death_watcher(
+    loop: asyncio.AbstractEventLoop,
+    cancelled: asyncio.Event,
+    main_task: asyncio.Task[Any],
+) -> Callable[[], None]:
+    raw_fd = os.environ.pop("MONKEYBOT_PARENT_DEATH_FD", None)
+    cleanups: list[Callable[[], None]] = []
+
+    def _trigger_shutdown() -> None:
+        cancelled.set()
+        if not main_task.done():
+            main_task.cancel()
+
+    if raw_fd is not None:
+        try:
+            fd = int(raw_fd)
+        except ValueError:
+            fd = -1
+        if fd >= 0:
+            with contextlib.suppress(OSError):
+                os.set_inheritable(fd, False)
+            closed = False
+
+            def _close_fd() -> None:
+                nonlocal closed
+                if closed:
+                    return
+                closed = True
+                with contextlib.suppress(Exception):
+                    loop.remove_reader(fd)
+                with contextlib.suppress(OSError):
+                    os.close(fd)
+
+            def _on_readable() -> None:
+                try:
+                    data = os.read(fd, 64)
+                except OSError:
+                    _close_fd()
+                    _trigger_shutdown()
+                    return
+                if not data:
+                    _close_fd()
+                    _trigger_shutdown()
+
+            try:
+                loop.add_reader(fd, _on_readable)
+                cleanups.append(_close_fd)
+            except (NotImplementedError, OSError, ValueError):
+                _close_fd()
+
+    if hasattr(signal, "SIGTERM"):
+        try:
+            loop.add_signal_handler(signal.SIGTERM, _trigger_shutdown)
+
+            def _remove_sigterm() -> None:
+                loop.remove_signal_handler(signal.SIGTERM)
+
+            cleanups.append(_remove_sigterm)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
+
+    def _cleanup() -> None:
+        for fn in cleanups:
+            with contextlib.suppress(Exception):
+                fn()
+
+    return _cleanup
+
+
 async def _async_main() -> None:
     raw = sys.stdin.read()
     if not raw.strip():
@@ -520,6 +591,13 @@ async def _async_main() -> None:
         reset_token = _reset_trace_context_if_unattached(attach_token)
         _clear_span_exporter_buffer()
         init_observability()
+        loop = asyncio.get_running_loop()
+        current_task = asyncio.current_task()
+        cleanup_watcher = (
+            _install_parent_death_watcher(loop, asyncio.Event(), current_task)
+            if current_task is not None
+            else (lambda: None)
+        )
         try:
             async with span_subagent(
                 thread_id=thread_id,
@@ -544,6 +622,7 @@ async def _async_main() -> None:
                         await transcript_writer.write_event(evt)
                     print(event_to_json(_event_for_ndjson_pipe(evt)), flush=True)
         finally:
+            cleanup_watcher()
             if transcript_writer is not None:
                 await transcript_writer.drain()
             shutdown_observability()

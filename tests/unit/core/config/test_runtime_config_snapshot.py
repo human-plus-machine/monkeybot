@@ -1074,3 +1074,21 @@ def test_invalid_wsp_section_fails_closed(
     kept = get_config_store().current().wsp
     assert kept.python_screen.enabled is True
     assert kept.memory_guard.limit_mb == 256
+
+
+def test_config_store_module_has_no_internal_runtime_imports() -> None:
+    import ast
+    import sys
+
+    store_path = (
+        Path(__file__).resolve().parents[4] / "src" / "monkeybot" / "core" / "config" / "store.py"
+    )
+    tree = ast.parse(store_path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            top = node.module.split(".")[0]
+            assert top in sys.stdlib_module_names or top == "__future__", node.module
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                assert top in sys.stdlib_module_names, alias.name

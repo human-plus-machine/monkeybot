@@ -121,31 +121,11 @@ def _optional_nonempty_str_list(path: Path, data: dict[str, Any], key: str) -> l
 def coerce_run_command_argv(argv_raw: object) -> list[str] | None:
     if argv_raw is None:
         return None
-
     if isinstance(argv_raw, list):
         if not argv_raw:
             return None
         return [str(x) for x in argv_raw]
-
-    if isinstance(argv_raw, str):
-        stripped = argv_raw.strip()
-        if not stripped:
-            return None
-        if not stripped.startswith("["):
-            raise ValueError("argv must be an array (or JSON array string), got string")
-        try:
-            parsed: object = json.loads(stripped)
-        except json.JSONDecodeError as e:
-            raise ValueError(
-                "argv must be an array (or JSON array string), "
-                f"got string that is not valid JSON: {e}"
-            ) from e
-        if isinstance(parsed, list) and parsed:
-            return [str(x) for x in parsed]
-        kind = type(parsed).__name__
-        raise ValueError(f"argv must be a non-empty array (or JSON array string), got JSON {kind}")
-
-    raise ValueError(f"argv must be an array (or JSON array string), got {type(argv_raw).__name__}")
+    raise ValueError(f"argv must be an array of strings, got {type(argv_raw).__name__}")
 
 
 def _has_run_command_source(args: dict[str, object]) -> bool:

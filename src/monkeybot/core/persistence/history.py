@@ -14,7 +14,7 @@ from monkeybot.core.llm.provider import Message, Role
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.loop_yield import LoopYield
 from monkeybot.core.persistence.archive import archived_row, kept_row_ids, unmatched_indexes
-from monkeybot.core.persistence.backends import ArchivedRow
+from monkeybot.core.persistence.backends import ArchivedRow, _ThreadMutationTracker
 from monkeybot.core.persistence.row_ids import (
     ensure_unique_row_ids,
     loaded_row_id,
@@ -50,7 +50,7 @@ def _validate_message(message: Message) -> None:
         raise ValueError(f"invalid role: {role!r}")
 
 
-class SQLiteHistoryStore:
+class SQLiteHistoryStore(_ThreadMutationTracker):
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -58,6 +58,7 @@ class SQLiteHistoryStore:
         *,
         lock: ConnLock | None = None,
     ) -> None:
+        super().__init__()
         self._conn = conn
         self._agent_scope = agent_scope
         self._lock = lock or asyncio.Lock()
@@ -86,7 +87,7 @@ class SQLiteHistoryStore:
         turn_id: str | None,
         message_id: str | None,
         strict: bool = False,
-    ) -> None:
+    ) -> bool:
         names = ["thread_id", "role", "content", "created_at", "agent_scope"]
         values: list[object] = [thread_id, role, payload, created_at, self._agent_scope]
         if "row_id" in await self._columns():
@@ -105,7 +106,7 @@ class SQLiteHistoryStore:
                 exists = await cur.fetchone()
                 await cur.close()
                 if exists is not None:
-                    return
+                    return False
             names.extend(("turn_id", "message_id"))
             values.extend((turn_id, message_id))
         placeholders = ", ".join("?" for _ in names)
@@ -114,9 +115,11 @@ class SQLiteHistoryStore:
                 f"INSERT INTO conversation_history({', '.join(names)}) VALUES ({placeholders})",
                 tuple(values),
             )
+            return True
         except aiosqlite.IntegrityError:
             if strict or not memory:
                 raise
+            return False
 
     async def append(
         self,
@@ -127,13 +130,15 @@ class SQLiteHistoryStore:
         message_id: str | None = None,
     ) -> None:
         async with self._lock:
-            await self._insert_message(
+            inserted = await self._insert_message(
                 thread_id,
                 message,
                 turn_id=turn_id,
                 message_id=message_id,
             )
             await self._conn.commit()
+            if inserted:
+                self._bump_thread_version(thread_id)
 
     async def _unique_row_id(self, thread_id: str, message: Message) -> str:
         if not message.row_id:
@@ -161,7 +166,7 @@ class SQLiteHistoryStore:
         message_id: str | None = None,
         created_at: int | None = None,
         strict: bool = False,
-    ) -> None:
+    ) -> bool:
         _validate_message(message)
         payload = json.dumps(
             [b.to_dict() for b in message.content],
@@ -173,7 +178,7 @@ class SQLiteHistoryStore:
         row_id = (
             row_id_for_insert(message) if strict else await self._unique_row_id(thread_id, message)
         )
-        await self._insert_history_row(
+        return await self._insert_history_row(
             thread_id,
             message.role,
             payload,
@@ -238,7 +243,7 @@ class SQLiteHistoryStore:
                         "conversation_history is missing turn_id/message_id. "
                         "Apply docs/migrations/memory-outbox.sql or set paths.auto_schema: true"
                     )
-                await self._insert_history_row(
+                inserted = await self._insert_history_row(
                     thread_id,
                     message.role,
                     payload,
@@ -249,6 +254,8 @@ class SQLiteHistoryStore:
                 )
                 await insert_pending(self._conn, commit=False, **outbox)
                 await self._conn.commit()
+                if inserted:
+                    self._bump_thread_version(thread_id)
             except Exception as exc:
                 await self._conn.rollback()
                 if isinstance(
@@ -351,6 +358,7 @@ class SQLiteHistoryStore:
                 (thread_id, self._agent_scope),
             )
             await self._conn.commit()
+            self._bump_thread_version(thread_id)
 
     @with_conn_lock
     async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int:
@@ -380,6 +388,8 @@ class SQLiteHistoryStore:
                 )
                 deleted += cursor.rowcount
             await self._conn.commit()
+            if deleted:
+                self._bump_thread_version(thread_id)
         except BaseException:
             await self._conn.rollback()
             raise
@@ -418,6 +428,7 @@ class SQLiteHistoryStore:
                         strict=True,
                     )
                 await self._conn.commit()
+                self._bump_thread_version(thread_id)
             except Exception as exc:
                 await self._conn.rollback()
                 logger.warning(
@@ -483,6 +494,7 @@ class SQLiteHistoryStore:
                         strict=True,
                     )
                 await self._conn.commit()
+                self._bump_thread_version(thread_id)
             except Exception as exc:
                 await self._conn.rollback()
                 logger.warning(

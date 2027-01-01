@@ -8,11 +8,12 @@ from typing import Any, Final, TypeVar, cast
 
 import aiosqlite
 
+from monkeybot.core.config.store import current_env
+from monkeybot.core.persistence.sqlite_pragma import WAL_RETRY_DELAYS_MS as _WAL_RETRY_DELAYS_MS
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_URL: Final[str] = "sqlite:///data/monkeybot.db"
-
-_WAL_RETRY_DELAYS_MS: Final[tuple[int, ...]] = (0, 5, 10, 25, 50, 100)
 
 OUTBOX_DDL: Final[str] = """CREATE TABLE IF NOT EXISTS memory_outbox (
     id TEXT PRIMARY KEY,
@@ -322,8 +323,6 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
 
 def sqlite_path_from_db_url(db_url: str | None = None) -> str:
     if db_url is None:
-        from monkeybot.core.config.snapshot import current_env
-
         db_url = current_env("DB_URL", DEFAULT_DB_URL)
     stripped = db_url.strip()
     if not stripped:

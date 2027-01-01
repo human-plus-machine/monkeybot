@@ -1,11 +1,11 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import PurePosixPath
-import re
 from typing import Any, Literal
 
 from monkeybot.core.types.types_tools import ToolDef

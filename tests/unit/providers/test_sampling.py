@@ -381,9 +381,9 @@ async def test_openai_retries_then_omits_rejected_effort(monkeypatch: pytest.Mon
         yield TextDelta(text="ok")
 
     async def fake_messages(
-        _messages: list[Message], *, hints: object = None
+        _messages: list[Message], *, hints: object = None, supports_vision: bool = True
     ) -> tuple[None, list[dict[str, str]]]:
-        del hints
+        del hints, supports_vision
         return None, [{"role": "user", "content": "hi"}]
 
     fake_openai = ModuleType("openai")
@@ -427,9 +427,9 @@ async def test_openai_retries_then_omits_rejected_prompt_cache_key(
         yield TextDelta(text="ok")
 
     async def fake_messages(
-        _messages: list[Message], *, hints: object = None
+        _messages: list[Message], *, hints: object = None, supports_vision: bool = True
     ) -> tuple[None, list[dict[str, str]]]:
-        del hints
+        del hints, supports_vision
         return None, [{"role": "user", "content": "hi"}]
 
     fake_openai = ModuleType("openai")

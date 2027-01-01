@@ -342,6 +342,12 @@ class CountingHistory:
         self.loads = 0
         self.probes = 0
 
+    def thread_version(self, thread_id: str) -> int:
+        return self.inner.thread_version(thread_id)
+
+    def thread_write_lock(self, thread_id: str) -> asyncio.Lock:
+        return self.inner.thread_write_lock(thread_id)
+
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
         self.loads += 1
         return await self.inner.load(thread_id, limit)
@@ -533,7 +539,30 @@ async def test_three_tool_turns_load_history_once() -> None:
         assert not any(isinstance(event, Error) for event in events)
         assert provider.stream_calls == 4
         assert counted.loads == 1
-        assert counted.probes >= 1
+        assert counted.probes == 0
+    finally:
+        await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_version_token_handles_duplicate_message_id_and_outside_append_without_probes() -> (
+    None
+):
+    store, conn = await _sqlite()
+    try:
+        counted = CountingHistory(store)
+        wrapped = RequestHistory.wrap(counted, thread_id="v1")
+        assert await wrapped.load("v1") == []
+        await wrapped.append("v1", Message.text("user", "first"), message_id="dup-1")
+        await wrapped.append("v1", Message.text("user", "second"), message_id="dup-1")
+        loaded = await wrapped.load("v1")
+        assert [b.text for m in loaded for b in m.content] == ["first"]
+        assert counted.probes == 0
+        await store.append("v1", Message.text("user", "from-voice"))
+        reloaded = await wrapped.load("v1")
+        assert [b.text for m in reloaded for b in m.content] == ["first", "from-voice"]
+        assert counted.probes == 0
+        assert counted.loads == 2
     finally:
         await conn.close()
 

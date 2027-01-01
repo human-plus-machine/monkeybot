@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.hooks import HookManager
 from monkeybot.core.memory.hook import MemoryHook
 from monkeybot.core.memory.ids import conversation_wing, utc_now_iso
@@ -72,8 +73,6 @@ class MemorySubsystem:
         storage: Any | None = None,
         outbox: OutboxStore | None = None,
     ) -> None:
-        from monkeybot.core.config.snapshot import current_env
-
         self._memory_uri = memory_uri.strip()
         self._db_url = db_url
         self._agent_id = agent_id

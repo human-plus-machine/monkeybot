@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from monkeybot.core.config.store import env_value_or_current
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -125,8 +126,6 @@ When the reader is a subagent or orchestrator (`task` results, not user-facing a
 
 
 def emission_style_terse_from_env(cfg: RuntimeConfig | None = None) -> bool:
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     raw = env_value_or_current(cfg, "MONKEYBOT_EMISSION_STYLE", "").strip().lower()
     return raw in {"terse", "true", "1", "on", "yes"}
 

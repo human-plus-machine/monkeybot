@@ -7,6 +7,7 @@ import logging
 from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import (
     Done,
     GroundingEvent,
@@ -80,8 +81,6 @@ def _location_from_full_vertex_model(model: str) -> str | None:
 
 
 def _vertex_project_and_location(model_param: str) -> tuple[str, str]:
-    from monkeybot.core.config.snapshot import current_env
-
     project = (
         current_env("GCP_PROJECT_ID")
         or current_env("VERTEX_AI_PROJECT_ID")
@@ -126,8 +125,6 @@ def _resolve_thinking_budget(
     elif configured is not None:
         thinking_budget = int(configured)
     else:
-        from monkeybot.core.config.snapshot import current_env
-
         thinking_budget = int(current_env("MODEL_THINKING_BUDGET", "-1"))
     if suppress_thinking_for_auxiliary_call(messages, tools):
         return _THINKING_DISABLED

@@ -10,12 +10,14 @@ import json
 import logging
 import random
 import re
+import threading
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from weakref import WeakKeyDictionary
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import (
     Done,
     Message,
@@ -40,7 +42,7 @@ from monkeybot.core.types.content_blocks import (
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._stream_marks import mark_content, mark_tool_args
 from monkeybot.providers._utils import safe_parse_tool_args, suppress_thinking_for_auxiliary_call
-from monkeybot.providers.model_capabilities import supports_param
+from monkeybot.providers.model_capabilities import supports_param, supports_vision
 from monkeybot.providers.rejected_sampling import (
     blames_sampling_param,
     is_status_400,
@@ -254,15 +256,32 @@ async def _user_file_content(block: File, hints: ProviderCallHints | None = None
     return _user_file_placeholder(block)
 
 
+def _user_image_placeholder(block: Image) -> str:
+    label = _file_label(block)
+    label_bit = f" ({label})" if label else ""
+    return (
+        f"[Image attachment{label_bit}, mime={block.mime_type}: this model does not "
+        "support image inputs. Tell the user you cannot inspect the image instead "
+        "of guessing at its contents.]"
+    )
+
+
 async def _flatten_tool_response_text(
-    block: ToolResponse, hints: ProviderCallHints | None = None
+    block: ToolResponse,
+    hints: ProviderCallHints | None = None,
+    *,
+    supports_vision: bool = True,
 ) -> str:
     parts: list[str] = []
     for b in block.result:
         if isinstance(b, Text):
             parts.append(b.text)
         elif isinstance(b, Image):
-            parts.append(_image_tool_result_stub(b))
+            parts.append(
+                _image_tool_result_stub(b)
+                if supports_vision
+                else _media_tool_placeholder("image", b)
+            )
         elif isinstance(b, File):
             extracted = await _extract_pdf_text(b, hints)
             parts.append(
@@ -281,6 +300,7 @@ async def messages_to_openai(
     messages: Sequence[Message],
     *,
     hints: ProviderCallHints | None = None,
+    supports_vision: bool = True,
 ) -> tuple[str | None, list[dict[str, Any]]]:
     system_parts: list[str] = []
     out: list[dict[str, Any]] = []
@@ -296,12 +316,15 @@ async def messages_to_openai(
             if isinstance(item, Text):
                 content.append({"type": "text", "text": item.text})
             elif isinstance(item, Image):
-                content.append(
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:{item.mime_type};base64,{item.data}"},
-                    }
-                )
+                if supports_vision:
+                    content.append(
+                        {
+                            "type": "image_url",
+                            "image_url": {"url": f"data:{item.mime_type};base64,{item.data}"},
+                        }
+                    )
+                else:
+                    content.append({"type": "text", "text": _user_image_placeholder(item)})
             elif isinstance(item, File):
                 content.append({"type": "text", "text": await _user_file_content(item, hints)})
             else:
@@ -367,10 +390,15 @@ async def messages_to_openai(
                     {
                         "role": "tool",
                         "tool_call_id": block.id,
-                        "content": await _flatten_tool_response_text(block, hints),
+                        "content": await _flatten_tool_response_text(
+                            block, hints, supports_vision=supports_vision
+                        ),
                     }
                 )
-                promoted_images.extend((block.id, b) for b in block.result if isinstance(b, Image))
+                if supports_vision:
+                    promoted_images.extend(
+                        (block.id, b) for b in block.result if isinstance(b, Image)
+                    )
             else:
                 buf.append(block)
         await flush_user_blocks(buf)
@@ -466,8 +494,11 @@ async def count_openai_compat_input_tokens(
     tools: Sequence[ToolDef],
     *,
     hints: ProviderCallHints | None = None,
+    supports_vision: bool = True,
 ) -> int:
-    system, oai_messages = await messages_to_openai(messages, hints=hints)
+    system, oai_messages = await messages_to_openai(
+        messages, hints=hints, supports_vision=supports_vision
+    )
     if system:
         oai_messages = [{"role": "system", "content": system}, *oai_messages]
     tool_defs = openai_tools(tools) if tools else []
@@ -492,8 +523,6 @@ _provider_semaphores: WeakKeyDictionary[
 
 
 def configured_max_concurrency(*, default: int | None = None) -> int | None:
-    from monkeybot.core.config.snapshot import current_env
-
     raw = current_env("MODEL_MAX_CONCURRENCY", "").strip()
     if raw:
         try:
@@ -902,6 +931,47 @@ def _load_fallback_tiktoken_encoding() -> None:
 _load_fallback_tiktoken_encoding()
 
 
+_TOKEN_CORRECTION_LOCK = threading.Lock()
+_TOKEN_CORRECTIONS: OrderedDict[tuple[str, str], float] = OrderedDict()
+_EMA_ALPHA = 0.3
+_EMA_MIN_FACTOR = 0.5
+_EMA_MAX_FACTOR = 4.0
+_EMA_MAX_ENTRIES = 256
+
+
+def openai_compat_token_correction(*, provider: str, model: str) -> float:
+    key = (provider.strip().lower(), model.strip().lower())
+    with _TOKEN_CORRECTION_LOCK:
+        return _TOKEN_CORRECTIONS.get(key, 1.0)
+
+
+def note_openai_compat_token_estimate_observation(
+    *,
+    provider: str,
+    model: str,
+    estimated: int,
+    actual: int,
+) -> None:
+    if estimated < 1 or actual < 1:
+        return
+    key = (provider.strip().lower(), model.strip().lower())
+    with _TOKEN_CORRECTION_LOCK:
+        current = _TOKEN_CORRECTIONS.get(key, 1.0)
+        observed = (actual / estimated) * current
+        clamped = max(_EMA_MIN_FACTOR, min(observed, _EMA_MAX_FACTOR))
+        updated = ((1.0 - _EMA_ALPHA) * current) + (_EMA_ALPHA * clamped)
+        if key in _TOKEN_CORRECTIONS:
+            _TOKEN_CORRECTIONS.move_to_end(key)
+        elif len(_TOKEN_CORRECTIONS) >= _EMA_MAX_ENTRIES:
+            _TOKEN_CORRECTIONS.popitem(last=False)
+        _TOKEN_CORRECTIONS[key] = updated
+
+
+def reset_openai_compat_token_estimate_correction() -> None:
+    with _TOKEN_CORRECTION_LOCK:
+        _TOKEN_CORRECTIONS.clear()
+
+
 async def count_input_tokens_tiktoken(
     messages: Sequence[Message],
     tools: Sequence[ToolDef],
@@ -924,7 +994,13 @@ async def count_input_tokens_tiktoken(
         known_bytes=size,
     )
     enc = await asyncio.to_thread(tiktoken_encoding_for_model, model)
-    return await count_openai_compat_input_tokens(enc, msgs, tools, hints=hints)
+    base = await count_openai_compat_input_tokens(
+        enc, msgs, tools, hints=hints, supports_vision=supports_vision(model)
+    )
+    factor = openai_compat_token_correction(provider=provider, model=model)
+    if factor == 1.0:
+        return base
+    return max(1, int(round(base * factor)))
 
 
 _OMITTED_IMAGE_TEXT = (
@@ -1311,7 +1387,9 @@ async def stream_chat_completions_with_tool_fallback(
             trim_files=False,
             known_bytes=size,
         )
-    system, oai_messages = await messages_to_openai(msgs, hints=hints)
+    system, oai_messages = await messages_to_openai(
+        msgs, hints=hints, supports_vision=supports_vision(model)
+    )
     if system:
         oai_messages = [{"role": "system", "content": system}, *oai_messages]
 

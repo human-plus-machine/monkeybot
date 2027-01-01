@@ -3,8 +3,7 @@ from __future__ import annotations
 import importlib
 import logging
 import random
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -38,9 +37,6 @@ _KIND_LABEL = {
     "stall": "Provider stalled",
 }
 
-_policy_override: RetryPolicy | None = None
-_IDLE_UNSET = object()
-_idle_override: object = _IDLE_UNSET
 _sdk_connection_types: tuple[type[BaseException], ...] | None = None
 
 
@@ -90,37 +86,15 @@ def testing_policy() -> RetryPolicy:
     )
 
 
-@contextmanager
-def use_retry_policy(policy: RetryPolicy | None) -> Iterator[None]:
-    global _policy_override
-    previous = _policy_override
-    _policy_override = policy
-    try:
-        yield
-    finally:
-        _policy_override = previous
-
-
-@contextmanager
-def use_idle_timeout(seconds: float | None) -> Iterator[None]:
-    global _idle_override
-    previous = _idle_override
-    _idle_override = seconds
-    try:
-        yield
-    finally:
-        _idle_override = previous
-
-
-def policy_for(cfg: Any) -> RetryPolicy:
-    if _policy_override is not None:
-        return _policy_override
+def policy_for(cfg: Any, *, override: RetryPolicy | None = None) -> RetryPolicy:
+    if override is not None:
+        return override
     return RetryPolicy(max_retries=_configured_max_retries(cfg))
 
 
-def idle_timeout_s(cfg: Any) -> float | None:
-    if _idle_override is not _IDLE_UNSET:
-        value = None if _idle_override is None else float(_idle_override)  # type: ignore[arg-type]
+def idle_timeout_s(cfg: Any, *, override: float | None = None) -> float | None:
+    if override is not None:
+        value: float | None = float(override)
     else:
         raw = env_value_or_current(cfg, "STREAM_IDLE_TIMEOUT_S", str(int(_DEFAULT_IDLE_TIMEOUT_S)))
         value = _parse_idle(raw)

@@ -926,3 +926,31 @@ def test_refresh_drops_meta_tools_when_every_connected_server_is_hidden() -> Non
     assert "wiki__search" not in names
     assert "list_mcp_resources" not in names
     assert "list_dir" in names
+
+
+def test_active_tool_set_tracks_versions_and_shares_updates() -> None:
+    from monkeybot.core.context import ActiveToolSet, TurnContext
+
+    tool_a = ToolDef("list_dir", "List", {})
+    tool_b = ToolDef("read_file", "Read", {})
+    ctx = TurnContext(
+        thread_id="t",
+        request_id="r",
+        agent_md="# Agent",
+        memory_index=[],
+        skills=[],
+        tools=ActiveToolSet([tool_a]),
+        user_id=None,
+        parent_run_id=None,
+        model="fake",
+    )
+    alias = ctx.tools
+    assert isinstance(ctx.tools, ActiveToolSet)
+    assert ctx.tools.version == 0
+    assert ctx.tools == [tool_a]
+    ctx.tools.replace_all([tool_a, tool_b])
+    assert alias is ctx.tools
+    assert alias.version == 1
+    assert alias == [tool_a, tool_b]
+    assert alias[1] == tool_b
+    assert alias[:1] == [tool_a]

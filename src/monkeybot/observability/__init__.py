@@ -98,8 +98,10 @@ def _create_span_processor(exporter: str) -> Any:
             )
             return None
         logger.info("sqlite span exporter db=%s", config.db_path)
+        sqlite_exporter = SqliteSpanExporter(config)
+        sqlite_exporter.initialize()
         return BatchSpanProcessor(
-            SqliteSpanExporter(config),
+            sqlite_exporter,
             schedule_delay_millis=500,
             max_export_batch_size=_EXPORT_BATCH_SIZE,
         )

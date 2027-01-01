@@ -22,7 +22,6 @@ from monkeybot.core.llm.realtime_provider import (
     RealtimeUsage,
 )
 from monkeybot.core.types.interfaces import LLMError
-from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers.gemini import (
     _normalize_vertex_model,
     _tool_defs_to_declarations,

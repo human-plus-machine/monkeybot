@@ -668,6 +668,7 @@ class MCPClient:
         self._statuses: dict[str, dict[str, Any]] = {}
         self._env_overlay: dict[str, str] | None = None
         self._pending: asyncio.Task[None] | None = None
+        self._oauth_locks: Any = None
 
     @property
     def env_overlay(self) -> dict[str, str] | None:
@@ -1322,10 +1323,14 @@ class MCPClient:
                     headers_out[str(k)] = "" if val is None else str(val)
 
             from monkeybot.core.mcp.oauth_flow import (
+                TokenLockRegistry,
                 looks_like_oauth_challenge,
                 oauth_auth_for_connect,
                 server_uses_browser_oauth,
             )
+
+            if self._oauth_locks is None:
+                self._oauth_locks = TokenLockRegistry()
 
             browser_oauth = server_uses_browser_oauth(dict(spec))
             auth_handler: Any | None = None
@@ -1339,7 +1344,10 @@ class MCPClient:
             try:
                 if browser_oauth:
                     try:
-                        stored_auth = oauth_auth_for_connect(url.strip())
+                        stored_auth = oauth_auth_for_connect(
+                            url.strip(),
+                            lock_registry=self._oauth_locks,
+                        )
                     except MCPAuthError as exc:
                         auth_exc = _auth_error_for(server_name, exc)
                         self._record_connect_failure(server_name, auth_exc)

@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any, Literal
 from urllib.parse import urlparse
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import (
     Message,
     ProviderCallHints,
@@ -153,8 +154,6 @@ def _resolve_thinking_budget(
         return override
     if configured is not None:
         return configured
-    from monkeybot.core.config.snapshot import current_env
-
     return int(current_env("MODEL_THINKING_BUDGET", "-1"))
 
 
@@ -196,8 +195,6 @@ class OllamaProvider:
         if thinking_budget is not None:
             self._thinking_budget = thinking_budget
         else:
-            from monkeybot.core.config.snapshot import current_env
-
             self._thinking_budget = int(current_env("MODEL_THINKING_BUDGET", "-1"))
         local = _is_local_runtime(mode, self._base_url)
         if not local:

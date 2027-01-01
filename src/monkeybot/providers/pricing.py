@@ -7,6 +7,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
 
+from monkeybot.core.config.store import current_env_or_none
 from monkeybot.providers.model_capabilities import BEDROCK_GEO_PREFIXES
 
 _log = logging.getLogger(__name__)
@@ -137,8 +138,6 @@ def unregister_model_pricing(model: str) -> None:
 
 
 def _resolution_key() -> tuple[str, str, str]:
-    from monkeybot.core.config.snapshot import current_env_or_none
-
     explicit = os.environ.get("MONKEYBOT_CONFIG", "").strip()
     agent = (
         current_env_or_none("MONKEYBOT_AGENT_ROOT") or os.environ.get("MONKEYBOT_AGENT_ROOT", "")

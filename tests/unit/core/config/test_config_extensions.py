@@ -1485,11 +1485,30 @@ class TestHarnessModeValidation:
         )
 
     def test_rejects_realtime_with_non_gemini(self) -> None:
-        with pytest.raises(ConfigError, match="not a Gemini family provider"):
+        with pytest.raises(ConfigError, match="does not support realtime mode"):
             validate_monkeybot_yaml_doc(
                 {
                     "harness": {"mode": "realtime"},
                     "model": {"provider": "openai", "name": "x"},
+                }
+            )
+
+    def test_accepts_realtime_model_provider_override(self) -> None:
+        validate_monkeybot_yaml_doc(
+            {
+                "harness": {"mode": "realtime"},
+                "model": {"provider": "anthropic", "name": "x"},
+                "realtime": {"model": {"provider": "google_genai", "name": "gemini-live"}},
+            }
+        )
+
+    def test_rejects_unsupported_realtime_model_provider_override(self) -> None:
+        with pytest.raises(ConfigError, match="does not support realtime mode"):
+            validate_monkeybot_yaml_doc(
+                {
+                    "harness": {"mode": "realtime"},
+                    "model": {"provider": "gemini", "name": "x"},
+                    "realtime": {"model": {"provider": "openai", "name": "gpt-realtime"}},
                 }
             )
 

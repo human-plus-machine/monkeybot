@@ -1,14 +1,49 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import contextlib
 import os
 import signal
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 SUPPORTS_PROCESS_GROUPS = sys.platform != "win32"
+
+_SUBAGENT_PGID_LOCK = threading.Lock()
+_ACTIVE_SUBAGENT_PGIDS: dict[int, int] = {}
+
+
+def register_subagent_process(pid: int | None, pgid: int | None) -> None:
+    if pid is None or pid <= 0 or pgid is None or pgid <= 0:
+        return
+    with _SUBAGENT_PGID_LOCK:
+        _ACTIVE_SUBAGENT_PGIDS[pid] = pgid
+
+
+def unregister_subagent_process(pid: int | None) -> None:
+    if pid is None:
+        return
+    with _SUBAGENT_PGID_LOCK:
+        _ACTIVE_SUBAGENT_PGIDS.pop(pid, None)
+
+
+def reap_registered_subagents() -> None:
+    with _SUBAGENT_PGID_LOCK:
+        entries = list(_ACTIVE_SUBAGENT_PGIDS.items())
+        _ACTIVE_SUBAGENT_PGIDS.clear()
+    for pid, pgid in entries:
+        if SUPPORTS_PROCESS_GROUPS:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.killpg(pgid, signal.SIGKILL)
+        else:
+            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
+                os.kill(pid, signal.SIGKILL)
+
+
+atexit.register(reap_registered_subagents)
 
 
 def process_group_id(pid: int | None) -> int | None:

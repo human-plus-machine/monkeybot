@@ -4,9 +4,14 @@ import re
 from collections.abc import Sequence
 from dataclasses import replace
 
-from monkeybot.core.context import GOAL_TOOL_DEFS, GOAL_TOOL_NAMES, SkillRef, TurnContext
+from monkeybot.core.context import (
+    GOAL_TOOL_DEFS,
+    GOAL_TOOL_NAMES,
+    ActiveToolSet,
+    SkillRef,
+    TurnContext,
+)
 from monkeybot.core.persistence.scheduled_loops import GOAL_CONTINUATION_PREFIX
-from monkeybot.core.types.types_tools import ToolDef
 
 SWARM_WAKE_PREFIX = "⟦swarm-wake⟧"
 _SLASH_TOKEN = re.compile(r"(?:^|\s)/([^\s]+)")
@@ -40,7 +45,7 @@ def _with_goal_tools(
     *,
     skill: SkillRef | None,
     user_text: str,
-) -> list[ToolDef]:
+) -> ActiveToolSet:
     if not ctx.scheduled_loops_available:
         return ctx.tools
     if skill is not None and skill.name.lower() == "goal":
@@ -52,4 +57,4 @@ def _with_goal_tools(
     missing = wanted - {tool.name for tool in ctx.tools}
     if not missing:
         return ctx.tools
-    return [*ctx.tools, *(tool for tool in GOAL_TOOL_DEFS if tool.name in missing)]
+    return ActiveToolSet([*ctx.tools, *(tool for tool in GOAL_TOOL_DEFS if tool.name in missing)])
