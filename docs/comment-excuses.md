@@ -29,7 +29,14 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 4. State a concrete proposed fix that eliminates the workaround.
 5. Check off and remove entries once the underlying workaround is fixed in code.
 
-## Providers & Gateway
+---
+
+## Excuses Checklist (Actionable Workarounds to Fix)
+
+> [!IMPORTANT]
+> **Excuses start here.** Everything below this line is a workaround, hack, or missing abstraction that previously relied on a code comment or docstring as an escape hatch. Each item is an actionable tech-debt task to revisit and fix.
+
+### Providers & Gateway
 
 - [ ] `src/monkeybot/providers/_bedrock_converse.py` (`build_converse_stream_kwargs`): Accepts `thinking_budget` for protocol symmetry and round-trips `reasoningContent`, but never forwards reasoning requests via `additionalModelRequestFields`. **Proposed fix:** Map `thinking_budget` / `reasoning_effort` into vendor-specific `additionalModelRequestFields` for Converse reasoning models.
 - [ ] `src/monkeybot/providers/_openai_compat.py` (`messages_to_openai`): Sends `image_url` blocks unconditionally to OpenAI-compatible endpoints without checking whether the target model supports vision. **Proposed fix:** Track model vision support in `model_capabilities` (or provider config) and emit text placeholders for known text-only models.
@@ -47,7 +54,7 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 - [ ] `src/monkeybot/gateway/sse/scheduler_wiring.py` (`GatewaySessionBusyChecker`): Retains legacy single-process `GatewaySessionBusyChecker` alongside multi-replica-safe `StorageSessionBusyChecker`. **Proposed fix:** Migrate all remaining callers and tests to `StorageSessionBusyChecker` and remove `GatewaySessionBusyChecker`.
 - [ ] `src/monkeybot/gateway/sse/session_bus.py` (`SessionRegistry` / `RealtimeSessionManager`): SSE `SessionRegistry`, follow-up/steer queues (`_drain_follow_up`), and `RealtimeSessionManager` are process-local in-memory state, requiring sticky routing across multi-replica deployments. **Proposed fix:** Introduce a distributed pub/sub and admission-queue backend (e.g. Redis) behind the registry/bus interfaces if multi-replica non-sticky routing is required.
 
-## Core Runtime, Context & Verifier
+### Core Runtime, Context & Verifier
 
 - [ ] `src/monkeybot/core/verifier/tracker.py` (`ProgressTracker._observe_provider`): `budget_burn` and `no_progress` fire falsely on healthy long tool loops, so both signals are logged only (`mailbox=False`) and withheld from the verifier mailbox pending precision calibration. **Proposed fix:** Calibrate `no_progress` and `budget_burn` against long-horizon tool-loop benchmarks (or gate on stalled/repeated outputs) and either wire them into mailbox emission or remove the uncalibrated logging.
 - [ ] `src/monkeybot/core/verifier/ledger.py` (`_REWRITE_DRAIN_S`): History rewrites hold the session turn lock and wait only `2.0s` for queued goal-ledger classifications; any classification still running after the timeout is silently omitted from branch/truncate carry-over. **Proposed fix:** Persist pending classification work keyed by `row_id` or cancel and deterministically replay in-flight classifications onto the rewritten thread instead of dropping them on timeout.
@@ -66,7 +73,7 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 - [ ] `src/monkeybot/core/runtime/history_rewrite.py` (`truncate_branch`): Falls back from `history.delete_rows` to full `history.reset` when dropped and kept `row_id` sets overlap, guarding against duplicate `row_id`s in stored history. **Proposed fix:** Enforce unique `row_id` invariants on append and branch copy so `delete_rows` can never collide with a kept row.
 - [ ] `src/monkeybot/core/runtime/tool_dispatch.py` (`_post_tool_budget_and_append`): Defensively clamps post-tool recount inputs to `HISTORY_LOAD_MAX` because migrating or failed-compaction threads can temporarily hold unbounded rows. **Proposed fix:** Enforce bounded thread row counts at history load and migration boundaries rather than clamping ad-hoc during post-tool recounting.
 
-## Core Tools & Computer Safety
+### Core Tools & Computer Safety
 
 - [ ] `src/monkeybot/computer/approvals.py` (`remove_approval`): Keeps an uncalled `remove_approval` function in Python solely as a reference copy while Electron's TypeScript code (`electron/main/agent-approvals.ts`) writes `approvals.json` directly. **Proposed fix:** Expose a gateway API endpoint so Python is the single writer for `approvals.json`, or drop the dead Python helper and pin the JSON schema with shared contract tests.
 - [ ] `src/monkeybot/computer/safety.py` (`<module>`): Restricts allowed roots strictly to `Path.home()` and blocks `/Volumes` because the denylist matches path prefixes rather than device/inode identity (macOS mounts the boot volume under `/Volumes/<name>`). **Proposed fix:** Replace prefix-only denylist checks with device+inode identity verification before ever adding external volume support.
@@ -93,7 +100,7 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 - [ ] `src/monkeybot/core/tools/workspace_service.py` (`WorkspaceFileService._format_read_slice`): Hard-slices single lines exceeding `max_chars` with a truncation marker because line-based offset paging cannot access the remainder of a long line. **Proposed fix:** Support optional character/column offset slicing on `read_file` if reading minified or single-line files in full is required.
 - [ ] `src/monkeybot/core/tools/workspace_service.py` (`WorkspaceFileService.grep`): Routes single-file grep targets to the Python walker because `ripgrep` ignores `--max-filesize` and `--glob` on explicit file paths. **Proposed fix:** Keep single-file search as an explicit first-class Python fast path independent of `ripgrep` CLI flag quirks.
 
-## Persistence, Config, MCP & Memory
+### Persistence, Config, MCP & Memory
 
 - [ ] `src/monkeybot/core/config/runtime_env.py` (`_ENV_MAP`): Retains private alias `_ENV_MAP` pointing to public `ENV_MAP` for legacy tests and internal callers. **Proposed fix:** Migrate remaining test/internal references to `ENV_MAP` and remove `_ENV_MAP`.
 - [ ] `src/monkeybot/core/config/settings.py` (`_transcript_enabled_cache`): Caches `runtime.transcript_enabled` using only the primary YAML file's `(path, mtime_ns, size)`, ignoring included YAML files. **Proposed fix:** Read `runtime.transcript_enabled` from the `RuntimeConfig` snapshot (which already tracks merged YAML + includes) instead of maintaining a separate ad-hoc mtime cache.
@@ -123,7 +130,7 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 - [ ] `src/monkeybot/core/persistence/thread_summary.py` (`_frozen_image_hint`): Fragile regex parsing of human-readable freeze stub text coupled to `_freeze_tool_responses` in `freeze.py`. **Proposed fix:** Persist structured `FrozenAttachmentMetadata` blocks instead of scraping formatted `Text` stubs with regex.
 - [ ] `src/monkeybot/core/persistence/transcript_reader.py` (`_task_child`): Falls back to regex extraction (`_CHILD_ID_RE`) when a truncated `task` tool result is no longer valid JSON. **Proposed fix:** Record `child_thread_id` and `subagent_type` as top-level structured fields on the `ToolCallResult` transcript record before clipping result text.
 
-## Core Subsystems, Scripts & Examples
+### Core Subsystems, Scripts & Examples
 
 - [ ] `scripts/create_schema.py` (`_apply`): Spawns a dedicated worker thread to execute `asyncio.run(_run())` when an asyncio event loop is already running on the calling thread (for contract tests calling `main()` from an async loop). **Proposed fix:** Expose an async entry point (`apply_schema_cli_async`) for async contract tests or run the CLI in a subprocess from tests.
 - [ ] `src/monkeybot/cli/push_to_talk.py` (`_HAS_PYNPUT` / `keyboard`): Re-exports private implementation attributes on the legacy compatibility shim solely so existing unit tests can monkeypatch the old module path. **Proposed fix:** Update tests to patch `monkeybot_cli.realtime.push_to_talk` directly and remove private attribute re-exports from the shim.
@@ -147,7 +154,7 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 - [ ] `src/monkeybot/todo_list/tool.py` (`TodoListTool.execute`): Populates a legacy singular `item` response field alongside `added` and `items` whenever exactly one todo item is added. **Proposed fix:** Standardize all callers and prompts on `added` and `items` and remove the singular `item` alias.
 - [ ] `src/monkeybot/web_search/backends/duckduckgo.py` (`DuckDuckGoBackend.search`): Matches exception class name by string (`DDGSException`) and substring (`'no results'`) to convert empty DuckDuckGo search results (`ddgs >= 7`) into an empty list. **Proposed fix:** Import `DDGSException` directly when available or pin/upgrade `ddgs` once it distinguishes empty-result responses with a dedicated exception or empty list.
 
-## CLI & Browser MCP
+### CLI & Browser MCP
 
 - [ ] `cli/src/monkeybot_cli/commands/doctor.py` (`_cli_overrides_file`) & `cli/src/monkeybot_cli/runtime_python.py`: Ships a separate `overrides.txt` and passes `--overrides` to `uv pip install` and doctor remediation commands because `browser-harness` pins `pillow==12.3.0` and `uv tool` / `pip install` do not read `[tool.uv] override-dependencies`. **Proposed fix:** Relax `browser-harness`'s Pillow constraint to support Pillow 13 and remove `overrides.txt` and `--overrides` flags from `doctor.py` and `runtime_python.py`.
 - [ ] `cli/src/monkeybot_cli/commands/doctor.py` (`_add_reasoning_effort_check`): Emits `severity='warning'` for informational `reasoning_effort` checks (relying on passing checks not incrementing the warning summary) because `CommandReport` has no `'info'` severity level. **Proposed fix:** Add an explicit `'info'` severity level to `monkeybot_cli.output.CommandReport` and use it for informational doctor checks.
@@ -168,7 +175,7 @@ The **392** categorized Excuse occurrences (reported as 170 distinct entries acr
 - [ ] `integrations/browser-mcp/src/browser_mcp/chat_scope.py` (`announce`), `backend.py`, & `tab_ops.py`: Retains `Monkeybot.setChatScope` CDP announcements and legacy regex `'Tab limit reached (N)'` matching for older Spaces desktop builds that predate `chat=` WS query routing and JSON-RPC error code `-32010`. **Proposed fix:** Remove `setChatScope` announcement and legacy tab-limit regex fallback once older Spaces desktop builds are retired.
 - [ ] `integrations/browser-mcp/src/browser_mcp/chat_context.py` (`_sweep_idle`): Probes whether a chat's `RLock` is held by attempting a non-blocking acquire/release because Python's `threading.RLock` exposes no `locked()` method. **Proposed fix:** Track an explicit active-call reference count under `_guard` instead of probing `ctx.lock` from the idle sweeper thread.
 
-## Testkit, Unit Tests & Regression
+### Testkit, Unit Tests & Regression
 
 - [ ] `integrations/browser-mcp/tests/test_in_app_cdp.py` (`test_apply_in_app_cdp_url_preserves_operator_env_once_in_app_file_disappears`): `_bind_in_app_endpoint_locked` overwrites `os.environ['BU_CDP_WS']` and pops `BU_CDP_URL` in place without snapshotting prior operator values, so an operator-supplied `BU_CDP_URL` shadowed by a live in-app file cannot be restored when Monkeyapp closes. **Proposed fix:** Snapshot any pre-existing operator `BU_CDP_URL` / `BU_CDP_WS` before binding the in-app endpoint and restore them when the in-app file disappears.
 - [ ] `regression/drivers/bundles/host_tools.py` (`_plant_huge_trash_tree`): Creates a temporary tree under `~/Downloads/mb-p1-17-comp06-<pid>` and symlinks `{workspace}/huge` to it because `computer_trash` only counts items inside the user's home directory. **Proposed fix:** Allow injecting or configuring the trashable home root in `computer_trash` instead of hardcoding `Path.home()`.
