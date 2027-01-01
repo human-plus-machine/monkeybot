@@ -21,15 +21,11 @@ Session routes are **not** authenticated; do not expose the gateway to the publi
 
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh   # if needed
-# browser-harness pins Pillow 12. Core 3.18.0 (3.12+) needs Pillow 13, and
-# `uv tool install` ignores the package override unless this file is passed.
-# Without it the resolver stays on core 3.10.0.
-printf 'pillow>=13\n' > /tmp/monkeybot-overrides.txt
-uv tool install --overrides /tmp/monkeybot-overrides.txt monkeybot-cli
+uv tool install monkeybot-cli
 monkeybot --help
 ```
 
-Upgrade later with `uv tool install --reinstall --overrides /tmp/monkeybot-overrides.txt monkeybot-cli`.
+Upgrade later with `uv tool install --reinstall monkeybot-cli`.
 
 ---
 
@@ -179,7 +175,7 @@ Clone the repo only when changing monkeybot itself:
 git clone https://github.com/human-plus-machine/monkeybot.git
 cd monkeybot && uv sync
 cd cli && uv sync
-uv tool install --editable . --overrides src/monkeybot_cli/overrides.txt
+uv tool install --editable .
 ```
 
 For live eval smoke against this checkout, see [`regression/t4/agent/`](../regression/t4/agent/) and [live-evals.md](live-evals.md).

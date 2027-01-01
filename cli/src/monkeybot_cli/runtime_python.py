@@ -590,7 +590,6 @@ def _install_managed_runtime(
         interpreter = _managed_interpreter(staging)
         if interpreter is None:
             raise _managed_runtime_error(f"no interpreter was created in {staging}")
-        overrides = Path(__file__).resolve().parent / "overrides.txt"
         _run_provisioning(
             [
                 "uv",
@@ -598,8 +597,6 @@ def _install_managed_runtime(
                 "install",
                 "--python",
                 str(interpreter),
-                "--overrides",
-                str(overrides),
                 *requirements,
             ],
             "uv pip install",

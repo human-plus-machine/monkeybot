@@ -67,10 +67,6 @@ def _agent_defines_project_extra(agent_root: Path, extra: str) -> bool:
     return isinstance(optional, dict) and extra in optional
 
 
-def _cli_overrides_file() -> Path:
-    return Path(__file__).resolve().parents[1] / "overrides.txt"
-
-
 def _extra_remediation(extra: str, agent_root: Path, runtime) -> str:
     if runtime.source in {"cli", MANAGED_RUNTIME_SOURCE}:
         refresh = (
@@ -78,11 +74,9 @@ def _extra_remediation(extra: str, agent_root: Path, runtime) -> str:
             if runtime.source == MANAGED_RUNTIME_SOURCE
             else ""
         )
-        overrides = _cli_overrides_file()
         return (
             "Config-only tree: install in the CLI env — "
-            f"uv tool install --reinstall --overrides {overrides} "
-            f"--with 'monkeybot[{extra}]' monkeybot-cli"
+            f"uv tool install --reinstall --with 'monkeybot[{extra}]' monkeybot-cli"
             f"{refresh}"
         )
     if _agent_defines_project_extra(agent_root, extra):
