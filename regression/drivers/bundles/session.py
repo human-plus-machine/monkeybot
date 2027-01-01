@@ -26,7 +26,7 @@ from monkeybot.core.tools.workspace_service import WorkspaceError
 from monkeybot.todo_list import TodoListStore, TodoListTool
 from regression.drivers.bundles.hooks import register_memory_index
 from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
-from regression.drivers.bundles.workspace import _apply_workspace_env_caps
+from regression.drivers.bundles.workspace import workspace_settings_for_env
 from regression.drivers.support.executor import _ObservedExecutor, _recording_executor, _shutdown
 from regression.drivers.support.paths import (
     _GOAL_SKILL,
@@ -294,9 +294,9 @@ class _SessionBundle(Bundle):
             read_ledger=ctx.read_ledger,
             config=ctx.cfg,
             completion_verifier=_scripted_completion_verifier(ctx),
+            workspace_settings=workspace_settings_for_env(ctx.env),
             **policy_kwargs,
         )
-        _apply_workspace_env_caps(tool_executor, ctx.env)
         _install_patch_rollback_fault(tool_executor, ctx.env)
         ctx.executor = _ObservedExecutor(tool_executor)
 

@@ -10,7 +10,6 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 AGENT = REPO / "regression" / "t4" / "agent"
-FIXTURE_MCP = REPO / "regression" / "fixtures" / "mcp" / "fixture_mcp_server.py"
 HOMES = Path("/tmp/p502/iso")
 LOGS = Path("/tmp/p502/parallel")
 
@@ -38,13 +37,6 @@ def prepare_home(name: str) -> Path:
     if config.exists():
         shutil.rmtree(config)
     shutil.copytree(AGENT / "monkeybot_config", config)
-    mcp = config / "mcp.json"
-    text = mcp.read_text(encoding="utf-8")
-    text = text.replace(
-        '"${MONKEYBOT_AGENT_ROOT}/../../fixtures/mcp/fixture_mcp_server.py"',
-        f'"{FIXTURE_MCP}"',
-    )
-    mcp.write_text(text, encoding="utf-8")
     _link(AGENT / "skills", home / "skills")
     _link(AGENT / "pyproject.toml", home / "pyproject.toml")
     _link(AGENT / "uv.lock", home / "uv.lock")
@@ -68,6 +60,7 @@ def start_gateway(home: Path, port: int, log_path: Path) -> subprocess.Popen[byt
     env["SANDBOX_ENABLED"] = "false"
     env["MONKEYBOT_CONFIG"] = str(home / "monkeybot_config" / "monkeybot.yaml")
     env["DB_URL"] = f"sqlite:///{(home / 'data' / 'monkeybot.db').resolve()}"
+    env["REPO_ROOT"] = str(REPO)
     env.pop("EVAL_VERIFIER_MODE", None)
     env.pop("EVAL_VERIFIER_CONFIG", None)
     env.pop("REGRESSION_AGENT_ROOT", None)

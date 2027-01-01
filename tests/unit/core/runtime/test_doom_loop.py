@@ -326,16 +326,33 @@ async def test_run_doom_loop_on_identical_successes(
 async def test_run_doom_loop_triggers_again_after_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
+
     monkeypatch.setenv("DOOM_LOOP_THRESHOLD", "2")
     fail = [_failing_call("c1"), Done()]
     scripts = [
         fail,
         fail,
-        [TextDelta(text="   "), Done()],
+        [TextDelta(text="rethinking approach."), Done()],
         fail,
         fail,
         [TextDelta(text="stopping for real."), Done()],
     ]
+    continued = False
+
+    async def _hold_for_gate(payload: HookPayload) -> None:
+        if not continued:
+            payload.hold_assistant_text = True
+
+    async def _continue_once(payload: HookPayload) -> None:
+        nonlocal continued
+        if not continued:
+            continued = True
+            payload.reject_final_answer = "continue with a different approach"
+
+    hooks = HookManager()
+    hooks.register(HookEvent.BEFORE_PROVIDER_REQUEST, _hold_for_gate)
+    hooks.register(HookEvent.PRE_FINAL_ANSWER, _continue_once)
     prov = ToolsRecordingProvider(scripts)
     events = []
     async for e in run(
@@ -345,6 +362,7 @@ async def test_run_doom_loop_triggers_again_after_recovery(
         history=FakeHistory(),
         inspectors=[AllowInspector()],
         tool_executor=RecordingExecutor(ToolExecutionResult.err("boom")),
+        hook_manager=hooks,
         max_turns=20,
     ):
         events.append(e)

@@ -36,18 +36,21 @@ def _run() -> None:
     if not isinstance(task, str) or not task.strip():
         _emit(_error_line("envelope task must be a non-empty string"))
         raise SystemExit(1)
-    task = task.strip()
-    if task == "hang":
+    directive = os.environ.get("MONKEYBOT_SUBAGENT_TAPE", "").strip()
+    if not directive:
+        _emit(_error_line("MONKEYBOT_SUBAGENT_TAPE must be set"))
+        raise SystemExit(1)
+    if directive == "hang":
         _hang(_workspace())
         return
-    if task.startswith("sleep:"):
-        _sleep(task, _workspace())
+    if directive.startswith("sleep:"):
+        _sleep(directive, _workspace())
         return
-    if task.startswith("exit:"):
-        raise SystemExit(_exit_code(task))
+    if directive.startswith("exit:"):
+        raise SystemExit(_exit_code(directive))
 
     try:
-        text = _tape_path(task).read_text(encoding="utf-8")
+        text = _tape_path(directive).read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
         _emit(_error_line(str(exc)))
         raise SystemExit(1) from exc

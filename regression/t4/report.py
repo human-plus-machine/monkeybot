@@ -405,9 +405,8 @@ def build_markdown_report(
     cur = record.suite_aggregate
     base = baseline.suite_aggregate if baseline else None
     current_share = _cache_read_share(record.model_provider, record.scenarios)
-    base_share = (
-        None if baseline is None else _cache_read_share(record.model_provider, baseline.scenarios)
-    )
+    base_provider = (baseline.model_provider or record.model_provider) if baseline else ""
+    base_share = None if baseline is None else _cache_read_share(base_provider, baseline.scenarios)
     verdict = "FAIL" if hard else "PASS"
     mean_quality = (
         sum(cur.mean_quality_by_metric.values()) / len(cur.mean_quality_by_metric)

@@ -738,6 +738,32 @@ class TestMacJailBootstrap:
         ),
         reason="Playwright chromium-headless-shell is not installed",
     )
+    def _run_headless_chromium_html(
+        self,
+        roots: JailRoots,
+        shell: Path,
+        workspace: Path,
+        html: str,
+        *,
+        filename: str = "index.html",
+    ) -> subprocess.CompletedProcess[str]:
+        page = workspace / filename
+        page.write_text(html, encoding="utf-8")
+        return self._run(
+            roots,
+            [
+                str(shell),
+                "--headless",
+                "--no-sandbox",
+                "--enable-unsafe-swiftshader",
+                "--virtual-time-budget=2000",
+                f"--user-data-dir={workspace / 'profile'}",
+                "--dump-dom",
+                page.as_uri(),
+            ],
+            cwd=workspace,
+        )
+
     def test_headless_chromium_renders_webgl_under_the_jail(self, tmp_path: Path):
         shell = next(
             Path.home().glob(
@@ -752,26 +778,14 @@ class TestMacJailBootstrap:
                 read_only=(shell.parent,),
                 shared_write=(Path(tempfile.gettempdir()).resolve(),),
             )
-            page = workspace / "webgl.html"
-            page.write_text(
+            proc = self._run_headless_chromium_html(
+                roots,
+                shell,
+                workspace,
                 "<body><script>"
                 "var g=document.createElement('canvas').getContext('webgl');"
                 "document.body.textContent='WEBGL='+(g?'ok':'none')</script>",
-                encoding="utf-8",
-            )
-            proc = self._run(
-                roots,
-                [
-                    str(shell),
-                    "--headless",
-                    "--no-sandbox",
-                    "--enable-unsafe-swiftshader",
-                    "--virtual-time-budget=2000",
-                    f"--user-data-dir={workspace / 'profile'}",
-                    "--dump-dom",
-                    page.as_uri(),
-                ],
-                cwd=workspace,
+                filename="webgl.html",
             )
             assert proc.returncode == 0, proc.stderr[-2000:]
             assert "WEBGL=ok" in proc.stdout

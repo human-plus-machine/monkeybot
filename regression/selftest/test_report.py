@@ -87,6 +87,17 @@ def test_cache_read_share_counts_cache_tokens_by_provider() -> None:
     assert _share_row(report) == "| Cache-read share | — | 81.8% | — |"
 
 
+def test_cache_read_share_uses_baseline_model_provider() -> None:
+    from regression.t4.persistence import baseline_from_run
+
+    gemini_run = _record([_agg(input_tokens=1100, cache_read_tokens=900)], provider="gemini")
+    baseline = baseline_from_run(gemini_run)
+    assert baseline.model_provider == "gemini"
+    anthropic = [_agg(input_tokens=100, cache_read_tokens=900, cache_creation_tokens=100)]
+    report = build_markdown_report(_record(anthropic, provider="claude"), baseline, [], [])
+    assert _share_row(report) == "| Cache-read share | 81.8% | 81.8% | +0.0 pp |"
+
+
 def test_cache_read_share_is_blank_when_the_prompt_is_empty() -> None:
     report = build_markdown_report(
         _record([_agg(input_tokens=0, output_tokens=0)], provider="claude"), None, [], []

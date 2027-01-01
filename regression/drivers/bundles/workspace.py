@@ -5,7 +5,8 @@ from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
-from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
+from monkeybot.core.tools.core_tool_executor import workspace_settings_from_config
+from monkeybot.core.tools.workspace_service import WorkspaceSettings
 from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
 from regression.drivers.support.paths import _FIXTURE_PREFIXES, _WORKSPACE_ROOTS
 from regression.fixtures.build import (
@@ -67,7 +68,7 @@ def _workspace_int_cap(env: Mapping[str, str], key: str) -> int | None:
     return value
 
 
-def _apply_workspace_env_caps(executor: CoreToolExecutor, env: Mapping[str, str]) -> None:
+def workspace_settings_for_env(env: Mapping[str, str]) -> WorkspaceSettings | None:
     updates: dict[str, object] = {}
     if "WORKSPACE_WRITE_SCOPE_REL" in env:
         scope = env["WORKSPACE_WRITE_SCOPE_REL"].strip()
@@ -79,8 +80,8 @@ def _apply_workspace_env_caps(executor: CoreToolExecutor, env: Mapping[str, str]
         if parsed is not None:
             updates[key] = parsed
     if not updates:
-        return
-    executor._workspace._settings = replace(executor._workspace._settings, **updates)
+        return None
+    return replace(workspace_settings_from_config(), **updates)
 
 
 def _materialize_workspace(scenario: Scenario, workdir: Path) -> tuple[Path | None, Path | None]:

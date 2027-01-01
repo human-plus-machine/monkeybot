@@ -1434,6 +1434,7 @@ async def test_background_task_inherits_session_folder_grant() -> None:
     env = {
         "HOME": str(home),
         "MONKEYBOT_SUBAGENT_SCRIPT": str(_WORKER),
+        "MONKEYBOT_SUBAGENT_TAPE": "sleep:0.2",
     }
     async with open_gateway(script=script, env=env) as gateway:
         await gateway.create_session("s-grant")
@@ -1478,7 +1479,10 @@ async def test_background_finish_wakes_parent_after_a_later_question() -> None:
             [{"type": "text", "text": "The background task finished."}, {"type": "done"}],
         ]
     )
-    env = {"MONKEYBOT_SUBAGENT_SCRIPT": str(_WORKER)}
+    env = {
+        "MONKEYBOT_SUBAGENT_SCRIPT": str(_WORKER),
+        "MONKEYBOT_SUBAGENT_TAPE": "sleep:1.2",
+    }
     async with open_gateway(script=script, env=env) as gateway:
         await gateway.create_session("s-wake")
         async with listening(gateway, "s-wake") as reader:
@@ -2015,6 +2019,7 @@ async def test_coding_pack_plan_then_execute() -> None:
         config=_CODING_PACK_CONFIG,
         env={
             "MONKEYBOT_SUBAGENT_SCRIPT": str(script),
+            "MONKEYBOT_SUBAGENT_TAPE": "echo",
             "COMMAND_ALLOWLIST_CONFIG": str(allowlist),
         },
     ) as gateway:
