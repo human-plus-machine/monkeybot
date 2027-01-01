@@ -14,11 +14,7 @@ class ParsedAttachmentDescriptor:
 
 _ATTACHMENT_LINE_RE = re.compile(
     r"^\[attachment\s+(?P<id>\S+)\s+(?P<filename>.+?)\s+\((?P<mime>[^)]+)\):\s+"
-    r"(?P<desc>.+?)\.\s+Call (?:"
-    r'load_file\(attachment_id="(?P=id)"\) to reload'
-    r"|"
-    r'read_attachment\("(?P=id)"\) to view pixels again'
-    r")\.\]$"
+    r'(?P<desc>.+?)\.\s+Call load_file\(attachment_id="(?P=id)"\) to reload\.\]$'
 )
 
 

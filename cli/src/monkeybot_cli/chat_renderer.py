@@ -34,7 +34,6 @@ EVENT_KINDS: frozenset[str] = frozenset(
         "stream_ended",
         "mode_changed",
         "commands_updated",
-        "thinking_trace",
         "thinking_block_delta",
         "thinking_block_complete",
         "voice_state",

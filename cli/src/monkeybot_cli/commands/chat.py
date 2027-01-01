@@ -476,9 +476,6 @@ class _PlainRenderer:
     def _on_stream_failed(self, p: dict, _controller: Any) -> None:
         print(str(p.get("message") or ""), file=sys.stderr)
 
-    def _on_thinking_trace(self, p: dict, _controller: Any) -> None:
-        print(f"{_DIM}[thinking] {p.get('text')}{_RESET}", flush=True)
-
     def _on_thinking_block_delta(self, p: dict, _controller: Any) -> None:
         text = str(p.get("text") or "")
         if not text:

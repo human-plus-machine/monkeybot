@@ -126,3 +126,25 @@ async def test_freeze_replaces_tool_result_media() -> None:
     assert isinstance(frozen.result[0], Text)
     assert "load_file" in frozen.result[0].text
     assert "shown earlier" in frozen.result[0].text
+
+
+def test_parse_attachment_descriptor_rejects_legacy_read_attachment() -> None:
+    from monkeybot.core.attachments.text import (
+        parse_attachment_descriptor_text,
+        render_attachment_descriptor_text,
+    )
+
+    current = render_attachment_descriptor_text(
+        attachment_id="att-1",
+        filename="photo.png",
+        mime_type="image/png",
+        description="A screenshot",
+    )
+    parsed = parse_attachment_descriptor_text(current)
+    assert parsed is not None
+    assert parsed.attachment_id == "att-1"
+    legacy = (
+        "[attachment att-1 photo.png (image/png): A screenshot. "
+        'Call read_attachment("att-1") to view pixels again.]'
+    )
+    assert parse_attachment_descriptor_text(legacy) is None

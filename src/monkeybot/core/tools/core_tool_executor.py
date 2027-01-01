@@ -789,24 +789,9 @@ def _built_in_tool_error(
 
 
 def _task_background_and_context(args: dict[str, Any]) -> tuple[bool, str]:
-    raw = args.get("background")
-    background = False
-    legacy = ""
-    if isinstance(raw, bool):
-        background = raw
-    elif isinstance(raw, str) and raw.strip():
-        token = raw.strip().lower()
-        if token in ("1", "true", "yes", "on"):
-            background = True
-        elif token in ("0", "false", "no", "off"):
-            background = False
-        else:
-            legacy = raw.strip()
-    context = args.get("context") or ""
-    if not isinstance(context, str):
-        context = str(context) if context else ""
-    if not context and legacy:
-        context = legacy
+    background = _bool_arg(args.get("background"), default=False)
+    raw_context = args.get("context") or ""
+    context = raw_context if isinstance(raw_context, str) else str(raw_context)
     return background, context
 
 

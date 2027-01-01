@@ -733,8 +733,6 @@ class ChatSessionController:
             state.done = True
             return
 
-        self._maybe_thinking_trace(evt, request_id)
-
     def _on_context_usage_hint(self, *, estimated_tokens: int, context_window_tokens: int) -> None:
         self.usage.update_context_hint(
             estimated_prompt_tokens=estimated_tokens,
@@ -755,21 +753,6 @@ class ChatSessionController:
             return
         self._emit("thinking_clear")
         self._emit("thinking_block_delta", text=text)
-        if self.show_thinking:
-            self._emit("thinking_trace", text=text)
-
-    def _maybe_thinking_trace(self, evt: Any, request_id: str) -> None:
-        if not self.show_thinking:
-            return
-        evt_rid = getattr(evt, "request_id", "") or ""
-        if evt_rid != request_id:
-            return
-        kind = getattr(evt, "kind", "")
-        if kind not in ("Thinking", "ThinkingBlockDelta"):
-            return
-        text = getattr(evt, "text", "") or getattr(evt, "delta", "")
-        if text:
-            self._emit("thinking_trace", text=text)
 
     async def _emit_turn_complete(self, evt: TurnComplete) -> None:
         self._emit("thinking_clear")

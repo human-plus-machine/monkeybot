@@ -653,9 +653,9 @@ def _normalize_call_tool_result(result: Any) -> str:
 
 
 def _unpack_streamable_http_streams(streams: Any) -> tuple[Any, Any]:
-    if isinstance(streams, tuple) and len(streams) in (2, 3):
+    if isinstance(streams, tuple) and len(streams) == 2:
         return streams[0], streams[1]
-    raise TypeError(f"streamable_http_client must yield a 2-tuple or 3-tuple, got {streams!r}")
+    raise TypeError(f"streamable_http_client must yield a 2-tuple, got {streams!r}")
 
 
 class MCPClient:
