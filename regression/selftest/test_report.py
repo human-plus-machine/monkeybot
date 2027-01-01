@@ -5,6 +5,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import pytest
+
 from regression.t4.persistence import (
     BaselineFile,
     RunRecord,
@@ -201,6 +203,14 @@ def test_suite_aggregate_p95_and_means() -> None:
     assert agg.scenario_count == 2
     assert agg.passed_count == 2
     assert agg.mean_quality_by_metric["m"] == 0.75
+    assert agg.p95_latency_ms == pytest.approx(195.0)
+    seven = [_agg(scenario_id=f"s{i}", latency_ms_total=(i + 1) * 100) for i in range(7)]
+    assert build_suite_aggregate(seven).p95_latency_ms == pytest.approx(670.0)
+    assert (
+        build_suite_aggregate([_agg(scenario_id="one", latency_ms_total=250)]).p95_latency_ms
+        == 250.0
+    )
+    assert build_suite_aggregate([]).p95_latency_ms == 0.0
 
 
 def test_run_scenario_removes_its_fixture_directory() -> None:

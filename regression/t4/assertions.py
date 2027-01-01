@@ -306,17 +306,16 @@ def evaluate_assertions(scenario: Scenario, run: EvalRun) -> list[str]:
 
     if "response_regex" in a:
         patterns = _as_list(a["response_regex"])
+        compiled: list[re.Pattern[str]] = []
         bad_patterns: list[str] = []
-        matched = False
         for p in patterns:
             try:
-                if re.search(p, combined, re.IGNORECASE):
-                    matched = True
+                compiled.append(re.compile(p, re.IGNORECASE))
             except re.error as exc:
                 bad_patterns.append(f"{p!r} ({exc})")
         if bad_patterns:
             failures.append(f"response_regex: invalid pattern(s) {bad_patterns}")
-        elif patterns and not matched:
+        elif compiled and not any(rx.search(combined) for rx in compiled):
             failures.append(f"response_regex: none of {patterns} matched the agent's output")
 
     if "final_text_regex" in a:

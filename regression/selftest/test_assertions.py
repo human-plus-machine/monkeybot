@@ -858,14 +858,38 @@ def test_tool_errors_count_multi_error_mixed_resolution() -> None:
     assert run.tool_errors_count() == 1
 
 
-def test_tool_errors_count_forgives_by_tool_name_not_args() -> None:
-    run = _eval_run(
+def test_tool_errors_count_forgives_only_same_canonical_target() -> None:
+    same_path = _eval_run(
         [
-            ToolCallRecord(tool="write_file", args_summary="a.txt", error="disk full"),
-            ToolCallRecord(tool="write_file", args_summary="b.txt"),
+            ToolCallRecord(tool="read_file", args={"path": "./a.txt"}, error="not found"),
+            ToolCallRecord(tool="read_file", args={"path": "a.txt"}),
         ]
     )
-    assert run.tool_errors_count() == 0
+    assert same_path.tool_errors_count() == 0
+
+    other_path = _eval_run(
+        [
+            ToolCallRecord(tool="write_file", args={"path": "a.txt"}, error="disk full"),
+            ToolCallRecord(tool="write_file", args={"path": "b.txt"}),
+        ]
+    )
+    assert other_path.tool_errors_count() == 1
+
+    same_command = _eval_run(
+        [
+            ToolCallRecord(tool="run_command", args={"argv": ["pytest", "-q"]}, error="fail"),
+            ToolCallRecord(tool="run_command", args={"command": "pytest", "args": ["-q"]}),
+        ]
+    )
+    assert same_command.tool_errors_count() == 0
+
+    other_command = _eval_run(
+        [
+            ToolCallRecord(tool="run_command", args={"argv": ["pytest"]}, error="fail"),
+            ToolCallRecord(tool="run_command", args={"argv": ["ruff"]}),
+        ]
+    )
+    assert other_command.tool_errors_count() == 1
 
 
 def test_max_latency_ms() -> None:
