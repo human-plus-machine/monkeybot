@@ -45,30 +45,34 @@ def _lock_path(path: Path) -> Path:
     return path.with_suffix(path.suffix + _LOCK_SUFFIX)
 
 
+def _try_acquire_lock(lock_path: Path) -> int | None:
+    try:
+        return os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            age = time.time() - lock_path.stat().st_mtime
+        except OSError:
+            age = None
+        if age is not None and age > _LOCK_STALE_S:
+            with contextlib.suppress(OSError):
+                lock_path.unlink()
+        return None
+
+
 @contextlib.contextmanager
 def _file_lock(path: Path) -> Iterator[None]:
     lock_path = _lock_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + _LOCK_TIMEOUT_S
-    fd: int | None = None
-    while fd is None:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                age = time.time() - lock_path.stat().st_mtime
-            except OSError:
-                age = None
-            if age is not None and age > _LOCK_STALE_S:
-                with contextlib.suppress(OSError):
-                    lock_path.unlink()
-                continue
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out waiting for the grants lock: {lock_path}") from None
-            time.sleep(_LOCK_POLL_S)
+    while (fd := _try_acquire_lock(lock_path)) is None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out waiting for the grants lock: {lock_path}") from None
+        time.sleep(_LOCK_POLL_S)
     try:
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        finally:
+            os.close(fd)
         yield
     finally:
         with contextlib.suppress(OSError):

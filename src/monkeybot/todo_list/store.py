@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import itertools
 import json
 import logging
 import re
@@ -20,7 +19,6 @@ _MAX_ITEMS = 50
 _MAX_TEXT_CHARS = 500
 _TODOS_FILENAME = "todos.json"
 _ITEM_ID_RE = re.compile(r"^t(\d+)$")
-_STORE_IDS = itertools.count(1)
 
 
 def _single_in_progress(items: list[TodoItem]) -> list[TodoItem]:
@@ -66,7 +64,6 @@ class TodoListStore:
         from monkeybot.todo_list import todo_list_mirror_to_disk_from_env
 
         self.session_id = session_id
-        self.instance_id = next(_STORE_IDS)
         self._workspace_root = workspace_root.resolve()
         self._mirror_to_disk_enabled = (
             todo_list_mirror_to_disk_from_env() if mirror_to_disk is None else mirror_to_disk

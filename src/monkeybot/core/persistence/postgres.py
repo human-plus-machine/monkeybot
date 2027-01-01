@@ -1878,10 +1878,7 @@ class PostgresOutboxStore:
                     """,
                     row_ids,
                 )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def mark_retry(
         self,
@@ -1923,10 +1920,7 @@ class PostgresOutboxStore:
                     next_at,
                     row_id,
                 )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def release_processing(self, *, lease_owner: str) -> int:
         async with self._pool.acquire() as conn:
@@ -1938,10 +1932,7 @@ class PostgresOutboxStore:
                 """,
                 lease_owner,
             )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def gc_committed(self, *, days: int = 7) -> int:
         cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
@@ -1953,10 +1944,7 @@ class PostgresOutboxStore:
                 """,
                 cutoff,
             )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def pending_depth(self, *, agent_id: str | None = None) -> tuple[int, float]:
         async with self._pool.acquire() as conn:

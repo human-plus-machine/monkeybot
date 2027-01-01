@@ -162,10 +162,8 @@ def _acquire_migrate_lock(agent_root: Path) -> Path | None:
 def _release_migrate_lock(lock_path: Path | None) -> None:
     if lock_path is None:
         return
-    try:
+    with contextlib.suppress(OSError):
         lock_path.unlink(missing_ok=True)
-    except OSError:
-        pass
 
 
 def _move_legacy_memory_dir(agent_root: Path) -> str | None:
@@ -360,8 +358,19 @@ def migrate_host_memory_volume(legacy: Path | str, dest: Path | str) -> dict[str
         for item in legacy_path.iterdir():
             target = dest_path / item.name
             shutil.move(str(item), str(target))
-        with contextlib.suppress(OSError):
+        try:
             legacy_path.rmdir()
+        except OSError as exc:
+            try:
+                remaining = sorted(p.name for p in legacy_path.iterdir())
+            except OSError:
+                remaining = []
+            logger.warning(
+                "Could not remove legacy memory dir %s (remaining=%r): %r",
+                legacy_path,
+                remaining,
+                exc,
+            )
     except OSError as exc:
         logger.warning("Failed host memory migrate %s → %s: %r", legacy_path, dest_path, exc)
         result["action"] = "move_failed"
