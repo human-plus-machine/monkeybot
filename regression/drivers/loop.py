@@ -14,7 +14,7 @@ from monkeybot.core.context import (
     TurnContext,
     _core_tool_defs,
 )
-from monkeybot.core.hooks import HookManager
+from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 from monkeybot.core.llm.provider import ToolCall
 from monkeybot.core.mcp.session_visibility import MCPSessionVisibility
 from monkeybot.core.runtime.events import Error, TurnComplete, event_from_json
@@ -239,6 +239,8 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
                 mcp_visibility=ctx.mcp_visibility,
                 attachment_store=ctx.attachment_store,
                 computer_inspector=ctx.computer_inspector,
+                run_ctx=ctx,
+                bundles=discover(),
             )
             view = _view(
                 scenario,
@@ -300,6 +302,8 @@ async def _drive(
     mcp_visibility: MCPSessionVisibility | None = None,
     attachment_store: Any = None,
     computer_inspector: Any = None,
+    run_ctx: Any = None,
+    bundles: tuple[Any, ...] = (),
 ) -> tuple[list[object], list[_SessionSlice] | None]:
     events: list[object] = []
     needs_bus = any(
@@ -446,6 +450,19 @@ async def _drive(
                 slices.append(
                     _SessionSlice(events=list(events[start:]), history=list(active_history.rows))
                 )
+            if run_ctx is not None:
+                for bundle in bundles:
+                    await bundle.after_turn(run_ctx)
+        await manager.fire(
+            HookPayload(
+                event=HookEvent.SESSION_END,
+                thread_id=thread_id,
+                request_id=bindings.request_id,
+                ctx=turn,
+            ),
+            timeout_s=0,
+        )
+        await manager.drain_settlement()
     await manager.drain_settlement()
     leftover = schedule.pending()
     if leftover:

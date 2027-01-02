@@ -259,50 +259,6 @@ def test_context_lookup_is_not_on_the_tool_hot_path(
     assert calls == []
 
 
-def test_reset_clears_only_the_active_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
-    monkeypatch.delenv("MONKEYBOT_RUN_ID", raising=False)
-    first = chat_context.context_for_call("reset-a")
-    second = chat_context.context_for_call("reset-b")
-    first.announced = True
-    second.announced = True
-    tokens = chat_context.enter(first)
-    try:
-        chat_scope.reset()
-    finally:
-        chat_context.leave(tokens)
-    assert first.announced is False
-    assert second.announced is True
-
-
-def test_unsupported_latch_does_not_cross_chats(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
-    monkeypatch.delenv("MONKEYBOT_RUN_ID", raising=False)
-    chat_a = chat_context.context_for_call("unsup-a")
-    chat_b = chat_context.context_for_call("unsup-b")
-    calls: list[str] = []
-
-    class Bad:
-        def cdp(self, method: str, **kwargs: object) -> None:
-            raise RuntimeError("unknown method")
-
-    class Good:
-        def cdp(self, method: str, **kwargs: object) -> None:
-            calls.append(method)
-
-    tokens = chat_context.enter(chat_a)
-    try:
-        chat_scope.announce(Bad(), "unsup-a")
-    finally:
-        chat_context.leave(tokens)
-    tokens = chat_context.enter(chat_b)
-    try:
-        chat_scope.announce(Good(), "unsup-b")
-    finally:
-        chat_context.leave(tokens)
-    assert calls == ["Monkeybot.setChatScope"]
-
-
 def test_idle_sweep_stops_daemon_and_keeps_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
     monkeypatch.setenv("MONKEYBOT_RUN_ID", "idle-run")
@@ -388,7 +344,7 @@ def test_app_tab_limit_uses_code_and_scope() -> None:
     assert tab_ops._is_app_tab_limit(
         RuntimeError("{'code': -32010, 'message': 'too many live tabs'}")
     )
-    assert tab_ops._is_app_tab_limit(
+    assert not tab_ops._is_app_tab_limit(
         RuntimeError("{'code': -32000, 'message': 'Tab limit reached (12)'}")
     )
     assert not tab_ops._is_app_tab_limit(

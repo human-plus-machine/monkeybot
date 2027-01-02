@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Protocol, runtime_checkable
 
 from monkeybot.core.attachments.catalog import SessionAttachmentCatalog
 from monkeybot.core.config.snapshot import current_env
@@ -55,7 +57,96 @@ def _nested_replay_maxlen_from_env() -> int:
         return _replay_maxlen_from_env()
 
 
+def _turn_complete_request_id(data_json: str) -> str | None:
+    if "TurnComplete" not in data_json:
+        return None
+    try:
+        payload = json.loads(data_json)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, dict) or payload.get("type") != "TurnComplete":
+        return None
+    rid = payload.get("request_id")
+    if isinstance(rid, str) and rid:
+        return rid
+    return None
+
+
 class SessionAlreadyExistsError(Exception): ...
+
+
+@runtime_checkable
+class SessionEventBroker(Protocol):
+    async def publish_data(self, data_json: str, *, lane: ReplayLane = "primary") -> int: ...
+
+    async def publish_comment(self, comment_line: str) -> None: ...
+
+    async def subscribe(
+        self, last_event_id: int | None
+    ) -> tuple[list[str], asyncio.Queue[str]]: ...
+
+    async def unsubscribe(self, queue: asyncio.Queue[str]) -> None: ...
+
+
+class InMemoryEventBroker:
+    def __init__(self, *, primary_maxlen: int, nested_maxlen: int) -> None:
+        self._seq = 0
+        self._replay_primary: deque[tuple[int, str]] = deque(maxlen=primary_maxlen)
+        self._replay_nested: deque[tuple[int, str]] = deque(maxlen=nested_maxlen)
+        self._subscribers: set[asyncio.Queue[str]] = set()
+        self._lock = asyncio.Lock()
+        self._completed_turn_ids: deque[str] = deque(maxlen=256)
+
+    def _replay_lane(self, lane: ReplayLane) -> deque[tuple[int, str]]:
+        return self._replay_nested if lane == "nested" else self._replay_primary
+
+    def _merged_replay(self) -> list[tuple[int, str]]:
+        return sorted(
+            (*self._replay_primary, *self._replay_nested),
+            key=lambda item: item[0],
+        )
+
+    async def publish_data(self, data_json: str, *, lane: ReplayLane = "primary") -> int:
+        completed_rid = _turn_complete_request_id(data_json) if lane == "primary" else None
+        async with self._lock:
+            if completed_rid is not None and completed_rid in self._completed_turn_ids:
+                logger.warning(
+                    "suppressing duplicate TurnComplete for request_id=%s",
+                    completed_rid,
+                )
+                return self._seq
+            if completed_rid is not None:
+                self._completed_turn_ids.append(completed_rid)
+            self._seq += 1
+            seq = self._seq
+            frame = format_data_event(seq, data_json)
+            self._replay_lane(lane).append((seq, frame))
+            subscribers = list(self._subscribers)
+        for q in subscribers:
+            await q.put(frame)
+        return seq
+
+    async def publish_comment(self, comment_line: str) -> None:
+        async with self._lock:
+            subscribers = list(self._subscribers)
+        for q in subscribers:
+            await q.put(comment_line)
+
+    async def subscribe(self, last_event_id: int | None) -> tuple[list[str], asyncio.Queue[str]]:
+        async with self._lock:
+            q: asyncio.Queue[str] = asyncio.Queue()
+            self._subscribers.add(q)
+            cutoff = last_event_id if last_event_id is not None else 0
+            replay_frames = [frame for seq, frame in self._merged_replay() if seq > cutoff]
+        return replay_frames, q
+
+    async def unsubscribe(self, queue: asyncio.Queue[str]) -> None:
+        async with self._lock:
+            self._subscribers.discard(queue)
+
+
+EventBrokerFactory = Callable[[str], SessionEventBroker]
+AdmissionBackendFactory = Callable[[str], InputAdmission]
 
 
 class SessionBus:
@@ -73,6 +164,8 @@ class SessionBus:
         swarm_id: str | None = None,
         swarm_member: str | None = None,
         swarm_role: str | None = None,
+        event_broker: SessionEventBroker | None = None,
+        admission: InputAdmission | None = None,
     ) -> None:
         self.created_at_ms = created_at_ms
         self.agent_md = agent_md
@@ -88,17 +181,20 @@ class SessionBus:
         self.current_request_id: str | None = None
         self._cancel_requested_for: str | None = None
         self.turn_cancel_event: asyncio.Event | None = None
-        self._seq = 0
         primary_maxlen = replay_maxlen if replay_maxlen is not None else _replay_maxlen_from_env()
         nested_maxlen = (
             nested_replay_maxlen
             if nested_replay_maxlen is not None
             else _nested_replay_maxlen_from_env()
         )
-        self._replay_primary: deque[tuple[int, str]] = deque(maxlen=primary_maxlen)
-        self._replay_nested: deque[tuple[int, str]] = deque(maxlen=nested_maxlen)
-        self._subscribers: set[asyncio.Queue[str]] = set()
-        self._lock = asyncio.Lock()
+        self._default_broker = (
+            event_broker
+            if isinstance(event_broker, InMemoryEventBroker)
+            else InMemoryEventBroker(primary_maxlen=primary_maxlen, nested_maxlen=nested_maxlen)
+        )
+        self._broker: SessionEventBroker = (
+            event_broker if event_broker is not None else self._default_broker
+        )
         self.pending_responses: dict[str, asyncio.Future[Any]] = {}
         self.terminated_pending_keys: deque[str] = deque(maxlen=TERMINATED_PENDING_KEYS_MAXLEN)
         self.attachment_catalog: SessionAttachmentCatalog | None = None
@@ -111,7 +207,7 @@ class SessionBus:
         self.mcp_app_contexts: dict[str, str] = {}
         self.transcript_writer: TranscriptWriter | None = None
         """Lazily-created ``TranscriptWriter`` (internal debugging only); None when disabled."""
-        self.admission = InputAdmission()
+        self.admission = admission if admission is not None else InputAdmission()
         """Process-local steer + follow-up queues (not shared across gateway replicas)."""
         self.session_approvals = SessionApprovals()
         """Process-local 'always allow' rememberies (not shared across gateway replicas)."""
@@ -198,43 +294,47 @@ class SessionBus:
             return "terminated"
         return "unknown"
 
+    @property
+    def _seq(self) -> int:
+        return self._default_broker._seq
+
+    @_seq.setter
+    def _seq(self, value: int) -> None:
+        self._default_broker._seq = value
+
+    @property
+    def _replay_primary(self) -> deque[tuple[int, str]]:
+        return self._default_broker._replay_primary
+
+    @property
+    def _replay_nested(self) -> deque[tuple[int, str]]:
+        return self._default_broker._replay_nested
+
+    @property
+    def _subscribers(self) -> set[asyncio.Queue[str]]:
+        return self._default_broker._subscribers
+
+    @property
+    def _lock(self) -> asyncio.Lock:
+        return self._default_broker._lock
+
     def _replay_lane(self, lane: ReplayLane) -> deque[tuple[int, str]]:
-        return self._replay_nested if lane == "nested" else self._replay_primary
+        return self._default_broker._replay_lane(lane)
 
     def _merged_replay(self) -> list[tuple[int, str]]:
-        return sorted(
-            (*self._replay_primary, *self._replay_nested),
-            key=lambda item: item[0],
-        )
+        return self._default_broker._merged_replay()
 
     async def publish_data(self, data_json: str, *, lane: ReplayLane = "primary") -> int:
-        async with self._lock:
-            self._seq += 1
-            seq = self._seq
-            frame = format_data_event(seq, data_json)
-            self._replay_lane(lane).append((seq, frame))
-            subscribers = list(self._subscribers)
-        for q in subscribers:
-            await q.put(frame)
-        return seq
+        return await self._broker.publish_data(data_json, lane=lane)
 
     async def publish_comment(self, comment_line: str) -> None:
-        async with self._lock:
-            subscribers = list(self._subscribers)
-        for q in subscribers:
-            await q.put(comment_line)
+        await self._broker.publish_comment(comment_line)
 
     async def subscribe(self, last_event_id: int | None) -> tuple[list[str], asyncio.Queue[str]]:
-        async with self._lock:
-            q: asyncio.Queue[str] = asyncio.Queue()
-            self._subscribers.add(q)
-            cutoff = last_event_id if last_event_id is not None else 0
-            replay_frames = [frame for seq, frame in self._merged_replay() if seq > cutoff]
-        return replay_frames, q
+        return await self._broker.subscribe(last_event_id)
 
     async def unsubscribe(self, queue: asyncio.Queue[str]) -> None:
-        async with self._lock:
-            self._subscribers.discard(queue)
+        await self._broker.unsubscribe(queue)
 
     async def quiesce_active_turn(
         self,
@@ -274,9 +374,17 @@ async def _await_user_response(
 
 
 class SessionRegistry:
-    def __init__(self, *, workspace_root: Path | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        workspace_root: Path | None = None,
+        event_broker_factory: EventBrokerFactory | None = None,
+        admission_backend_factory: AdmissionBackendFactory | None = None,
+    ) -> None:
         self._sessions: dict[str, SessionBus] = {}
         self._workspace_root = workspace_root
+        self._event_broker_factory = event_broker_factory
+        self._admission_backend_factory = admission_backend_factory
 
     def get(self, session_id: str) -> SessionBus | None:
         return self._sessions.get(session_id)
@@ -297,6 +405,16 @@ class SessionRegistry:
     ) -> SessionBus:
         if session_id in self._sessions:
             raise SessionAlreadyExistsError(session_id)
+        broker = (
+            self._event_broker_factory(session_id)
+            if self._event_broker_factory is not None
+            else None
+        )
+        admission = (
+            self._admission_backend_factory(session_id)
+            if self._admission_backend_factory is not None
+            else None
+        )
         bus = SessionBus(
             created_at_ms=created_at_ms,
             agent_md=agent_md,
@@ -307,6 +425,8 @@ class SessionRegistry:
             swarm_id=swarm_id,
             swarm_member=swarm_member,
             swarm_role=swarm_role,
+            event_broker=broker,
+            admission=admission,
         )
         bus.attachment_catalog = SessionAttachmentCatalog(session_id=session_id)
         self._sessions[session_id] = bus

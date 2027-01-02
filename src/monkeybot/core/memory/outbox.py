@@ -148,6 +148,8 @@ class OutboxStore(Protocol):
 
     async def dead_depth(self, *, agent_id: str | None = None) -> int: ...
 
+    async def total_count(self) -> int: ...
+
     async def close(self) -> None: ...
 
 
@@ -522,6 +524,13 @@ class SqliteOutboxStore:
     async def dead_depth(self, *, agent_id: str | None = None) -> int:
         async with self._lock:
             return await dead_depth(self._conn, agent_id=agent_id)
+
+    async def total_count(self) -> int:
+        async with self._lock:
+            cursor = await self._conn.execute("SELECT COUNT(*) FROM memory_outbox")
+            row = await cursor.fetchone()
+            await cursor.close()
+            return int(row[0]) if row is not None else 0
 
     async def close(self) -> None:
         if self._owns_connection:

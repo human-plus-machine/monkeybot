@@ -64,7 +64,6 @@ def _for_action(helpers: Any, tab: str | None) -> tabs.TabHandle:
 
 APP_TAB_LIMIT_CODE = -32010
 _CDP_ERROR_CODE_RE = re.compile(r"""['"]code['"]\s*:\s*(-?\d+)""")
-_LEGACY_APP_TAB_LIMIT_RE = re.compile(r"tab limit reached \(\d+\)", re.IGNORECASE)
 _APP_TAB_LIMIT_ACTION = (
     "The Spaces app is at its live-tab cap across chats, which is separate "
     "from this chat's tab cap. Tell the user the app cannot open another tab "
@@ -73,11 +72,8 @@ _APP_TAB_LIMIT_ACTION = (
 
 
 def _is_app_tab_limit(exc: BaseException) -> bool:
-    text = str(exc)
-    match = _CDP_ERROR_CODE_RE.search(text)
-    if match is not None and int(match.group(1)) == APP_TAB_LIMIT_CODE:
-        return True
-    return _LEGACY_APP_TAB_LIMIT_RE.search(text) is not None
+    match = _CDP_ERROR_CODE_RE.search(str(exc))
+    return match is not None and int(match.group(1)) == APP_TAB_LIMIT_CODE
 
 
 def _app_tab_limit_payload(reg: tabs.TabRegistry | None = None) -> dict[str, Any]:

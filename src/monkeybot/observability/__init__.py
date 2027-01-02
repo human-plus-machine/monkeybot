@@ -6,6 +6,10 @@ import logging
 import os
 from typing import Any
 
+from monkeybot.core.config.validation import (
+    DEFAULT_OTLP_EXPORT_BATCH_SIZE,
+    parse_otlp_export_batch_size,
+)
 from monkeybot.observability import _state
 from monkeybot.observability.instrumentation import (
     ObservingProvider,
@@ -35,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 
-_EXPORT_BATCH_SIZE = 8
+_EXPORT_BATCH_SIZE = DEFAULT_OTLP_EXPORT_BATCH_SIZE
 
 
 def _env_truthy(name: str) -> bool:
@@ -51,20 +55,15 @@ def _env_sdk_disabled() -> bool:
 
 def _otlp_export_batch_size() -> int:
     raw = os.environ.get("OTEL_BSP_MAX_EXPORT_BATCH_SIZE")
-    if raw is None or not raw.strip():
-        return _EXPORT_BATCH_SIZE
     try:
-        size = int(raw.strip())
+        return parse_otlp_export_batch_size(raw)
     except ValueError:
-        size = 0
-    if size <= 0:
         logger.warning(
             "OTEL_BSP_MAX_EXPORT_BATCH_SIZE=%r is not a positive integer; using %d",
             raw,
             _EXPORT_BATCH_SIZE,
         )
         return _EXPORT_BATCH_SIZE
-    return size
 
 
 def is_observability_enabled() -> bool:

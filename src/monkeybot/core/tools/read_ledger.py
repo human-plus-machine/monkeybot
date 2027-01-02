@@ -27,7 +27,7 @@ class CommandRecord:
     exit_code: int
 
 
-ShownReadKey = tuple[str, str, int, int]
+ShownReadKey = tuple[str, str, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -82,10 +82,10 @@ class FileReadLedger:
             self._shown.clear()
 
     def shown_read(
-        self, thread_id: str, path: str, start_line: int, end_line: int
+        self, thread_id: str, path: str, start_line: int, end_line: int, char_offset: int = 0
     ) -> ShownRead | None:
         with self._lock:
-            return self._shown.get((thread_id, path, start_line, end_line))
+            return self._shown.get((thread_id, path, start_line, end_line, char_offset))
 
     def record_shown_read(
         self,
@@ -97,13 +97,16 @@ class FileReadLedger:
         call_id: str,
         text_hash: str,
         stubbed: bool,
+        char_offset: int = 0,
     ) -> None:
         shown = ShownRead(call_id=call_id, text_hash=text_hash, stubbed=stubbed)
         with self._lock:
-            self._shown[(thread_id, path, start_line, end_line)] = shown
+            self._shown[(thread_id, path, start_line, end_line, char_offset)] = shown
 
-    def mark_shown_stubbed(self, thread_id: str, path: str, start_line: int, end_line: int) -> None:
-        key = (thread_id, path, start_line, end_line)
+    def mark_shown_stubbed(
+        self, thread_id: str, path: str, start_line: int, end_line: int, char_offset: int = 0
+    ) -> None:
+        key = (thread_id, path, start_line, end_line, char_offset)
         with self._lock:
             current = self._shown.get(key)
             if current is None or current.stubbed:
@@ -114,9 +117,11 @@ class FileReadLedger:
                 stubbed=True,
             )
 
-    def forget_shown_read(self, thread_id: str, path: str, start_line: int, end_line: int) -> None:
+    def forget_shown_read(
+        self, thread_id: str, path: str, start_line: int, end_line: int, char_offset: int = 0
+    ) -> None:
         with self._lock:
-            self._shown.pop((thread_id, path, start_line, end_line), None)
+            self._shown.pop((thread_id, path, start_line, end_line, char_offset), None)
 
     @property
     def recent_commands(self) -> tuple[CommandRecord, ...]:

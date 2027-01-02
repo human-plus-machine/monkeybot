@@ -172,7 +172,9 @@ async def _build_realtime_context(
     workspace_root, skills_path = _resolved_workspace_paths()
     agent_path = AgentLayout.from_environment().agent_md_path
     loops_available = deps.storage is not None
-    loops_advertised = loops_available and deps.loops_registry.advertised
+    loops_advertised = (
+        await deps.loops_registry.is_advertised(session_id) if loops_available else False
+    )
     async with get_reload_lock():
         cfg = get_config_store().current_or_none()
         live = _live_slices(deps)

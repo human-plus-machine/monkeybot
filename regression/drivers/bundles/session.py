@@ -312,6 +312,7 @@ class _SessionBundle(Bundle):
                 config=cfg,
                 completion_verifier=completion_verifier,
                 workspace_settings=workspace_settings_for_env(ctx.env),
+                palace_search=ctx.palace_search,
                 **policy_kwargs,
             )
             _install_patch_rollback_fault(built, patch_fail_mode)

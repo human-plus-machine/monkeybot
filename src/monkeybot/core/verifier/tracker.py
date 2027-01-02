@@ -32,7 +32,6 @@ from monkeybot.core.verifier.port import EvidenceBundle
 logger = logging.getLogger(__name__)
 
 _THREAD_STATE_CAP = 256
-_BUDGET_FRACTION = 0.5
 
 
 @dataclass
@@ -43,7 +42,6 @@ class _ThreadTrack:
     request_id: str = ""
     research_calls: int = 0
     empty_search_streak: int = 0
-    no_text_turns: int = 0
     inner_turn: int = 0
     emitted_this_turn: bool = False
     seen_tool: bool = False
@@ -245,41 +243,14 @@ class ProgressTracker:
 
     def _observe_provider(self, payload: HookPayload) -> None:
         state = self._state(payload.thread_id)
-        warm = state.seen_provider
         state.inner_turn = payload.inner_turn or state.inner_turn
         state.emitted_this_turn = False
-        call_tokens = 0
         if payload.usage:
             call_tokens = int(payload.usage.get("input_tokens") or 0) + int(
                 payload.usage.get("output_tokens") or 0
             )
             if self._judge is not None and call_tokens:
                 self._judge.note_agent_tokens(payload.thread_id, payload.request_id, call_tokens)
-        text = (payload.assistant_text or "").strip()
-        has_tools = bool(payload.tool_requests)
-        if has_tools and not text:
-            state.no_text_turns += 1
-        else:
-            state.no_text_turns = 0
-        if warm and state.no_text_turns >= self._config.suspicion_threshold:
-            logger.info(
-                "progress_tracker signal %s",
-                kv(
-                    thread_id=payload.thread_id,
-                    signals="no_progress",
-                    mailbox=False,
-                ),
-            )
-        window = payload.ctx.context_window_tokens
-        if warm and window > 0 and call_tokens >= int(window * _BUDGET_FRACTION):
-            logger.info(
-                "progress_tracker signal %s",
-                kv(
-                    thread_id=payload.thread_id,
-                    signals="budget_burn",
-                    mailbox=False,
-                ),
-            )
         state.seen_provider = True
 
     def _observe_turn_end(self, payload: HookPayload) -> None:

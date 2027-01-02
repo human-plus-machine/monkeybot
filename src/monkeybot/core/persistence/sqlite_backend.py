@@ -11,6 +11,7 @@ from monkeybot.core.persistence.goal_ledger import SQLiteGoalLedgerStore
 from monkeybot.core.persistence.history import SQLiteHistoryStore
 from monkeybot.core.persistence.scheduled_loops import SQLiteScheduledLoopStore
 from monkeybot.core.persistence.session_turn_locks import SQLiteSessionTurnLockStore
+import time
 from monkeybot.core.persistence.sqlite import (
     TaskReentrantLock,
     apply_schema,
@@ -21,6 +22,42 @@ from monkeybot.core.persistence.sqlite import (
 )
 from monkeybot.core.persistence.usage import SQLiteUsageStore
 from monkeybot.core.swarm.store import SQLiteSwarmStore
+
+
+class SQLiteSessionFlagsStore:
+    def __init__(self, conn: aiosqlite.Connection, *, lock: TaskReentrantLock) -> None:
+        self._conn = conn
+        self._lock = lock
+
+    async def get_flag(self, session_id: str, key: str) -> bool:
+        async with self._lock:
+            cursor = await self._conn.execute(
+                "SELECT flag_value FROM session_tool_flags WHERE session_id = ? AND flag_key = ?",
+                (session_id, key),
+            )
+            row = await cursor.fetchone()
+            await cursor.close()
+        return bool(row[0]) if row is not None else False
+
+    async def set_flag(self, session_id: str, key: str, value: bool) -> None:
+        now_ms = int(time.time() * 1000)
+        async with self._lock:
+            await self._conn.execute(
+                """INSERT INTO session_tool_flags (session_id, flag_key, flag_value, updated_at_ms)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (session_id, flag_key)
+                DO UPDATE SET flag_value = excluded.flag_value, updated_at_ms = excluded.updated_at_ms""",
+                (session_id, key, 1 if value else 0, now_ms),
+            )
+            await self._conn.commit()
+
+    async def delete_session(self, session_id: str) -> None:
+        async with self._lock:
+            await self._conn.execute(
+                "DELETE FROM session_tool_flags WHERE session_id = ?",
+                (session_id,),
+            )
+            await self._conn.commit()
 
 
 class SQLiteStorageBackend:
@@ -38,6 +75,7 @@ class SQLiteStorageBackend:
         self._scheduled_loops_store: SQLiteScheduledLoopStore | None = None
         self._goal_ledger_store: SQLiteGoalLedgerStore | None = None
         self._session_turn_lock_store: SQLiteSessionTurnLockStore | None = None
+        self._session_flags_store: SQLiteSessionFlagsStore | None = None
         self._branch_store: SQLiteBranchStore | None = None
         self._outbox_store: Any | None = None
         self._swarm_store: SQLiteSwarmStore | None = None
@@ -59,6 +97,7 @@ class SQLiteStorageBackend:
         self._scheduled_loops_store = SQLiteScheduledLoopStore(self._conn, lock=self._tx_lock)
         self._goal_ledger_store = SQLiteGoalLedgerStore(self._conn, lock=self._tx_lock)
         self._session_turn_lock_store = SQLiteSessionTurnLockStore(self._conn, lock=self._tx_lock)
+        self._session_flags_store = SQLiteSessionFlagsStore(self._conn, lock=self._tx_lock)
         self._branch_store = SQLiteBranchStore(
             self._conn, agent_scope=self._agent_scope, lock=self._tx_lock
         )
@@ -79,6 +118,7 @@ class SQLiteStorageBackend:
             self._scheduled_loops_store = None
             self._goal_ledger_store = None
             self._session_turn_lock_store = None
+            self._session_flags_store = None
             self._branch_store = None
             self._outbox_store = None
             self._swarm_store = None
@@ -117,6 +157,11 @@ class SQLiteStorageBackend:
         if self._session_turn_lock_store is None:
             raise RuntimeError("SQLiteStorageBackend.open() has not been called")
         return self._session_turn_lock_store
+
+    def session_flags(self) -> SQLiteSessionFlagsStore:
+        if self._session_flags_store is None:
+            raise RuntimeError("SQLiteStorageBackend.open() has not been called")
+        return self._session_flags_store
 
     def branches(self) -> SQLiteBranchStore:
         if self._branch_store is None:

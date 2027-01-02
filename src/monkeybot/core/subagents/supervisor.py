@@ -75,6 +75,7 @@ class SubagentSpawn:
     session_id: str
     publisher: Any
     artifact_check: Callable[[], tuple[Any, list[Any]]] | None = None
+    idle_timeout: float | None = None
 
 
 @dataclass
@@ -363,6 +364,8 @@ class SubagentSupervisor:
             extra_kwargs: dict[str, Any] = {}
             if self._supports_on_started:
                 extra_kwargs["on_started"] = run.started.set
+            if spec.idle_timeout is not None:
+                extra_kwargs["idle_timeout"] = spec.idle_timeout
             payload = await self._run_inline(
                 script=spec.script,
                 envelope=spec.envelope,

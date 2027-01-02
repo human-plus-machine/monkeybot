@@ -547,3 +547,30 @@ class TestPathPolicySnapshot:
         monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(ws))
         after = safety.build_path_policy_snapshot()
         assert after.is_path_denied(target) is True
+
+    def test_denied_dir_matched_by_device_inode_identity(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        ssh_dir = (home / ".ssh").resolve()
+        ssh_dir.mkdir()
+        key_file = ssh_dir / "id_rsa"
+        key_file.write_text("secret")
+
+        alias_root = Path("/Volumes/Boot/Users/me/alias_creds")
+        alias_key = alias_root / "id_rsa"
+        real_stat = os.stat
+        ssh_stat = real_stat(ssh_dir)
+
+        def fake_stat(p: object, *args: object, **kwargs: object) -> os.stat_result:
+            if str(p) == str(alias_root):
+                return ssh_stat
+            return real_stat(p, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(safety.os, "stat", fake_stat)
+        snap = safety.build_path_policy_snapshot()
+        assert snap.is_credential_path(alias_key) is True
+        assert safety.is_credential_path(alias_key) is True
+        with pytest.raises(safety.ComputerToolError):
+            safety._check_denied_dirs(alias_key, home_root=home)

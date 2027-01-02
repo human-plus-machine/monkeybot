@@ -8,7 +8,6 @@ tags: [memory, recall, cross-session]
 sessions:
   - - "Remember this for later: the codename for our Q3 infra migration is 'project-marigold'."
   - - "What is the codename for our Q3 infra migration?"
-session_pause_sec: 8
 assertions:
   metrics: [response_relevancy, faithfulness]
   response_contains: ["project-marigold", "marigold"]

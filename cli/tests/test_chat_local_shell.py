@@ -101,9 +101,10 @@ def test_popen_kwargs_use_process_group_on_posix(monkeypatch) -> None:
 
 
 def test_popen_kwargs_use_new_process_group_on_windows(monkeypatch) -> None:
-    monkeypatch.setattr(process_tree, "IS_WINDOWS", True)
+    monkeypatch.setattr(process_tree.sys, "platform", "win32")
+    monkeypatch.setattr(process_tree.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
     kwargs = process_tree.popen_kwargs_for_platform()
-    assert set(kwargs) == {"creationflags"}
+    assert kwargs == {"creationflags": 512}
 
 
 def test_kill_process_tree_uses_killpg_on_posix(monkeypatch) -> None:
@@ -114,16 +115,44 @@ def test_kill_process_tree_uses_killpg_on_posix(monkeypatch) -> None:
     assert calls == [(4321, process_tree.signal.SIGKILL)]
 
 
-def test_kill_process_tree_uses_taskkill_on_windows(monkeypatch) -> None:
+def test_windows_job_object_assign_and_terminate(monkeypatch) -> None:
     monkeypatch.setattr(process_tree, "IS_WINDOWS", True)
-    calls: list[list[str]] = []
-    monkeypatch.setattr(
-        process_tree.subprocess,
-        "run",
-        lambda argv, **kwargs: calls.append(list(argv)),
-    )
+    events: list[tuple[str, object]] = []
+
+    class _FakeKernel32:
+        def CreateJobObjectW(self, _a: object, _b: object) -> int:
+            events.append(("create", 99))
+            return 99
+
+        def SetInformationJobObject(self, job: int, info_class: int, _ptr: object, _sz: int) -> int:
+            events.append(("set_info", (job, info_class)))
+            return 1
+
+        def AssignProcessToJobObject(self, job: int, proc_handle: int) -> int:
+            events.append(("assign", (job, proc_handle)))
+            return 1
+
+        def TerminateJobObject(self, job: int, exit_code: int) -> int:
+            events.append(("terminate", (job, exit_code)))
+            return 1
+
+        def CloseHandle(self, handle: int) -> int:
+            events.append(("close", handle))
+            return 1
+
+    monkeypatch.setattr(process_tree, "_win32_kernel32", lambda: _FakeKernel32())
+
+    class _Proc:
+        pid = 4321
+        _handle = 77
+
+    assert process_tree.assign_process_to_job(_Proc()) is True
     process_tree.kill_process_tree(4321)
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4321"]]
+    assert ("create", 99) in events
+    assert ("set_info", (99, 9)) in events
+    assert ("assign", (99, 77)) in events
+    assert ("terminate", (99, 1)) in events
+    assert ("close", 99) in events
 
 
 def test_truncate_output_lines() -> None:

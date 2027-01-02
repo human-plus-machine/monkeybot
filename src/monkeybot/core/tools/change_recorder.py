@@ -401,12 +401,70 @@ class ChangeStore:
             self._enforce_cap(session_id)
         return tuple(records)
 
+    def _migration_marker(self) -> Path:
+        return self._base() / ".scoped_v1"
+
+    def prune_legacy_out_of_workspace(self) -> int:
+        base = self._base()
+        if not base.is_dir():
+            return 0
+        marker = self._migration_marker()
+        if marker.is_file():
+            return 0
+        pruned = 0
+        for session_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+            log_path = session_dir / "log.jsonl"
+            if not log_path.is_file():
+                continue
+            kept_lines: list[str] = []
+            archived_lines: list[str] = []
+            for raw_line in log_path.read_text(encoding="utf-8").splitlines():
+                if not raw_line.strip():
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    kept_lines.append(raw_line)
+                    continue
+                if not isinstance(entry, dict):
+                    kept_lines.append(raw_line)
+                    continue
+                path_val = entry.get("path")
+                from_val = entry.get("from_path")
+                is_legacy_abs = (
+                    isinstance(path_val, str)
+                    and (path_val.startswith(("/", "\\")) or Path(path_val).is_absolute())
+                ) or (
+                    isinstance(from_val, str)
+                    and (from_val.startswith(("/", "\\")) or Path(from_val).is_absolute())
+                )
+                if is_legacy_abs:
+                    archived_lines.append(raw_line)
+                else:
+                    kept_lines.append(raw_line)
+            if archived_lines:
+                archive_path = session_dir / "legacy_out_of_workspace.jsonl"
+                with archive_path.open("a", encoding="utf-8") as handle:
+                    for line in archived_lines:
+                        handle.write(line + "\n")
+                tmp_path = log_path.with_suffix(".jsonl.tmp")
+                tmp_path.write_text(
+                    ("\n".join(kept_lines) + "\n") if kept_lines else "",
+                    encoding="utf-8",
+                )
+                tmp_path.replace(log_path)
+                pruned += len(archived_lines)
+        marker.write_text("v1\n", encoding="utf-8")
+        return pruned
+
     def list_changes(self, session_id: str) -> list[dict[str, object]]:
         try:
             _safe_session(session_id)
         except ValueError:
             return []
         with _lock_for(self.root):
+            if not self._migration_marker().is_file():
+                self.prune_legacy_out_of_workspace()
             entries: list[dict[str, object]] = []
             for name in self._session_names(session_id):
                 reverted = self._reverted_ids(name)
@@ -417,6 +475,9 @@ class ChangeStore:
         return entries
 
     def content(self, session_id: str, change_id: str) -> dict[str, object] | None:
+        with _lock_for(self.root):
+            if not self._migration_marker().is_file():
+                self.prune_legacy_out_of_workspace()
         entry = self._find(session_id, change_id)
         if entry is None:
             return None
@@ -446,6 +507,8 @@ class ChangeStore:
         force: bool = False,
     ) -> list[str]:
         with _lock_for(self.root):
+            if not self._migration_marker().is_file():
+                self.prune_legacy_out_of_workspace()
             entries = self._read_log(session_id)
             already = self._reverted_ids(session_id)
             selected = _select(

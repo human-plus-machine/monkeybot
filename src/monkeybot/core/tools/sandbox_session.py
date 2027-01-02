@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import re
 import time
@@ -440,17 +441,53 @@ class SandboxSession:
         except asyncio.CancelledError:
             return
 
+    async def _effective_renew_ttl(self, sandbox: Any) -> int:
+        cap = getattr(self, "_max_renew_ttl_cap", None)
+        if cap is None:
+            env_cap = os.environ.get("SANDBOX_MAX_RENEW_TTL_SECONDS", "").strip()
+            if env_cap.isdigit() and int(env_cap) > 0:
+                cap = int(env_cap)
+        if cap is None:
+            get_info = getattr(sandbox, "get_info", None)
+            if callable(get_info):
+                try:
+                    info = await get_info()
+                    meta_cap = getattr(info, "max_sandbox_timeout_seconds", None)
+                    if isinstance(meta_cap, (int, float)) and meta_cap > 0:
+                        cap = int(meta_cap)
+                except Exception:
+                    pass
+        if cap is not None and cap > 0:
+            self._max_renew_ttl_cap = cap
+            return min(self._config.ttl_seconds, cap)
+        return self._config.ttl_seconds
+
     async def _renew_once(self) -> None:
         sandbox = self._sandbox
         if sandbox is None:
             return
+        ttl = await self._effective_renew_ttl(sandbox)
         try:
-            await sandbox.renew(timedelta(seconds=self._config.ttl_seconds))
+            await sandbox.renew(timedelta(seconds=ttl))
             logger.info(
                 "sandbox renewed while background jobs run",
-                extra={"ttl_seconds": self._config.ttl_seconds},
+                extra={"ttl_seconds": ttl},
             )
-        except Exception:
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            text = str(exc).lower()
+            if (status_code in (400, 422) or "max" in text or "timeout" in text) and ttl > 60:
+                clamped = max(60, ttl // 2)
+                self._max_renew_ttl_cap = clamped
+                try:
+                    await sandbox.renew(timedelta(seconds=clamped))
+                    logger.info(
+                        "sandbox renewed with clamped ttl",
+                        extra={"ttl_seconds": clamped, "requested_ttl_seconds": ttl},
+                    )
+                    return
+                except Exception:
+                    pass
             logger.warning("sandbox renew failed while background jobs run", exc_info=True)
 
     async def _kill_unlocked(self) -> None:

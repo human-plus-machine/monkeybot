@@ -32,6 +32,8 @@ class _ReadIdentity:
     total_lines: int
     truncated: bool
     next_offset: int | None
+    char_offset: int = 0
+    next_char_offset: int | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class _ReadDecision:
     end_line: int
     original_text: str
     stub_text: str | None
+    char_offset: int = 0
 
 
 def text_hash(text: str) -> str:
@@ -72,7 +75,18 @@ def _read_identity(text: str) -> _ReadIdentity | None:
         return None
     truncated = payload.get("truncated") is True
     next_offset = _as_int(payload.get("next_offset"))
-    return _ReadIdentity(path, start, end, total, truncated, next_offset)
+    char_offset = _as_int(payload.get("char_offset")) or 0
+    next_char_offset = _as_int(payload.get("next_char_offset"))
+    return _ReadIdentity(
+        path,
+        start,
+        end,
+        total,
+        truncated,
+        next_offset,
+        char_offset=char_offset,
+        next_char_offset=next_char_offset,
+    )
 
 
 def _stub_text(identity: _ReadIdentity) -> str:
@@ -85,10 +99,14 @@ def _stub_text(identity: _ReadIdentity) -> str:
         "total_lines": identity.total_lines,
         "note": STUB_NOTE,
     }
+    if identity.char_offset > 0:
+        stub["char_offset"] = identity.char_offset
     if identity.truncated:
         stub["truncated"] = True
     if identity.next_offset is not None:
         stub["next_offset"] = identity.next_offset
+    if identity.next_char_offset is not None:
+        stub["next_char_offset"] = identity.next_char_offset
     return json.dumps(stub, ensure_ascii=False)
 
 
@@ -137,7 +155,13 @@ async def replace_repeated_reads(
         identity = _read_identity(text)
         if identity is None:
             continue
-        shown = ledger.shown_read(thread_id, identity.path, identity.start_line, identity.end_line)
+        shown = ledger.shown_read(
+            thread_id,
+            identity.path,
+            identity.start_line,
+            identity.end_line,
+            identity.char_offset,
+        )
         if shown is None or shown.stubbed or shown.text_hash != text_hash(text):
             continue
         candidates.append((index, block, identity, shown.call_id))
@@ -153,7 +177,11 @@ async def replace_repeated_reads(
         if stored is None or text_hash(stored) != text_hash(text):
             if confirmed is not None:
                 ledger.forget_shown_read(
-                    thread_id, identity.path, identity.start_line, identity.end_line
+                    thread_id,
+                    identity.path,
+                    identity.start_line,
+                    identity.end_line,
+                    identity.char_offset,
                 )
             continue
         stub = _stub_text(identity)
@@ -172,6 +200,7 @@ async def replace_repeated_reads(
                 end_line=identity.end_line,
                 original_text=text,
                 stub_text=stub,
+                char_offset=identity.char_offset,
             )
         )
         logger.info(
@@ -205,6 +234,7 @@ async def replace_repeated_reads(
                 end_line=identity.end_line,
                 original_text=text,
                 stub_text=None,
+                char_offset=identity.char_offset,
             )
         )
     return prepared, decisions
@@ -236,6 +266,7 @@ def remember_stored_reads(
                     decision.path,
                     decision.start_line,
                     decision.end_line,
+                    decision.char_offset,
                 )
             continue
         if kept != decision.original_text:
@@ -248,4 +279,5 @@ def remember_stored_reads(
             call_id=decision.call_id,
             text_hash=text_hash(kept),
             stubbed=False,
+            char_offset=decision.char_offset,
         )

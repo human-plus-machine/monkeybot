@@ -248,3 +248,27 @@ def test_cancel_requested_for_setter_triggers_bound_event() -> None:
     assert not cancel.is_set()
     bus.cancel_requested_for = "rid-live"
     assert cancel.is_set()
+
+
+@pytest.mark.asyncio
+async def test_session_registry_accepts_custom_event_broker_factory() -> None:
+    published: list[str] = []
+
+    class _Broker:
+        async def publish_data(self, data_json: str, *, lane: str = "primary") -> int:
+            published.append(f"{lane}:{data_json}")
+            return len(published)
+
+        async def publish_comment(self, comment_line: str) -> None:
+            published.append(comment_line)
+
+        async def subscribe(self, last_event_id: int | None):
+            return [], asyncio.Queue()
+
+        async def unsubscribe(self, queue) -> None:
+            return None
+
+    reg = SessionRegistry(event_broker_factory=lambda _sid: _Broker())
+    bus = reg.create("s-dist", agent_md=None, created_at_ms=0)
+    assert await bus.publish_data('{"ok": true}') == 1
+    assert published == ['primary:{"ok": true}']

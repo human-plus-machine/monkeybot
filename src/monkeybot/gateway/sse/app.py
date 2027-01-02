@@ -56,6 +56,7 @@ from monkeybot.core.config.snapshot import (
     env_value,
     get_config_store,
     resolve_fake_provider_events,
+    resolve_fake_provider_script,
     resolve_todo_list_enabled,
     resolve_tool_denied_patterns,
 )
@@ -116,7 +117,7 @@ from monkeybot.core.runtime.loop_messages import (
     _stable_text_and_live_parts,
     _user_text_from_content,
 )
-from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, scripted_provider_from_env
+from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, load_scripted_provider
 from monkeybot.core.tools.background_jobs import jobs_killed_at_turn_end_error
 from monkeybot.core.tools.change_recorder import UndoNoteHook
 from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
@@ -232,6 +233,7 @@ _PROVIDER_REBUILD_KEYS = frozenset(
         "ANTHROPIC_VERTEX_PROJECT_ID",
         "ANTHROPIC_VERTEX_REGION",
         FAKE_PROVIDER_EVENTS_DIFF_KEY,
+        "fake_provider_script",
     }
 )
 
@@ -241,6 +243,7 @@ class GatewayRuntime:
     mcp: MCPClient | None = None
     inspectors: list[ToolInspector] = field(default_factory=list)
     provider: Provider | None = None
+    provider_override: Provider | None = None
     hook_manager: HookManager | None = None
     memory: MemorySubsystem | None = None
     web_search_tool: WebSearchTool | None = None
@@ -331,6 +334,9 @@ class GatewayRuntime:
         self._attach_verifier_inspector()
 
     def build_provider(self, cfg: RuntimeConfig | None = None) -> None:
+        if self.provider_override is not None:
+            self.provider = self.provider_override
+            return
         self.provider = _resolve_provider(cfg)
 
     def build_web_search(self, cfg: RuntimeConfig | None = None) -> None:
@@ -1151,12 +1157,11 @@ def _default_agent_path(bus: SessionBus) -> Path:
 
 
 def _scripted_fake_provider(cfg: RuntimeConfig | None = None) -> Provider:
-    scripted = scripted_provider_from_env()
-    if scripted is not None:
-        return scripted
-    raw = resolve_fake_provider_events(
-        cfg if cfg is not None else get_config_store().current_or_none()
-    )
+    snap = cfg if cfg is not None else get_config_store().current_or_none()
+    script_path = resolve_fake_provider_script(snap)
+    if script_path:
+        return load_scripted_provider(script_path)
+    raw = resolve_fake_provider_events(snap)
     if not raw:
         return ScriptedFakeProvider(
             [
@@ -1454,6 +1459,8 @@ class GatewayLoopPort:
         active_swarm: Any = None
         active_swarm_member: Any = None
         swarm_turn_error: str | None = None
+        turn_complete_published = False
+        pending_turn_complete: TurnComplete | None = None
         transcript_writer: TranscriptWriter | None = None
         try:
             async with get_reload_lock():
@@ -1494,6 +1501,7 @@ class GatewayLoopPort:
                 await bus.publish_data(
                     event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
                 )
+                turn_complete_published = True
                 return
 
             agent_path = _default_agent_path(bus)
@@ -1709,7 +1717,9 @@ class GatewayLoopPort:
 
             storage_backend = getattr(serving.state, "storage", None)
             loops_available = storage_backend is not None
-            loops_advertised = loops_available and loops_registry.advertised
+            loops_advertised = (
+                await loops_registry.is_advertised(session_id) if loops_available else False
+            )
             supervisor = _ensure_subagent_supervisor(bus, session_id, storage_backend, self)
             jobs_survive = _background_jobs_survive_turn(bus, cfg)
             session_jobs = None
@@ -1812,6 +1822,7 @@ class GatewayLoopPort:
                 await bus.publish_data(
                     event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
                 )
+                turn_complete_published = True
                 return
 
             ctx = apply_invoked_skill(ctx, text_from_blocks(user_content))
@@ -1885,10 +1896,28 @@ class GatewayLoopPort:
                         run_id=request_id,
                         provider=_canonical_usage_provider(provider),
                     )
+                    pending_turn_complete = evt
+                    continue
                 if transcript_writer is not None:
                     await transcript_writer.write_event(evt)
                 if not isinstance(evt, HarnessIntervention):
                     await bus.publish_data(event_to_json(evt))
+            if executor is not None:
+                killed_jobs = await executor.aclose()
+                executor = None
+                if killed_jobs:
+                    killed_event = AgentError(
+                        request_id=request_id,
+                        error=jobs_killed_at_turn_end_error(killed_jobs),
+                    )
+                    if transcript_writer is not None:
+                        await transcript_writer.write_event(killed_event)
+                    await bus.publish_data(event_to_json(killed_event))
+            if pending_turn_complete is not None:
+                if transcript_writer is not None:
+                    await transcript_writer.write_event(pending_turn_complete)
+                await bus.publish_data(event_to_json(pending_turn_complete))
+                turn_complete_published = True
         except Exception as exc:
             logger.exception(
                 "start_turn failed %s",
@@ -1904,15 +1933,17 @@ class GatewayLoopPort:
                 await bus.publish_data(
                     event_to_json(AgentError(request_id=request_id, error=swarm_turn_error))
                 )
-                await bus.publish_data(
-                    event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
-                )
+                if not turn_complete_published:
+                    await bus.publish_data(
+                        event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
+                    )
+                    turn_complete_published = True
         finally:
             if in_flight:
                 end_in_flight_turn()
             if executor is not None:
                 killed_jobs = await executor.aclose()
-                if killed_jobs:
+                if killed_jobs and not turn_complete_published:
                     killed_event = AgentError(
                         request_id=request_id,
                         error=jobs_killed_at_turn_end_error(killed_jobs),
@@ -1981,6 +2012,9 @@ async def _startup(fastapi_app: FastAPI) -> None:
     await backend.open(run_schema=auto_schema_enabled_from_config())
     fastapi_app.state.storage = backend
     fastapi_app.state.usage = _UsageStoreAdapter(backend.usage())
+    session_flags_fn = getattr(backend, "session_flags", None)
+    if callable(session_flags_fn):
+        gateway_runtime.loops_registry.bind_store(session_flags_fn())
     logger.info("gateway startup storage %.0fms", (time.perf_counter() - storage_started) * 1000)
 
     mcp_started = time.perf_counter()
@@ -2593,6 +2627,8 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
     storage: StorageBackend | None = getattr(fastapi_app.state, "storage", None)
     if storage is not None:
         await storage.close()
+    gateway_runtime.loops_registry.bind_store(None)
+    gateway_runtime.provider_override = None
 
 
 @contextlib.asynccontextmanager
@@ -2619,5 +2655,6 @@ app.add_middleware(
 )
 
 
-def create_app() -> FastAPI:
+def create_app(*, provider_override: Provider | None = None) -> FastAPI:
+    gateway_runtime.provider_override = provider_override
     return app

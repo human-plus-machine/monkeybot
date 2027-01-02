@@ -18,7 +18,7 @@ from monkeybot.core.attachments.config import (
 )
 from monkeybot.core.path_safety import (
     path_contained_under,
-    resolve_legacy_or_sanitized_dir,
+    resolve_sanitized_dir,
     sanitize_path_component,
 )
 
@@ -93,9 +93,7 @@ class FilesystemAttachmentStore:
         self._root = workspace_root.resolve()
 
     def _session_dir(self, session_id: str) -> Path:
-        return resolve_legacy_or_sanitized_dir(
-            self._root / ".monkeybot" / "attachments", session_id
-        )
+        return resolve_sanitized_dir(self._root / ".monkeybot" / "attachments", session_id)
 
     def _path_for(self, session_id: str, attachment_id: str) -> Path | None:
         candidate = self._session_dir(session_id) / sanitize_path_component(attachment_id)

@@ -70,7 +70,10 @@ from monkeybot.core.persistence.thread_summary import (
     is_hidden_thread_id,
     preview_from_content_blob,
 )
-from monkeybot.core.persistence.usage_buckets import utc_bucket_key
+from monkeybot.core.persistence.usage_buckets import (
+    HOUR_BUCKET_MAX_LOOKBACK_MS,
+    utc_bucket_key,
+)
 from monkeybot.core.types.content_blocks import ContentBlock
 
 logger = logging.getLogger(__name__)
@@ -941,10 +944,22 @@ class FirestoreHistoryStore(_ThreadMutationTracker):
         return out
 
 
+def _utc_day_start_ms(ts_ms: int) -> int:
+    dt = datetime.fromtimestamp(ts_ms / 1000.0, tz=UTC)
+    midnight = datetime(dt.year, dt.month, dt.day, tzinfo=UTC)
+    return int(midnight.timestamp() * 1000)
+
+
+def _daily_rollup_doc_id(day: str, model: str) -> str:
+    digest = hashlib.sha256(model.encode("utf-8")).hexdigest()[:16]
+    return f"{day}__{digest}"
+
+
 class FirestoreUsageStore:
     def __init__(self, client: AsyncClient, prefix: str) -> None:
         self._client = client
         self._collection = _collection_name(prefix, "turn_usage")
+        self._daily_collection = _collection_name(prefix, "turn_usage_daily")
 
     async def record(
         self,
@@ -957,7 +972,16 @@ class FirestoreUsageStore:
         provider: str = "",
     ) -> None:
         now_ms = int(time.time() * 1000)
-        await self._client.collection(self._collection).add(
+        day = utc_bucket_key(now_ms, "day")
+        day_start_ms = _utc_day_start_ms(now_ms)
+        model_key = model or "unknown"
+        raw_ref = self._client.collection(self._collection).document()
+        rollup_ref = self._client.collection(self._daily_collection).document(
+            _daily_rollup_doc_id(day, model_key)
+        )
+        batch = self._client.batch()
+        batch.set(
+            raw_ref,
             {
                 "thread_id": thread_id,
                 "run_id": run_id,
@@ -973,25 +997,64 @@ class FirestoreUsageStore:
                 "cache_read_tokens": usage.cache_read_tokens,
                 "cache_creation_tokens": usage.cache_creation_tokens,
                 "provider": provider,
-            }
+            },
         )
+        batch.set(
+            rollup_ref,
+            {
+                "day": day,
+                "day_start_ms": day_start_ms,
+                "model": model_key,
+                "turns": firestore.Increment(1),
+                "input_tokens": firestore.Increment(usage.input_tokens),
+                "output_tokens": firestore.Increment(usage.output_tokens),
+                "cached_tokens": firestore.Increment(usage.cached_tokens),
+                "cache_read_tokens": firestore.Increment(usage.cache_read_tokens),
+                "cache_creation_tokens": firestore.Increment(usage.cache_creation_tokens),
+                "cost_usd": firestore.Increment(usage.cost_usd),
+                "updated_at": now_ms,
+            },
+            merge=True,
+        )
+        await batch.commit()
+
+    def _base_usage_query(
+        self,
+        thread_id: str | None,
+        since_ms: int | None,
+        *,
+        until_ms: int | None = None,
+    ) -> Any:
+        query: Any = self._client.collection(self._collection)
+        if thread_id is not None:
+            query = query.where(filter=FieldFilter("thread_id", "==", thread_id))
+        if since_ms is not None:
+            query = query.where(filter=FieldFilter("created_at", ">=", since_ms))
+        if until_ms is not None:
+            query = query.where(filter=FieldFilter("created_at", "<", until_ms))
+        return query
 
     async def _fetch_usage_rows(
         self,
         thread_id: str | None,
         since_ms: int | None,
+        *,
+        until_ms: int | None = None,
     ) -> list[dict[str, object]]:
-        collection = self._client.collection(self._collection)
-        if thread_id is None:
-            query: Any = collection
-        else:
-            query = collection.where(filter=FieldFilter("thread_id", "==", thread_id))
-        if since_ms is not None:
-            query = query.where(filter=FieldFilter("created_at", ">=", since_ms))
+        query = self._base_usage_query(thread_id, since_ms, until_ms=until_ms)
         rows: list[dict[str, object]] = []
         async for doc in query.stream():
             data = doc.to_dict() or {}
             rows.append(data)
+        return rows
+
+    async def _fetch_daily_rollups(self, since_day_ms: int | None) -> list[dict[str, object]]:
+        query: Any = self._client.collection(self._daily_collection)
+        if since_day_ms is not None:
+            query = query.where(filter=FieldFilter("day_start_ms", ">=", since_day_ms))
+        rows: list[dict[str, object]] = []
+        async for doc in query.stream():
+            rows.append(doc.to_dict() or {})
         return rows
 
     async def summary(
@@ -999,8 +1062,23 @@ class FirestoreUsageStore:
         thread_id: str | None = None,
         since_ms: int | None = None,
     ) -> UsageSummary:
-        rows = await self._fetch_usage_rows(thread_id, since_ms)
-        if not rows:
+        base = self._base_usage_query(thread_id, since_ms)
+        agg_query = (
+            base.count(alias="turns")
+            .sum("input_tokens", alias="input_tokens")
+            .sum("output_tokens", alias="output_tokens")
+            .sum("cached_tokens", alias="cached_tokens")
+            .sum("cost_usd", alias="cost_usd")
+            .sum("cache_read_tokens", alias="cache_read_tokens")
+            .sum("cache_creation_tokens", alias="cache_creation_tokens")
+        )
+        agg_rows = await agg_query.get()
+        values: dict[str, Any] = {}
+        if agg_rows and agg_rows[0]:
+            for item in agg_rows[0]:
+                values[str(item.alias)] = item.value
+        turns = int(values.get("turns") or 0)
+        if turns <= 0:
             return UsageSummary(
                 turns=0,
                 input_tokens=0,
@@ -1015,33 +1093,35 @@ class FirestoreUsageStore:
                 cache_creation_tokens=0,
             )
 
-        input_tokens = sum(_field_int(r, "input_tokens") for r in rows)
-        output_tokens = sum(_field_int(r, "output_tokens") for r in rows)
-        cached_tokens = sum(_field_int(r, "cached_tokens") for r in rows)
-        cost_usd = sum(_field_float(r, "cost_usd") for r in rows)
-        cache_read_tokens = sum(_field_int(r, "cache_read_tokens") for r in rows)
-        cache_creation_tokens = sum(_field_int(r, "cache_creation_tokens") for r in rows)
-        created_times = [_field_int(r, "created_at") for r in rows]
-
+        period_start_ms: int | None = None
+        period_end_ms: int | None = None
         last_pt = 0
         last_est = 0
-        if thread_id is not None:
-            latest = max(rows, key=lambda r: _field_int(r, "created_at"))
-            last_pt = _field_int(latest, "input_tokens")
-            last_est = _field_int(latest, "estimated_prompt_tokens")
+        earliest_query = base.order_by("created_at", direction=firestore.Query.ASCENDING).limit(1)
+        async for doc in earliest_query.stream():
+            period_start_ms = _field_int(doc.to_dict() or {}, "created_at")
+            break
+        latest_query = base.order_by("created_at", direction=firestore.Query.DESCENDING).limit(1)
+        async for doc in latest_query.stream():
+            latest = doc.to_dict() or {}
+            period_end_ms = _field_int(latest, "created_at")
+            if thread_id is not None:
+                last_pt = _field_int(latest, "input_tokens")
+                last_est = _field_int(latest, "estimated_prompt_tokens")
+            break
 
         return UsageSummary(
-            turns=len(rows),
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            cached_tokens=cached_tokens,
-            cost_usd=cost_usd,
-            period_start_ms=min(created_times),
-            period_end_ms=max(created_times),
+            turns=turns,
+            input_tokens=int(values.get("input_tokens") or 0),
+            output_tokens=int(values.get("output_tokens") or 0),
+            cached_tokens=int(values.get("cached_tokens") or 0),
+            cost_usd=float(values.get("cost_usd") or 0.0),
+            period_start_ms=period_start_ms,
+            period_end_ms=period_end_ms,
             last_prompt_tokens=last_pt,
             last_estimated_prompt_tokens=last_est,
-            cache_read_tokens=cache_read_tokens,
-            cache_creation_tokens=cache_creation_tokens,
+            cache_read_tokens=int(values.get("cache_read_tokens") or 0),
+            cache_creation_tokens=int(values.get("cache_creation_tokens") or 0),
         )
 
     async def breakdown(
@@ -1050,25 +1130,93 @@ class FirestoreUsageStore:
         *,
         bucket: UsageGranularity = "day",
     ) -> UsageBreakdown:
-        rows = await self._fetch_usage_rows(None, since_ms)
-        if not rows:
-            return UsageBreakdown(by_model=[], by_day=[], by_bucket_model=[])
-
         by_model_map: dict[str, list[dict[str, object]]] = {}
         by_day_map: dict[str, list[dict[str, object]]] = {}
         series_map: dict[tuple[str, str], list[dict[str, object]]] = {}
-        for row in rows:
-            model = str(row.get("model") or "unknown")
-            created_at = _field_int(row, "created_at")
-            by_model_map.setdefault(model, []).append(row)
-            day = utc_bucket_key(created_at, "day")
-            by_day_map.setdefault(day, []).append(row)
-            series_map.setdefault((utc_bucket_key(created_at, bucket), model), []).append(row)
+
+        def _add_entry(
+            *,
+            model: str,
+            day: str,
+            bkey: str,
+            entry: dict[str, object],
+        ) -> None:
+            by_model_map.setdefault(model, []).append(entry)
+            by_day_map.setdefault(day, []).append(entry)
+            series_map.setdefault((bkey, model), []).append(entry)
+
+        if bucket == "hour":
+            bounded_since = (
+                since_ms
+                if since_ms is not None
+                else int(time.time() * 1000) - HOUR_BUCKET_MAX_LOOKBACK_MS
+            )
+            rows = await self._fetch_usage_rows(None, bounded_since)
+            for row in rows:
+                model = str(row.get("model") or "unknown")
+                created_at = _field_int(row, "created_at")
+                entry: dict[str, object] = {
+                    "turns": 1,
+                    "input_tokens": _field_int(row, "input_tokens"),
+                    "output_tokens": _field_int(row, "output_tokens"),
+                    "cost_usd": _field_float(row, "cost_usd"),
+                }
+                _add_entry(
+                    model=model,
+                    day=utc_bucket_key(created_at, "day"),
+                    bkey=utc_bucket_key(created_at, "hour"),
+                    entry=entry,
+                )
+        else:
+            since_day_ms: int | None = None
+            if since_ms is not None:
+                day_start = _utc_day_start_ms(since_ms)
+                if since_ms > day_start:
+                    next_day_ms = day_start + 86_400_000
+                    partial_rows = await self._fetch_usage_rows(
+                        None, since_ms, until_ms=next_day_ms
+                    )
+                    for row in partial_rows:
+                        model = str(row.get("model") or "unknown")
+                        created_at = _field_int(row, "created_at")
+                        partial_entry: dict[str, object] = {
+                            "turns": 1,
+                            "input_tokens": _field_int(row, "input_tokens"),
+                            "output_tokens": _field_int(row, "output_tokens"),
+                            "cost_usd": _field_float(row, "cost_usd"),
+                        }
+                        _add_entry(
+                            model=model,
+                            day=utc_bucket_key(created_at, "day"),
+                            bkey=utc_bucket_key(created_at, bucket),
+                            entry=partial_entry,
+                        )
+                    since_day_ms = next_day_ms
+                else:
+                    since_day_ms = day_start
+            rollups = await self._fetch_daily_rollups(since_day_ms)
+            for doc in rollups:
+                model = str(doc.get("model") or "unknown")
+                day = str(doc.get("day") or "")
+                day_start_val = _field_int(doc, "day_start_ms")
+                if not day and day_start_val:
+                    day = utc_bucket_key(day_start_val, "day")
+                bkey = utc_bucket_key(day_start_val, bucket) if day_start_val else day
+                rollup_entry: dict[str, object] = {
+                    "turns": _field_int(doc, "turns"),
+                    "input_tokens": _field_int(doc, "input_tokens"),
+                    "output_tokens": _field_int(doc, "output_tokens"),
+                    "cost_usd": _field_float(doc, "cost_usd"),
+                }
+                _add_entry(model=model, day=day, bkey=bkey, entry=rollup_entry)
+
+        if not by_model_map:
+            return UsageBreakdown(by_model=[], by_day=[], by_bucket_model=[])
 
         def _bucket(key: str, group: list[dict[str, object]]) -> UsageBucket:
             return UsageBucket(
                 key=key,
-                turns=len(group),
+                turns=sum(_field_int(r, "turns") for r in group),
                 input_tokens=sum(_field_int(r, "input_tokens") for r in group),
                 output_tokens=sum(_field_int(r, "output_tokens") for r in group),
                 cost_usd=sum(_field_float(r, "cost_usd") for r in group),
@@ -1080,7 +1228,7 @@ class FirestoreUsageStore:
             return UsageSeriesPoint(
                 bucket=bkey,
                 model=model,
-                turns=len(group),
+                turns=sum(_field_int(r, "turns") for r in group),
                 input_tokens=sum(_field_int(r, "input_tokens") for r in group),
                 output_tokens=sum(_field_int(r, "output_tokens") for r in group),
                 cost_usd=sum(_field_float(r, "cost_usd") for r in group),
@@ -1763,6 +1911,10 @@ class FirestoreOutboxStore:
             query = query.where(filter=FieldFilter("agent_id", "==", agent_id))
         return len([doc async for doc in query.stream()])
 
+    async def total_count(self) -> int:
+        agg = await self._col.count().get()
+        return int(agg[0][0].value) if agg and agg[0] else 0
+
     async def close(self) -> None:
         return
 
@@ -1901,6 +2053,44 @@ class FirestoreBranchStore:
         return [record_from_mapping(doc.to_dict() or {}) for doc in docs]
 
 
+class FirestoreSessionFlagsStore:
+    def __init__(self, client: AsyncClient, prefix: str) -> None:
+        self._client = client
+        self._collection = _collection_name(prefix, "session_tool_flags")
+
+    def _doc(self, session_id: str, key: str) -> Any:
+        doc_id = hashlib.sha256(f"{session_id}\x00{key}".encode()).hexdigest()
+        return self._client.collection(self._collection).document(doc_id)
+
+    async def get_flag(self, session_id: str, key: str) -> bool:
+        snapshot = await self._doc(session_id, key).get()
+        if not snapshot.exists:
+            return False
+        data = snapshot.to_dict() or {}
+        return bool(data.get("flag_value", False))
+
+    async def set_flag(self, session_id: str, key: str, value: bool) -> None:
+        await self._doc(session_id, key).set(
+            {
+                "session_id": session_id,
+                "flag_key": key,
+                "flag_value": bool(value),
+                "updated_at_ms": int(time.time() * 1000),
+            }
+        )
+
+    async def delete_session(self, session_id: str) -> None:
+        query = self._client.collection(self._collection).where(
+            filter=FieldFilter("session_id", "==", session_id)
+        )
+        docs = [doc async for doc in query.stream()]
+        for start in range(0, len(docs), _FIRESTORE_BATCH_LIMIT):
+            batch = self._client.batch()
+            for doc in docs[start : start + _FIRESTORE_BATCH_LIMIT]:
+                batch.delete(doc.reference)
+            await batch.commit()
+
+
 class FirestoreStorageBackend:
     shares_outbox = True
 
@@ -1913,6 +2103,7 @@ class FirestoreStorageBackend:
         self._runs_store: FirestoreRunStore | None = None
         self._scheduled_loops_store: FirestoreScheduledLoopStore | None = None
         self._session_turn_lock_store: FirestoreSessionTurnLockStore | None = None
+        self._session_flags_store: FirestoreSessionFlagsStore | None = None
         self._branch_store: FirestoreBranchStore | None = None
         self._outbox_store: FirestoreOutboxStore | None = None
 
@@ -1929,6 +2120,7 @@ class FirestoreStorageBackend:
         self._runs_store = FirestoreRunStore(self._client, prefix)
         self._scheduled_loops_store = FirestoreScheduledLoopStore(self._client, prefix)
         self._session_turn_lock_store = FirestoreSessionTurnLockStore(self._client, prefix)
+        self._session_flags_store = FirestoreSessionFlagsStore(self._client, prefix)
         self._branch_store = FirestoreBranchStore(self._client, prefix, self._agent_scope)
         self._outbox_store = FirestoreOutboxStore(self._client, prefix)
 
@@ -1942,6 +2134,7 @@ class FirestoreStorageBackend:
             self._runs_store = None
             self._scheduled_loops_store = None
             self._session_turn_lock_store = None
+            self._session_flags_store = None
             self._branch_store = None
             self._outbox_store = None
 
@@ -1975,6 +2168,11 @@ class FirestoreStorageBackend:
         if self._session_turn_lock_store is None:
             raise RuntimeError("FirestoreStorageBackend.open() has not been called")
         return self._session_turn_lock_store
+
+    def session_flags(self) -> FirestoreSessionFlagsStore:
+        if self._session_flags_store is None:
+            raise RuntimeError("FirestoreStorageBackend.open() has not been called")
+        return self._session_flags_store
 
     def branches(self) -> FirestoreBranchStore:
         if self._branch_store is None:

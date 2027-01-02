@@ -8,7 +8,11 @@ from pathlib import Path
 
 import httpx
 
-from monkeybot_cli.process_tree import popen_kwargs_for_platform, stop_process_group_async
+from monkeybot_cli.process_tree import (
+    assign_process_to_job,
+    popen_kwargs_for_platform,
+    stop_process_group_async,
+)
 from monkeybot_cli.runtime_python import (
     COMBINED_GATEWAY_MODULE,
     gateway_argv,
@@ -113,6 +117,7 @@ async def start_gateway_if_needed(
         stderr=None,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
 
     if not await _wait_for_gateway(url):
         await stop_process_group_async(proc)

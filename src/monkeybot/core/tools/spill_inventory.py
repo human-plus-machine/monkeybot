@@ -17,7 +17,7 @@ from monkeybot.core.context.tool_shapers import (
     shape_logs,
 )
 from monkeybot.core.logging_utils import kv
-from monkeybot.core.path_safety import is_legacy_path_component_safe, sanitize_path_component
+from monkeybot.core.path_safety import sanitize_path_component
 from monkeybot.core.runtime.context_budget import diff_inventory_lines
 
 logger = logging.getLogger(__name__)
@@ -711,12 +711,6 @@ def session_spill_dirs(workspace_root: Path, session_id: str) -> list[Path]:
     dirs: list[Path] = [root / safe_session]
     if root.is_dir():
         dirs.extend(sorted(root.glob(f"subagent:{safe_session}:*")))
-        if safe_session != session_id and is_legacy_path_component_safe(session_id):
-            legacy = root / session_id
-            if legacy.exists():
-                dirs.append(legacy)
-            prefix = f"subagent:{session_id}:"
-            dirs.extend(sorted(p for p in root.iterdir() if p.name.startswith(prefix)))
     seen: set[Path] = set()
     contained: list[Path] = []
     for path in dirs:

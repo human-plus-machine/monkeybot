@@ -73,11 +73,6 @@ if libc.mount(b"none", b"/", None, MS_REC | MS_PRIVATE, None) != 0:
     _fail("cannot detach mount namespace: " + os.strerror(ctypes.get_errno()))
 
 for target in hidden:
-    # Mount namespaces isolate mounts, not the directory tree: makedirs here
-    # still creates the path on the host. Use owner-writable mode so a later
-    # memory-on session can initialize the palace; never leave a 0o500 stub.
-    # Mounting over the nearest existing ancestor would avoid creation but
-    # would also hide siblings (workspace under the agent dir, or $HOME).
     if not os.path.isdir(target):
         try:
             os.makedirs(target, mode=0o700, exist_ok=True)
@@ -473,7 +468,55 @@ def _seatbelt_credential_name_rules(scopes: Sequence[str]) -> list[str]:
     return rules
 
 
-def _seatbelt_jail_profile(roots: JailRoots) -> str:
+@dataclass(frozen=True)
+class SeatbeltCapability:
+    name: str
+    rules: tuple[str, ...]
+
+
+BASE_PROCESS_CAPABILITY = SeatbeltCapability(
+    name="base_process",
+    rules=(
+        "(allow process-fork)",
+        "(allow process-exec)",
+        "(allow signal (target self))",
+        "(allow signal (target same-sandbox))",
+        "(allow mach-lookup)",
+        "(allow sysctl-read)",
+        "(allow file-read-metadata)",
+    ),
+)
+
+HEADLESS_CHROMIUM_CAPABILITY = SeatbeltCapability(
+    name="headless_chromium",
+    rules=(
+        '(allow iokit-open (iokit-user-client-class "RootDomainUserClient"))',
+        '(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient"))',
+        '(allow mach-register (global-name-regex #"^org\\.chromium\\."))',
+    ),
+)
+
+POSIX_SYSV_IPC_CAPABILITY = SeatbeltCapability(
+    name="posix_sysv_ipc",
+    rules=(
+        "(allow ipc-posix-shm)",
+        "(allow ipc-sysv-sem)",
+        "(allow ipc-posix-sem)",
+    ),
+)
+
+DEFAULT_SEATBELT_CAPABILITIES: tuple[SeatbeltCapability, ...] = (
+    BASE_PROCESS_CAPABILITY,
+    HEADLESS_CHROMIUM_CAPABILITY,
+    POSIX_SYSV_IPC_CAPABILITY,
+)
+
+
+def _seatbelt_jail_profile(
+    roots: JailRoots,
+    *,
+    capabilities: Sequence[SeatbeltCapability] = DEFAULT_SEATBELT_CAPABILITIES,
+) -> str:
     deny = _resolved_strs(roots.deny)
     read_write = _resolved_strs(roots.read_write)
     read_only = _resolved_strs(roots.read_only)
@@ -481,23 +524,9 @@ def _seatbelt_jail_profile(roots: JailRoots) -> str:
     always_deny = _resolved_strs(roots.always_deny)
     deny_excludes = " ".join(f'(require-not (subpath "{_seatbelt_subpath(p)}"))' for p in deny)
 
-    lines = [
-        "(version 1)",
-        "(deny default)",
-        "(allow process-fork)",
-        "(allow process-exec)",
-        "(allow signal (target self))",
-        "(allow signal (target same-sandbox))",
-        '(allow iokit-open (iokit-user-client-class "RootDomainUserClient"))',
-        '(allow iokit-open (iokit-user-client-class "IOSurfaceRootUserClient"))',
-        '(allow mach-register (global-name-regex #"^org\\.chromium\\."))',
-        "(allow mach-lookup)",
-        "(allow sysctl-read)",
-        "(allow file-read-metadata)",
-        "(allow ipc-posix-shm)",
-        "(allow ipc-sysv-sem)",
-        "(allow ipc-posix-sem)",
-    ]
+    lines = ["(version 1)", "(deny default)"]
+    for capability in capabilities:
+        lines.extend(capability.rules)
     if deny:
         lines.append(f'(allow file-read* (require-all (subpath "/") {deny_excludes}))')
     else:
@@ -624,6 +653,8 @@ for target in read_write:
     enc = target.encode()
     if libc.mount(enc, enc, None, MS_BIND | MS_REC, None) != 0:
         _fail("cannot expose read_write " + target + ": " + os.strerror(ctypes.get_errno()))
+    if libc.mount(None, enc, None, MS_REMOUNT | MS_BIND, None) != 0:
+        _fail("cannot remount read_write " + target + ": " + os.strerror(ctypes.get_errno()))
 
 for target in read_only:
     if not os.path.isdir(target):
@@ -634,13 +665,6 @@ for target in read_only:
     if libc.mount(None, enc, None, MS_REMOUNT | MS_BIND | MS_REC | MS_RDONLY, None) != 0:
         _fail("cannot make read_only " + target + ": " + os.strerror(ctypes.get_errno()))
 
-# shared_write roots (OS temp dirs) are generic infrastructure, not a
-# deliberate grant: expose them for write, then re-apply the deny mounts so
-# any deny root nested inside one (e.g. a memory palace relocated under
-# /tmp) stays hidden. Mount order determines precedence, so the re-hide
-# below — applied after shared_write is exposed — is what makes deny win
-# for exactly that nested case, matching the seatbelt profile's
-# require-not-deny treatment of shared_write.
 for target in shared_write:
     if not os.path.isdir(target):
         try:
@@ -650,6 +674,8 @@ for target in shared_write:
     enc = target.encode()
     if libc.mount(enc, enc, None, MS_BIND | MS_REC, None) != 0:
         _fail("cannot expose shared_write " + target + ": " + os.strerror(ctypes.get_errno()))
+    if libc.mount(None, enc, None, MS_REMOUNT | MS_BIND, None) != 0:
+        _fail("cannot remount shared_write " + target + ": " + os.strerror(ctypes.get_errno()))
 
 for target in deny:
     nested_under_shared = any(
@@ -661,10 +687,6 @@ for target in deny:
     if libc.mount(b"tmpfs", target.encode(), b"tmpfs", flags, b"size=0,mode=0500") != 0:
         _fail("cannot re-deny " + target + ": " + os.strerror(ctypes.get_errno()))
 
-# always_deny must win unconditionally, including nesting inside
-# read_write/read_only/shared_write above — mount order determines
-# precedence, so mounting these last (unlike the nested-only re-deny for
-# `deny` above) is what makes them stick regardless of where they sit.
 for target in always_deny:
     if not os.path.isdir(target):
         continue

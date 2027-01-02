@@ -35,7 +35,11 @@ from monkeybot.core.attachments.store import (
 )
 from monkeybot.core.coding.diagnostics import DiagnosticsService
 from monkeybot.core.config.cache_registry import register_config_cache_invalidator
-from monkeybot.core.config.settings import SubagentConfig, get_subagent_settings
+from monkeybot.core.config.settings import (
+    SubagentConfig,
+    get_subagent_settings,
+    resolve_subagent_timeouts,
+)
 from monkeybot.core.config.snapshot import RuntimeConfig, env_value_or_current
 from monkeybot.core.context import (
     SCHEDULED_LOOP_TOOL_DEFS,
@@ -476,6 +480,8 @@ async def _await_subagent_drain(
     drain_task: asyncio.Task[None],
     cancelled: asyncio.Event | None,
     timeout: float,
+    idle_timeout: float | None = None,
+    last_activity: list[float] | None = None,
     proc_holder: list[asyncio.subprocess.Process | None],
     pgid_holder: list[int | None],
     accum: _SubagentDrainAccum,
@@ -485,53 +491,79 @@ async def _await_subagent_drain(
 ) -> None:
     errors = accum.errors
     cancel_wait = asyncio.create_task(cancelled.wait()) if cancelled is not None else None
+    loop = asyncio.get_running_loop()
+    wall_deadline = loop.time() + timeout
+    wait_set: set[asyncio.Task[Any]] = {drain_task}
+    if cancel_wait is not None:
+        wait_set.add(cancel_wait)
     try:
-        if cancel_wait is None:
-            try:
-                await asyncio.wait_for(drain_task, timeout=timeout)
-            except TimeoutError:
-                errors.append(f"task: subagent exceeded {timeout:g}s timeout")
+        while True:
+            now = loop.time()
+            remaining_wall = wall_deadline - now
+            step_timeout = remaining_wall
+            idle_check = False
+            if idle_timeout is not None and idle_timeout > 0 and last_activity is not None:
+                remaining_idle = (last_activity[0] + idle_timeout) - now
+                if remaining_idle < step_timeout:
+                    step_timeout = remaining_idle
+                    idle_check = True
+            if step_timeout <= 0:
+                if idle_check and idle_timeout is not None and last_activity is not None:
+                    errors.append(f"task: subagent idle for {idle_timeout:g}s without activity")
+                else:
+                    errors.append(f"task: subagent exceeded {timeout:g}s timeout")
                 accum.note_exit_reason("timeout", force=True)
                 await stop_subagent_process(proc_holder[0], pgid=pgid_holder[0])
+                if cancel_wait is not None and not cancel_wait.done():
+                    cancel_wait.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await cancel_wait
                 if not drain_task.done():
                     drain_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
                         await drain_task
-            return
+                return
 
-        done, _ = await asyncio.wait(
-            {drain_task, cancel_wait},
-            timeout=timeout,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if not done:
-            errors.append(f"task: subagent exceeded {timeout:g}s timeout")
-            accum.note_exit_reason("timeout", force=True)
-            await stop_subagent_process(proc_holder[0], pgid=pgid_holder[0])
-            cancel_wait.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await cancel_wait
-            if not drain_task.done():
-                drain_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await drain_task
-        elif drain_task in done:
-            if not cancel_wait.done():
-                cancel_wait.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await cancel_wait
-            try:
-                drain_task.result()
-            except asyncio.CancelledError:
-                pass
-            except Exception as exc:
-                logger.warning(
-                    "subagent drain failed %s",
-                    kv(run_id=run_id, error=str(exc)),
-                    exc_info=True,
-                )
-                errors.append(str(exc))
-        else:
+            done, _ = await asyncio.wait(
+                wait_set,
+                timeout=step_timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if not done:
+                if idle_check and idle_timeout is not None and last_activity is not None:
+                    if (last_activity[0] + idle_timeout) - loop.time() > 0:
+                        continue
+                    errors.append(f"task: subagent idle for {idle_timeout:g}s without activity")
+                else:
+                    errors.append(f"task: subagent exceeded {timeout:g}s timeout")
+                accum.note_exit_reason("timeout", force=True)
+                await stop_subagent_process(proc_holder[0], pgid=pgid_holder[0])
+                if cancel_wait is not None and not cancel_wait.done():
+                    cancel_wait.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await cancel_wait
+                if not drain_task.done():
+                    drain_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await drain_task
+                return
+            if drain_task in done:
+                if cancel_wait is not None and not cancel_wait.done():
+                    cancel_wait.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await cancel_wait
+                try:
+                    drain_task.result()
+                except asyncio.CancelledError:
+                    pass
+                except Exception as exc:
+                    logger.warning(
+                        "subagent drain failed %s",
+                        kv(run_id=run_id, error=str(exc)),
+                        exc_info=True,
+                    )
+                    errors.append(str(exc))
+                return
             errors.append(cancel_message)
             accum.note_exit_reason(cancel_exit_reason, force=True)
             await stop_subagent_process(proc_holder[0], pgid=pgid_holder[0])
@@ -539,6 +571,7 @@ async def _await_subagent_drain(
                 drain_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await drain_task
+            return
     except asyncio.CancelledError:
         await stop_subagent_process(proc_holder[0], pgid=pgid_holder[0])
         if not drain_task.done():
@@ -614,12 +647,14 @@ async def _run_inline_subagent_with_progress(
     cancel_message: str | None = None,
     cancel_exit_reason: str = "cancelled",
     on_started: Callable[[], None] | None = None,
+    idle_timeout: float | None = None,
 ) -> dict[str, Any]:
     accum = _SubagentDrainAccum()
     proc_holder: list[asyncio.subprocess.Process | None] = [None]
     pgid_holder: list[int | None] = [None]
     death_write_fd: list[int | None] = [None]
     fail_count: list[int] = [0]
+    last_activity: list[float] = [asyncio.get_running_loop().time()]
     label = subagent_type or "subagent"
     pub = ctx.event_publisher if publisher is None else publisher
     rid = ctx.request_id if request_id is None else request_id
@@ -688,6 +723,7 @@ async def _run_inline_subagent_with_progress(
         if p.pid is not None:
             await run_fs(write_subagent_pid, scratch, p.pid)
         await _publish_started()
+        last_activity[0] = asyncio.get_running_loop().time()
         return p
 
     logger.info(
@@ -712,6 +748,7 @@ async def _run_inline_subagent_with_progress(
     )
 
     async def _on_event(evt: AgentEvent) -> None:
+        last_activity[0] = asyncio.get_running_loop().time()
         await _publish_started()
         await coalescer.handle(evt)
 
@@ -723,6 +760,7 @@ async def _run_inline_subagent_with_progress(
             subprocess_exec=_subprocess_exec,
             on_event=_on_event,
         ):
+            last_activity[0] = asyncio.get_running_loop().time()
             await _publish_started()
             accum.record(evt)
 
@@ -734,6 +772,8 @@ async def _run_inline_subagent_with_progress(
                 drain_task=drain_task,
                 cancelled=cancel_event,
                 timeout=timeout,
+                idle_timeout=idle_timeout,
+                last_activity=last_activity,
                 proc_holder=proc_holder,
                 pgid_holder=pgid_holder,
                 accum=accum,
@@ -1121,6 +1161,10 @@ class CoreToolExecutor(ToolExecutorPort):
         sandbox_session: Any | None = None,
         diagnostics: DiagnosticsService | None = None,
         workspace_settings: WorkspaceSettings | None = None,
+        palace_search: (
+            Callable[[list[str], TurnContext], Awaitable[tuple[str | None, str | None] | None]]
+            | None
+        ) = None,
     ) -> None:
         ws_settings = (
             workspace_settings
@@ -1139,6 +1183,7 @@ class CoreToolExecutor(ToolExecutorPort):
             allow_home_reads=True,
         )
         self._memory = memory
+        self._palace_search = palace_search
         self._mcp = mcp
         self._read_ledger = read_ledger
         self._attachment_store = attachment_store
@@ -1476,9 +1521,9 @@ class CoreToolExecutor(ToolExecutorPort):
             elif name == "disable_mcp":
                 result_text, err_text = await self._tool_disable_mcp(args)
             elif name == "enable_loops":
-                result_text, err_text = await self._tool_enable_loops()
+                result_text, err_text = await self._tool_enable_loops(ctx)
             elif name == "disable_loops":
-                result_text, err_text = await self._tool_disable_loops()
+                result_text, err_text = await self._tool_disable_loops(ctx)
             elif name == "list_mcp_resources":
                 result_text, err_text = await self._tool_list_mcp_resources(args, ctx)
             elif name == "read_mcp_resource":
@@ -1916,6 +1961,7 @@ class CoreToolExecutor(ToolExecutorPort):
             )
         offset = _coerce_int(args.get("offset"), 1) or 1
         limit = _coerce_int(args.get("limit"), None)
+        char_offset = _coerce_int(args.get("char_offset"), 0) or 0
         budgets = spill_budgets_from_window(ctx.context_window_tokens)
         max_chars = max(1, int(budgets.spill_read_budget * 0.9))
         spill_path = _is_under_spill_path(self._ws().repo_root, path)
@@ -1925,6 +1971,7 @@ class CoreToolExecutor(ToolExecutorPort):
                 offset=offset,
                 limit=limit,
                 max_chars=max_chars,
+                char_offset=char_offset,
                 apply_default_limit=not spill_path,
             )
             self._note_read(path)
@@ -2009,6 +2056,15 @@ class CoreToolExecutor(ToolExecutorPort):
             return self._ws().repo_rel(fp), fp
         except WorkspaceError:
             return None
+
+    def set_palace_search(
+        self,
+        palace_search: (
+            Callable[[list[str], TurnContext], Awaitable[tuple[str | None, str | None] | None]]
+            | None
+        ),
+    ) -> None:
+        self._palace_search = palace_search
 
     def _note_read(self, path: str) -> None:
         ledger = self._read_ledger
@@ -2502,6 +2558,14 @@ class CoreToolExecutor(ToolExecutorPort):
         if persona is not None and persona.vertex_location:
             child_env["VERTEX_AI_LOCATION"] = persona.vertex_location
 
+        persona_cfg = (
+            self._subagent_registry.get(subagent_type) if subagent_type is not None else None
+        )
+        timeout_sec, idle_timeout_sec = resolve_subagent_timeouts(
+            get_subagent_settings(config=self._config),
+            persona_cfg,
+        )
+
         if background:
             supervisor = self._subagent_supervisor
             if supervisor is None:
@@ -2526,7 +2590,8 @@ class CoreToolExecutor(ToolExecutorPort):
                         envelope=envelope,
                         scratch=scratch,
                         child_env=child_env,
-                        timeout=get_subagent_settings(config=self._config).timeout_sec,
+                        timeout=timeout_sec,
+                        idle_timeout=idle_timeout_sec,
                         ctx=ctx,
                         call=call,
                         run_id=run_id,
@@ -2575,7 +2640,8 @@ class CoreToolExecutor(ToolExecutorPort):
             envelope=envelope,
             scratch=scratch,
             child_env=child_env,
-            timeout=get_subagent_settings(config=self._config).timeout_sec,
+            timeout=timeout_sec,
+            idle_timeout=idle_timeout_sec,
             ctx=ctx,
             call=call,
             run_id=run_id,
@@ -2810,6 +2876,10 @@ class CoreToolExecutor(ToolExecutorPort):
                     "Do not attempt memory recall when no memory subsystem is active.",
                 ),
             )
+        if cmd == "mempalace" and argv and argv[0] == "search" and self._palace_search is not None:
+            intercepted = await self._palace_search([cmd, *argv], ctx)
+            if intercepted is not None:
+                return intercepted
         executor = self._terminal
         if cmd == "mempalace" and self._host_terminal is not None:
             executor = self._host_terminal
@@ -3309,12 +3379,12 @@ class CoreToolExecutor(ToolExecutorPort):
             None,
         )
 
-    async def _tool_enable_loops(self) -> tuple[str | None, str | None]:
+    async def _tool_enable_loops(self, ctx: TurnContext) -> tuple[str | None, str | None]:
         store_or_err = self._require_loop_store()
         if isinstance(store_or_err, tuple):
             return None, store_or_err[1]
-        already = self._loops_registry.advertised
-        self._loops_registry.advertised = True
+        already = await self._loops_registry.is_advertised(ctx.session_id)
+        await self._loops_registry.set_advertised(ctx.session_id, True)
         tools = [{"name": t.name, "description": t.description} for t in SCHEDULED_LOOP_TOOL_DEFS]
         logger.info(
             "enable_loops ok %s",
@@ -3332,9 +3402,9 @@ class CoreToolExecutor(ToolExecutorPort):
             None,
         )
 
-    async def _tool_disable_loops(self) -> tuple[str | None, str | None]:
-        already = self._loops_registry.advertised
-        self._loops_registry.advertised = False
+    async def _tool_disable_loops(self, ctx: TurnContext) -> tuple[str | None, str | None]:
+        already = await self._loops_registry.is_advertised(ctx.session_id)
+        await self._loops_registry.set_advertised(ctx.session_id, False)
         dropped = len(SCHEDULED_LOOP_TOOL_DEFS) if already else 0
         logger.info(
             "disable_loops ok %s",

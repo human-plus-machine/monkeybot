@@ -52,7 +52,6 @@ def teardown_bound_backend() -> None:
     ctx.bh = None
     ctx.bound_cdp = None
     dom_indexing.clear_registered_targets()
-    chat_scope.reset()
     if is_agentcore:
         admin.stop_session()
         from browser_mcp import playwright_helpers
@@ -70,13 +69,6 @@ def teardown_bound_backend() -> None:
 def _with_perf_helpers(bh: tuple[Any, Any]) -> tuple[Any, Any]:
     helpers, admin = bh
     return perf.wrap_helpers(helpers), admin
-
-
-def _announce_in_app(helpers: Any, ctx: chat_context.ChatContext) -> None:
-    if not in_app_cdp._env_set_from_in_app_file or ctx.announced:
-        return
-    chat_scope.announce(helpers, ctx.thread_id)
-    ctx.announced = True
 
 
 def _reconnect_agentcore() -> tuple[str, dict[str, str]]:
@@ -120,7 +112,6 @@ def _ensure_harness_daemon(ctx: chat_context.ChatContext, endpoint: str | None) 
         else:
             admin.restart_daemon()
         ctx.bh = None
-        ctx.announced = False
 
     env: dict[str, str] | None = None
     if ctx.isolated and endpoint:
@@ -164,12 +155,9 @@ def browser_harness() -> tuple[Any, Any]:
         ctx = _ensure_active_context()
 
     if ctx.bh is not None and endpoint == ctx.bound_cdp:
-        wrapped = _with_perf_helpers(ctx.bh)
-        _announce_in_app(wrapped[0], ctx)
-        return wrapped
+        return _with_perf_helpers(ctx.bh)
 
     bh = _ensure_harness_daemon(ctx, endpoint)
-    _announce_in_app(bh[0], ctx)
     return _with_perf_helpers(bh)
 
 
@@ -190,11 +178,9 @@ def stop_active_backend_best_effort() -> None:
             tab_ops._close_agent_opened_tabs(helpers)
     ctx.bh = None
     ctx.bound_cdp = None
-    ctx.announced = False
     if ctx.isolated:
         chat_context.drop(ctx)
         return
-    chat_scope.reset()
     from browser_harness import admin
 
     admin.restart_daemon()

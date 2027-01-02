@@ -26,6 +26,7 @@ from monkeybot_cli.process_tree import (
     IS_WINDOWS,
     KILL_TIMEOUT_SECS,
     SHUTDOWN_TIMEOUT_SECS,
+    assign_process_to_job,
     kill_process_tree,
     popen_kwargs_for_platform,
     signal_process_group,
@@ -90,6 +91,7 @@ def run_gateway_process(
             cwd=cwd,
             **popen_kwargs_for_platform(),
         )
+        assign_process_to_job(proc)
         if received is not None and not signal_forwarded:
             _signal_process_group(proc, received)
             if deadline is None:

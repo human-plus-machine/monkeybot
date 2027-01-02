@@ -44,7 +44,7 @@ def test_session_spill_dirs_glob_metachar_does_not_match_other_sessions(
     assert "subagent:sess-1:bbb" not in names
 
 
-def test_session_spill_dirs_legacy_glob_metachar_id(tmp_path: Path) -> None:
+def test_session_spill_dirs_uses_sanitized_id_only(tmp_path: Path) -> None:
     root = tmp_path / ".monkeybot" / "spill"
     legacy_name = "sess*1"
     (root / legacy_name).mkdir(parents=True)
@@ -52,8 +52,7 @@ def test_session_spill_dirs_legacy_glob_metachar_id(tmp_path: Path) -> None:
 
     dirs = session_spill_dirs(tmp_path, legacy_name)
     names = {p.name for p in dirs}
-    assert legacy_name in names
-    assert "sess_1" in names
+    assert names == {"sess_1"}
 
 
 def test_cleanup_session_spill_skips_symlink_target(tmp_path: Path) -> None:
@@ -226,7 +225,7 @@ def test_write_spill_skips_uncontained_underscore_fallback(tmp_path: Path) -> No
     assert "(unavailable)" in out or "payload" in out
 
 
-def test_session_spill_dirs_legacy_subagent_prefix(tmp_path: Path) -> None:
+def test_session_spill_dirs_sanitized_subagent_prefix_only(tmp_path: Path) -> None:
     root = tmp_path / ".monkeybot" / "spill"
     legacy_name = "sess*1"
     (root / legacy_name).mkdir(parents=True)
@@ -239,8 +238,6 @@ def test_session_spill_dirs_legacy_subagent_prefix(tmp_path: Path) -> None:
     assert names == {
         "sess_1",
         "subagent:sess_1:y",
-        legacy_name,
-        f"subagent:{legacy_name}:x",
     }
 
 

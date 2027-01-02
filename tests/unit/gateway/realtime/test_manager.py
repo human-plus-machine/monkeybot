@@ -125,3 +125,46 @@ async def test_get_or_create_todo_store_is_per_session(tmp_path: Path) -> None:
     store1 = await manager.get_or_create_todo_store("s1", workspace_root=tmp_path)
     store2 = await manager.get_or_create_todo_store("s2", workspace_root=tmp_path)
     assert store1 is not store2
+
+
+@pytest.mark.asyncio
+async def test_manager_uses_injected_coordinator() -> None:
+    calls: list[str] = []
+
+    class _Coordinator:
+        async def acquire_slot(self, session_id: str) -> bool:
+            calls.append(f"acquire:{session_id}")
+            return True
+
+        def release_slot(self, session_id: str) -> None:
+            calls.append(f"release:{session_id}")
+
+        def claim(self, session_id: str) -> bool:
+            calls.append(f"claim:{session_id}")
+            return True
+
+        def unclaim(self, session_id: str) -> None:
+            calls.append(f"unclaim:{session_id}")
+
+        def begin_rewrite(self, session_id: str, *, active: bool) -> bool:
+            calls.append(f"begin:{session_id}:{active}")
+            return not active
+
+        def end_rewrite(self, session_id: str) -> None:
+            calls.append(f"end:{session_id}")
+
+    manager = RealtimeSessionManager(_make_config(2), coordinator=_Coordinator())
+    assert await manager.acquire_slot("s1") is True
+    assert manager.claim("s1") is True
+    assert manager.begin_rewrite("s1") is True
+    manager.end_rewrite("s1")
+    manager.unclaim("s1")
+    manager.release_slot("s1")
+    assert calls == [
+        "acquire:s1",
+        "claim:s1",
+        "begin:s1:False",
+        "end:s1",
+        "unclaim:s1",
+        "release:s1",
+    ]

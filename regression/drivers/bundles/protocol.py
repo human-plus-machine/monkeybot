@@ -55,6 +55,7 @@ class RunCtx:
     host_tools: list[Any] = field(default_factory=list)
     computer_inspector: Any = None
     approvals_persist: Any = None
+    palace_search: Any = None
 
 
 class Bundle:
@@ -66,6 +67,10 @@ class Bundle:
 
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
         del manager, ctx
+        return None
+
+    async def after_turn(self, ctx: RunCtx) -> None:
+        del ctx
         return None
 
     async def close(self, ctx: RunCtx) -> None:

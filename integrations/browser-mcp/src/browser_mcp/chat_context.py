@@ -37,8 +37,6 @@ class ChatContext:
     lock: threading.RLock = field(default_factory=threading.RLock)
     bh: tuple[Any, Any] | None = None
     bound_cdp: str | None = None
-    announced: bool = False
-    announce_unsupported: bool = False
     daemon_released: bool = False
     active_calls: int = 0
     last_used: float = field(default_factory=time.monotonic)
@@ -158,22 +156,6 @@ def active_registry() -> TabRegistry:
     return active().registry
 
 
-def clear_announced() -> None:
-    shared().announced = False
-    with _guard:
-        contexts = list(_isolated.values())
-    for ctx in contexts:
-        ctx.announced = False
-
-
-def clear_unsupported() -> None:
-    shared().announce_unsupported = False
-    with _guard:
-        contexts = list(_isolated.values())
-    for ctx in contexts:
-        ctx.announce_unsupported = False
-
-
 def _stop_named_daemon(ctx: ChatContext) -> None:
     name = ctx.daemon_name
     if not name:
@@ -192,7 +174,6 @@ def _stop_named_daemon(ctx: ChatContext) -> None:
 def _release_daemon(ctx: ChatContext, *, reset_tabs: bool) -> None:
     ctx.bh = None
     ctx.bound_cdp = None
-    ctx.announced = False
     if reset_tabs:
         ctx.registry.reset()
         ctx.daemon_released = False

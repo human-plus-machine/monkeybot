@@ -256,3 +256,31 @@ def test_real_opensandbox_models_accept_expected_kwargs() -> None:
     execution = Execution(id="exec-1", exit_code=None)
     assert execution.id == "exec-1"
     assert execution.exit_code is None
+
+
+@pytest.mark.asyncio
+async def test_renew_once_clamps_ttl_on_timeout_cap_rejection(tmp_path: Path) -> None:
+    seen: list[int] = []
+
+    class _FakeSandbox:
+        async def renew(self, duration: object) -> None:
+            secs = int(duration.total_seconds())  # type: ignore[attr-defined]
+            seen.append(secs)
+            if secs > 300:
+                err = RuntimeError("max timeout exceeded")
+                err.status_code = 400  # type: ignore[attr-defined]
+                raise err
+
+    cfg = SandboxConfig(
+        enabled=True,
+        server_url="http://localhost:18080",
+        api_key="",
+        image="ubuntu:24.04",
+        ttl_seconds=600,
+    )
+    session = SandboxSession(cfg, tmp_path)
+    session._sandbox = _FakeSandbox()
+    await session._renew_once()
+    assert seen == [600, 300]
+    await session._renew_once()
+    assert seen == [600, 300, 300]

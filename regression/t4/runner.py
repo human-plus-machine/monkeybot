@@ -76,9 +76,6 @@ def _frame_parts(event: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
     return clean, None
 
 
-DUPLICATE_TURN_COMPLETE_GRACE_SEC = 0.3
-
-
 def _event_matches_request(ev: dict[str, Any], request_id: str) -> bool:
     rid = ev.get("request_id")
     if rid is None or rid == "":
@@ -138,26 +135,6 @@ def _args_summary(args: dict[str, Any]) -> str:
     except (TypeError, ValueError):
         raw = str(args)
     return raw[:300]
-
-
-async def _extra_turn_completes(
-    chunks: AsyncIterator[str], buffer: str, request_id: str, grace_sec: float
-) -> int:
-    extra = 0
-    deadline = time.monotonic() + grace_sec
-    while (remaining := deadline - time.monotonic()) > 0:
-        try:
-            chunk = await asyncio.wait_for(chunks.__anext__(), remaining)
-        except (TimeoutError, StopAsyncIteration):
-            break
-        buffer += chunk
-        parsed, buffer = _parse_sse_blocks(buffer)
-        extra += sum(
-            1
-            for ev in parsed
-            if ev.get("type") == "TurnComplete" and _event_matches_request(ev, request_id)
-        )
-    return extra
 
 
 class _TurnState:
@@ -362,7 +339,6 @@ async def _consume_stream(
     due: DueSteps | None,
     gateway: Gateway | None,
     timeout: httpx.Timeout,
-    duplicate_grace_sec: float,
 ) -> _Consume:
     outcome = _Consume()
     buffer = ""
@@ -427,9 +403,6 @@ async def _consume_stream(
                     outcome.resume_id = effect.resume_id
                     return outcome
         if state.turn_completes:
-            state.turn_completes += await _extra_turn_completes(
-                chunks, buffer, state.request_id, duplicate_grace_sec
-            )
             outcome.done = True
             return outcome
     return outcome
@@ -443,7 +416,6 @@ async def _collect_turn_output(
     message: str,
     *,
     timeout_sec: float = 180.0,
-    duplicate_grace_sec: float = DUPLICATE_TURN_COMPLETE_GRACE_SEC,
     session_index: int = 1,
     due: DueSteps | None = None,
     gateway: Gateway | None = None,
@@ -457,80 +429,87 @@ async def _collect_turn_output(
     resume_id: str | None = None
     posted = False
     post_task: asyncio.Task[httpx.Response] | None = None
-    while True:
-        headers = {"Accept": "text/event-stream"}
-        if resume_id:
-            headers["Last-Event-ID"] = resume_id
-        async with client.stream(
-            "GET",
-            f"{base}/sessions/{session_id}/events",
-            headers=headers,
-            timeout=timeout,
-        ) as stream:
-            stream.raise_for_status()
-            if not posted:
-                if post == "invoke_tick":
-                    post_task = asyncio.create_task(
-                        client.post(
-                            f"{base}/scheduler/invoke-tick",
-                            json={
-                                "session_id": session_id,
-                                "request_id": request_id,
-                                "message": message,
-                            },
-                            timeout=timeout,
-                        )
-                    )
-                elif post == "command":
-                    if not command_name:
-                        return state.result(), "invoke_command requires a command name"
-                    reply = await client.post(
-                        f"{base}/sessions/{session_id}/commands/{command_name}",
-                        json={"request_id": request_id, "args": message},
+    try:
+        async with asyncio.timeout(timeout_sec):
+            while True:
+                headers = {"Accept": "text/event-stream"}
+                if resume_id:
+                    headers["Last-Event-ID"] = resume_id
+                async with client.stream(
+                    "GET",
+                    f"{base}/sessions/{session_id}/events",
+                    headers=headers,
+                    timeout=timeout,
+                ) as stream:
+                    stream.raise_for_status()
+                    if not posted:
+                        if post == "invoke_tick":
+                            post_task = asyncio.create_task(
+                                client.post(
+                                    f"{base}/scheduler/invoke-tick",
+                                    json={
+                                        "session_id": session_id,
+                                        "request_id": request_id,
+                                        "message": message,
+                                    },
+                                    timeout=timeout,
+                                )
+                            )
+                        elif post == "command":
+                            if not command_name:
+                                return state.result(), "invoke_command requires a command name"
+                            reply = await client.post(
+                                f"{base}/sessions/{session_id}/commands/{command_name}",
+                                json={"request_id": request_id, "args": message},
+                                timeout=timeout,
+                            )
+                            if not reply.is_success:
+                                return state.result(), (
+                                    f"command /{command_name} HTTP {reply.status_code}: {reply.text[:500]}"
+                                )
+                        else:
+                            reply = await client.post(
+                                f"{base}/sessions/{session_id}/reply",
+                                json={"request_id": request_id, "message": message},
+                                timeout=timeout,
+                            )
+                            if not reply.is_success:
+                                return state.result(), (
+                                    f"reply HTTP {reply.status_code}: {reply.text[:500]}"
+                                )
+                        posted = True
+                    outcome = await _consume_stream(
+                        stream,
+                        state,
+                        client=client,
+                        base=base,
+                        due=due,
+                        gateway=gateway,
                         timeout=timeout,
                     )
-                    if not reply.is_success:
-                        return state.result(), (
-                            f"command /{command_name} HTTP {reply.status_code}: {reply.text[:500]}"
+                if post_task is not None and (outcome.done or outcome.error or not outcome.drop):
+                    response = await post_task
+                    post_task = None
+                    if not response.is_success and outcome.error is None:
+                        outcome.error = (
+                            f"invoke-tick HTTP {response.status_code}: {response.text[:500]}"
                         )
-                else:
-                    reply = await client.post(
-                        f"{base}/sessions/{session_id}/reply",
-                        json={"request_id": request_id, "message": message},
-                        timeout=timeout,
-                    )
-                    if not reply.is_success:
+                if outcome.error:
+                    return state.result(), outcome.error
+                if outcome.done:
+                    return state.result(), None
+                if outcome.drop:
+                    if not outcome.resume_id:
                         return state.result(), (
-                            f"reply HTTP {reply.status_code}: {reply.text[:500]}"
+                            "reconnect_sse needs the id of the last frame read before the drop"
                         )
-                posted = True
-            outcome = await _consume_stream(
-                stream,
-                state,
-                client=client,
-                base=base,
-                due=due,
-                gateway=gateway,
-                timeout=timeout,
-                duplicate_grace_sec=duplicate_grace_sec,
-            )
-        if post_task is not None and (outcome.done or outcome.error or not outcome.drop):
-            response = await post_task
-            post_task = None
-            if not response.is_success and outcome.error is None:
-                outcome.error = f"invoke-tick HTTP {response.status_code}: {response.text[:500]}"
-        if outcome.error:
-            return state.result(), outcome.error
-        if outcome.done:
-            return state.result(), None
-        if outcome.drop:
-            if not outcome.resume_id:
-                return state.result(), (
-                    "reconnect_sse needs the id of the last frame read before the drop"
-                )
-            resume_id = outcome.resume_id
-            continue
-        break
+                    resume_id = outcome.resume_id
+                    continue
+                break
+    except TimeoutError:
+        if post_task is not None and not post_task.done():
+            post_task.cancel()
+        return state.result(), f"turn timed out after {timeout_sec:g}s"
     _log.warning(
         "SSE ended before TurnComplete session=%s request=%s partial_output_chars=%d",
         session_id,
@@ -862,8 +841,14 @@ async def run_scenario_live(
         )
         groups = [group for group in scenario.message_groups() if group]
         for index, group in enumerate(groups):
-            if index > 0 and scenario.session_pause_sec > 0:
-                await asyncio.sleep(scenario.session_pause_sec)
+            if index > 0:
+                await client.post(
+                    f"{agent_url.rstrip('/')}/admin/memory/drain",
+                    json={"timeout_sec": 10.0},
+                    timeout=timeout,
+                )
+                if scenario.session_pause_sec > 0:
+                    await asyncio.sleep(scenario.session_pause_sec)
             group_turns = await _run_session(
                 client,
                 agent_url,

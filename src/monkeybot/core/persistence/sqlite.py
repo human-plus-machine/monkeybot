@@ -236,6 +236,13 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
     request_id TEXT,
     claimed_at_ms INTEGER
 )""",
+    """CREATE TABLE IF NOT EXISTS session_tool_flags (
+    session_id TEXT NOT NULL,
+    flag_key TEXT NOT NULL,
+    flag_value INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, flag_key)
+)""",
     """CREATE TABLE IF NOT EXISTS goal_ledger (
     entry_id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL,

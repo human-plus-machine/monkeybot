@@ -4488,6 +4488,32 @@ async def test_enable_and_disable_loops_toggle_advertisement(tmp_path: Path) -> 
     assert registry.advertised is False
 
 
+@pytest.mark.asyncio
+async def test_loops_tool_registry_persists_per_session_flags() -> None:
+    class _MemFlags:
+        def __init__(self) -> None:
+            self.data: dict[tuple[str, str], bool] = {}
+
+        async def get_flag(self, session_id: str, key: str) -> bool:
+            return self.data.get((session_id, key), False)
+
+        async def set_flag(self, session_id: str, key: str, value: bool) -> None:
+            self.data[(session_id, key)] = value
+
+        async def delete_session(self, session_id: str) -> None:
+            self.data = {k: v for k, v in self.data.items() if k[0] != session_id}
+
+    store = _MemFlags()
+    r1 = LoopsToolRegistry()
+    r1.bind_store(store)
+    await r1.set_advertised("s-a", True)
+
+    r2 = LoopsToolRegistry()
+    r2.bind_store(store)
+    assert await r2.is_advertised("s-a") is True
+    assert await r2.is_advertised("s-b") is False
+
+
 class _ResourcesMCP(_NoMCP):
     def __init__(self) -> None:
         self._connected = True

@@ -231,6 +231,36 @@ def _check_filename_denied(path: Path) -> None:
             )
 
 
+PathIdentity = tuple[int, int]
+
+
+def _stat_identity(path: Path) -> PathIdentity | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino)
+
+
+def _denied_dir_identities(denied_dirs: tuple[Path, ...]) -> frozenset[PathIdentity]:
+    ids: set[PathIdentity] = set()
+    for denied_root in denied_dirs:
+        ident = _stat_identity(denied_root)
+        if ident is not None:
+            ids.add(ident)
+    return frozenset(ids)
+
+
+def _matches_denied_identity(path: Path, denied_ids: frozenset[PathIdentity]) -> bool:
+    if not denied_ids:
+        return False
+    for candidate in (path, *path.parents):
+        ident = _stat_identity(candidate)
+        if ident is not None and ident in denied_ids:
+            return True
+    return False
+
+
 def _check_denied_dirs(
     path: Path,
     *,
@@ -243,6 +273,7 @@ def _check_denied_dirs(
         and workspace_root is not None
         and (path == workspace_root or is_within(path, workspace_root))
     )
+    effective_denied: list[Path] = []
     for denied_root in _denied_dirs(home_root=home_root):
         if (
             under_workspace
@@ -250,12 +281,19 @@ def _check_denied_dirs(
             and (denied_root == workspace_root or is_within(workspace_root, denied_root))
         ):
             continue
+        effective_denied.append(denied_root)
         if path == denied_root or is_within(path, denied_root):
             raise ComputerToolError(
                 "policy",
                 f"Path is inside a protected directory: {path}",
                 "This directory holds credentials, browser data, or app-internal state and is always denied.",
             )
+    if _matches_denied_identity(path, _denied_dir_identities(tuple(effective_denied))):
+        raise ComputerToolError(
+            "policy",
+            f"Path is inside a protected directory: {path}",
+            "This directory holds credentials, browser data, or app-internal state and is always denied.",
+        )
     parts = (
         path.relative_to(workspace_root).parts
         if under_workspace and workspace_root is not None
@@ -325,12 +363,15 @@ class PathPolicySnapshot:
     denied_dirs: tuple[Path, ...]
     denied_basenames: frozenset[str]
     denied_filename_patterns: tuple[str, ...]
+    denied_dir_identities: frozenset[PathIdentity] = frozenset()
 
     def is_credential_path(self, path: Path) -> bool:
         try:
             for denied_root in self.denied_dirs:
                 if path == denied_root or is_within(path, denied_root):
                     return True
+            if _matches_denied_identity(path, self.denied_dir_identities):
+                return True
             for part in path.parts:
                 if part in self.denied_basenames:
                     return True
@@ -352,20 +393,25 @@ class PathPolicySnapshot:
 
 
 def build_path_policy_snapshot() -> PathPolicySnapshot:
+    denied_dirs = _denied_dirs()
     return PathPolicySnapshot(
         home=Path.home().resolve(),
         allowed_roots=_allowed_roots(),
-        denied_dirs=_denied_dirs(),
+        denied_dirs=denied_dirs,
         denied_basenames=_DENIED_BASENAMES_ANYWHERE,
         denied_filename_patterns=tuple(pattern.lower() for pattern in _DENIED_FILENAME_PATTERNS),
+        denied_dir_identities=_denied_dir_identities(denied_dirs),
     )
 
 
 def is_credential_path(path: Path) -> bool:
     try:
-        for denied_root in _denied_dirs():
+        denied_dirs = _denied_dirs()
+        for denied_root in denied_dirs:
             if path == denied_root or is_within(path, denied_root):
                 return True
+        if _matches_denied_identity(path, _denied_dir_identities(denied_dirs)):
+            return True
         for part in path.parts:
             if part in _DENIED_BASENAMES_ANYWHERE:
                 return True

@@ -188,6 +188,8 @@ class TestLinuxBootstrap:
         reset_isolation_support_cache()
         support = isolation_support()
         if support.mechanism != "namespace":
+            if os.environ.get("MONKEYBOT_REQUIRE_LINUX_NS") == "1":
+                pytest.fail(f"Linux namespace jail required but unavailable: {support.detail}")
             pytest.skip(support.detail)
 
     def _run(self, hidden: list[str], inner: list[str]) -> subprocess.CompletedProcess[str]:
@@ -904,6 +906,54 @@ class TestMacJailBootstrap:
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip()
 
+    def test_posix_shared_memory_allowed_and_blocked_without_ipc_capability(
+        self, tmp_path: Path
+    ) -> None:
+        from monkeybot.core.tools.fs_isolation import (
+            BASE_PROCESS_CAPABILITY,
+            _seatbelt_jail_profile,
+        )
+
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        workspace.mkdir(parents=True)
+        roots = JailRoots(deny=(home,), read_write=(workspace,))
+        probe = (
+            "from multiprocessing import shared_memory; "
+            "shm = shared_memory.SharedMemory(create=True, size=16); "
+            "shm.close(); shm.unlink(); print('OK')"
+        )
+        ok = self._run(roots, [sys.executable, "-c", probe], cwd=workspace)
+        assert ok.returncode == 0, ok.stderr
+        assert "OK" in ok.stdout
+
+        restricted_profile = _seatbelt_jail_profile(roots, capabilities=(BASE_PROCESS_CAPABILITY,))
+        denied = subprocess.run(
+            ["sandbox-exec", "-p", restricted_profile, sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(workspace),
+        )
+        assert denied.returncode != 0
+
+    def test_sysv_semaphore_allowed_under_jail(self, tmp_path: Path) -> None:
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        workspace.mkdir(parents=True)
+        roots = JailRoots(deny=(home,), read_write=(workspace,))
+        probe = (
+            "import ctypes, os; "
+            "libc = ctypes.CDLL(None); "
+            "sid = libc.semget(0, 1, 0o1000 | 0o600); "
+            "assert sid >= 0, sid; "
+            "assert libc.semctl(sid, 0, 0) == 0; "
+            "print('OK')"
+        )
+        proc = self._run(roots, [sys.executable, "-c", probe], cwd=workspace)
+        assert proc.returncode == 0, proc.stderr
+        assert "OK" in proc.stdout
+
 
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"),
@@ -915,6 +965,8 @@ class TestLinuxJailBootstrap:
         reset_isolation_support_cache()
         support = isolation_support()
         if support.mechanism != "namespace":
+            if os.environ.get("MONKEYBOT_REQUIRE_LINUX_NS") == "1":
+                pytest.fail(f"Linux namespace jail required but unavailable: {support.detail}")
             pytest.skip(support.detail)
 
     def _run(
@@ -966,3 +1018,45 @@ class TestLinuxJailBootstrap:
 
         assert proc.returncode != 0
         assert not (outside / "pwned.txt").exists()
+
+    def test_read_only_root_allows_read_and_denies_write(self, tmp_path):
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        ro = home / "ro"
+        workspace.mkdir(parents=True)
+        ro.mkdir(parents=True)
+        (ro / "data.txt").write_text("READ-ONLY", encoding="utf-8")
+
+        roots = JailRoots(deny=(home,), read_write=(workspace,), read_only=(ro,))
+        read_proc = self._run(roots, ["/bin/cat", str(ro / "data.txt")], cwd=workspace)
+        assert read_proc.returncode == 0
+        assert "READ-ONLY" in read_proc.stdout
+        write_proc = self._run(
+            roots, ["/bin/bash", "-c", f"echo nope > {ro}/bad.txt"], cwd=workspace
+        )
+        assert write_proc.returncode != 0
+
+    def test_always_deny_nested_under_read_write_is_blocked(self, tmp_path):
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        secret_dir = workspace / "creds"
+        secret_dir.mkdir(parents=True)
+        (secret_dir / "key.txt").write_text("TOP-SECRET", encoding="utf-8")
+
+        roots = JailRoots(deny=(home,), read_write=(workspace,), always_deny=(secret_dir,))
+        proc = self._run(roots, ["/bin/cat", str(secret_dir / "key.txt")], cwd=workspace)
+        assert proc.returncode != 0
+        assert "TOP-SECRET" not in proc.stdout
+
+    def test_deny_nested_under_shared_write_is_re_denied(self, tmp_path):
+        shared = tmp_path / "shared"
+        hidden = shared / "palace"
+        workspace = tmp_path / "ws"
+        hidden.mkdir(parents=True)
+        workspace.mkdir(parents=True)
+        (hidden / "mem.txt").write_text("PRIVATE-MEM", encoding="utf-8")
+
+        roots = JailRoots(deny=(hidden,), read_write=(workspace,), shared_write=(shared,))
+        proc = self._run(roots, ["/bin/cat", str(hidden / "mem.txt")], cwd=workspace)
+        assert proc.returncode != 0
+        assert "PRIVATE-MEM" not in proc.stdout

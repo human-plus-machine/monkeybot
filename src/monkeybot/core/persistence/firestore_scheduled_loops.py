@@ -197,12 +197,20 @@ class FirestoreScheduledLoopStore:
                 rows.append(row)
         return rows
 
+    async def backfill_missing_kind(self) -> int:
+        updated = 0
+        async for doc in self._client.collection(self._collection).stream():
+            data = doc.to_dict() or {}
+            if not data.get("kind"):
+                await doc.reference.update({"kind": KIND_LOOP})
+                updated += 1
+        return updated
+
     async def list_kind(self, kind: str) -> list[ScheduledLoopRow]:
-        if _validated_kind(kind) == KIND_LOOP:
-            return [row for row in await self.list_all() if row.kind == KIND_LOOP]
+        validated = _validated_kind(kind)
         rows: list[ScheduledLoopRow] = []
         query = self._client.collection(self._collection).where(
-            filter=FieldFilter("kind", "==", kind)
+            filter=FieldFilter("kind", "==", validated)
         )
         async for doc in query.stream():
             row = self._try_doc_to_row(doc.id, doc.to_dict() or {})
@@ -218,16 +226,11 @@ class FirestoreScheduledLoopStore:
         kind: str,
         statuses: Collection[str],
     ) -> ScheduledLoopRow | None:
+        validated = _validated_kind(kind)
         wanted = {str(status) for status in statuses}
-        if _validated_kind(kind) == KIND_LOOP:
-            rows = await self.list_kind(KIND_LOOP)
-            return next(
-                (row for row in rows if row.session_id == session_id and row.status in wanted),
-                None,
-            )
         query = (
             self._client.collection(self._collection)
-            .where(filter=FieldFilter("kind", "==", kind))
+            .where(filter=FieldFilter("kind", "==", validated))
             .where(filter=FieldFilter("session_id", "==", session_id))
         )
         async for doc in query.stream():
