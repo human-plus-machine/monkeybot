@@ -2542,7 +2542,7 @@ wheels = [
 
 [[package]]
 name = "monkeybot"
-version = "3.21.2"
+version = "3.22.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiosqlite" },
@@ -2783,7 +2783,7 @@ dev = [
 
 [[package]]
 name = "monkeybot-browser-mcp"
-version = "0.8.3"
+version = "0.8.4"
 source = { editable = "integrations/browser-mcp" }
 dependencies = [
     { name = "browser-harness" },
@@ -2809,7 +2809,7 @@ dev = [{ name = "pytest", specifier = ">=8.0.0" }]
 
 [[package]]
 name = "monkeybot-cli"
-version = "0.16.3"
+version = "0.16.4"
 source = { editable = "cli" }
 dependencies = [
     { name = "httpx" },

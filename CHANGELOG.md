@@ -6,6 +6,47 @@ the project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [core v3.22.0] - 2027-01-01
+
+#### Added
+
+- Add generic MCP Apps protocol extension (`core/mcp/ui_ext.py`) and SSE gateway proxy routes (`gateway/sse/mcp_app_routes.py`) for interactive MCP tool UIs.
+
+#### Changed
+
+- Upgrade upstream SDK dependencies and resolve Gemini Live/DeepEval workarounds, and remove legacy shims, dead aliases, import cycles, and tech-debt workarounds across core, gateway, memory, persistence, tools, and verifier subsystems.
+- Improve realtime persistence with parallel batching, structured media wire rows, and unique `row_id` invariants.
+- Remove non-directive code comments and non-runtime docstrings across the codebase with a zero-comment ratchet (`scripts/check_comments.py`).
+
+#### Fixed
+
+- Advance swarm read cursors on wake delivery and inline external worker catch-up (`core/swarm/runtime.py`).
+- Filter leading whitespace deltas, return branch snapshots, and bound cancel waits in the SSE gateway.
+- Harden path safety, sandbox sessions, memory writer/outbox handling, and Firestore/Postgres/SQLite persistence correctness.
+
+## [browser v0.8.4] - 2027-01-01
+
+#### Changed
+
+- Register async MCP tools directly and drop legacy IPC chunking across browser MCP tools (`browser_mcp/app.py`, `dom_indexing.py`, `tabs.py`).
+- Bump `browser-harness>=0.1.16` and remove Pillow version overrides.
+- Remove legacy chat-scope workarounds, non-directive comments, and non-runtime docstrings.
+
+#### Fixed
+
+- Harden tab control, login handling, and backend correctness across browser MCP tools.
+
+## [cli v0.16.4] - 2027-01-01
+
+#### Changed
+
+- Remove Pillow version overrides (`overrides.txt`) following `browser-harness>=0.1.16`, upgrade upstream SDK lockfiles, and remove legacy shims and non-directive comments.
+- Refactor `runtime_python.py` and process-tree lifecycle management (`process_tree.py`) for cleaner subprocess and gateway handling.
+
+#### Fixed
+
+- Harden local shell, chat, migrate, and realtime gateway/talk UI edge cases.
+
 ## [core v3.21.2] - 2026-12-30
 
 #### Added
