@@ -117,6 +117,21 @@ def _visible_channels_for(member: SwarmMember | None) -> tuple[str, ...] | None:
     return member.channels
 
 
+def _format_inline_catchup_wake(matching: list[BoardMessage]) -> str:
+    if len(matching) == 1:
+        msg = matching[0]
+        return (
+            f"{SWARM_WAKE_PREFIX}\n"
+            f"New board post #{msg.seq} in #{msg.channel} from `{msg.sender}`:\n{msg.text}"
+        )
+    blocks = [f"Post #{m.seq} in #{m.channel} from `{m.sender}`:\n{m.text}" for m in matching]
+    joined = "\n\n---\n\n".join(blocks)
+    return (
+        f"{SWARM_WAKE_PREFIX}\n"
+        f"New board posts received while you were working ({len(matching)} total):\n\n{joined}"
+    )
+
+
 class SwarmRuntime:
     def __init__(
         self,
@@ -419,17 +434,19 @@ class SwarmRuntime:
             else None,
         }
 
-    async def _dispatch_wake(self, swarm: SwarmRecord, member: SwarmMember, wake_text: str) -> None:
+    async def _dispatch_wake(self, swarm: SwarmRecord, member: SwarmMember, wake_text: str) -> bool:
         if member.agent_kind == "native":
-            if self._wake_session is not None:
-                await self._wake_session(swarm, member, wake_text)
-            return
+            if self._wake_session is None:
+                return False
+            await self._wake_session(swarm, member, wake_text)
+            return True
         if self._wake_external_member is None:
-            return
+            return False
         members = await self._store.list_members(swarm.swarm_id)
         live_members = [m for m in members if m.state != "killed"]
         head = await self._store.head_seq(swarm.swarm_id)
         await self._wake_external_member(swarm, member, wake_text, live_members, head)
+        return True
 
     async def status_table(self, swarm_id: str) -> dict[str, Any]:
         members = await self._store.list_members(swarm_id)
@@ -1013,7 +1030,9 @@ class SwarmRuntime:
                 f"{SWARM_WAKE_PREFIX}\n"
                 f"New board post #{msg.seq} in #{msg.channel} from `{msg.sender}`:\n{msg.text}"
             )
-            await self._dispatch_wake(swarm, member, wake_text)
+            dispatched = await self._dispatch_wake(swarm, member, wake_text)
+            if dispatched:
+                await self._store.mark_read(swarm.swarm_id, member.name, msg.seq)
 
     async def read_board(
         self,
@@ -1145,26 +1164,33 @@ class SwarmRuntime:
         swarm = await self._store.get_swarm(swarm_id)
         if swarm is None:
             return
+        fresh = await self._store.get_member(swarm_id, member_name)
+        if fresh is None or fresh.state != "waiting":
+            return
         unseen = await self._store.read_messages(
             swarm_id,
-            since=max(member.last_read_seq, member.parked_since),
+            since=max(fresh.last_read_seq, fresh.parked_since),
             channel="*",
             limit=50,
         )
         matching = [
             m
             for m in unseen
-            if _message_matches_member_filter(
-                updated or member, m, mentions_only=member.parked_mentions_only
-            )
+            if _message_matches_member_filter(fresh, m, mentions_only=fresh.parked_mentions_only)
         ]
         if matching:
             latest = matching[-1]
-            wake_text = (
-                f"{SWARM_WAKE_PREFIX}\n"
-                f"You received {len(matching)} new board post(s) while working (latest #{latest.seq} in #{latest.channel}). Call `read_board(since={member.last_read_seq})`."
-            )
-            await self._dispatch_wake(swarm, updated or member, wake_text)
+            if fresh.agent_kind != "native":
+                wake_text = _format_inline_catchup_wake(matching)
+                dispatched = await self._dispatch_wake(swarm, fresh, wake_text)
+                if dispatched:
+                    await self._store.mark_read(swarm_id, member_name, latest.seq)
+            else:
+                wake_text = (
+                    f"{SWARM_WAKE_PREFIX}\n"
+                    f"You received {len(matching)} new board post(s) while working (latest #{latest.seq} in #{latest.channel}). Call `read_board(since={fresh.last_read_seq})`."
+                )
+                await self._dispatch_wake(swarm, fresh, wake_text)
 
     async def handle_external_turn_event(
         self,
