@@ -5,7 +5,12 @@ import sys
 import threading
 from pathlib import Path
 
-from monkeybot_cli.process_tree import IS_WINDOWS, kill_process_tree, popen_kwargs_for_platform
+from monkeybot_cli.process_tree import (
+    IS_WINDOWS,
+    assign_process_to_job,
+    kill_process_tree,
+    popen_kwargs_for_platform,
+)
 
 _MAX_CAPTURE_CHARS = 100_000
 _READ_CHUNK = 4_096
@@ -32,6 +37,7 @@ def run_local_shell(command: str, cwd: Path, *, timeout: float = 120.0) -> tuple
         text=True,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
     assert proc.stdout is not None
 
     chunks: list[str] = []

@@ -27,29 +27,44 @@ def path_contained_under(root: Path, candidate: Path) -> Path | None:
     return candidate
 
 
-def is_legacy_path_component_safe(name: str) -> bool:
-    without_globs = name.translate(str.maketrans("", "", GLOB_METACHARACTERS))
-    if without_globs in _RESERVED_PATH_COMPONENTS:
-        return False
-    return not _INVALID_PATH_COMPONENT_RE.search(without_globs)
-
-
-def resolve_legacy_or_sanitized_dir(parent: Path, name: str) -> Path:
+def resolve_sanitized_dir(parent: Path, name: str) -> Path:
     root = parent.resolve()
     safe = sanitize_path_component(name)
     sanitized = root / safe
-    if safe != name and is_legacy_path_component_safe(name):
-        legacy = root / name
-        if legacy.exists() and not sanitized.exists():
-            contained = path_contained_under(root, legacy)
-            if contained is not None:
-                return contained
     contained = path_contained_under(root, sanitized)
     if contained is not None:
         return contained
     fallback = root / "_"
     contained_fallback = path_contained_under(root, fallback)
     return contained_fallback if contained_fallback is not None else sanitized
+
+
+def migrate_legacy_session_dirs(agent_root: Path) -> int:
+    migrated = 0
+    for rel in (
+        Path(".monkeybot") / "attachments",
+        Path(".monkeybot") / "spill",
+        Path("data") / "transcripts",
+        Path("transcripts"),
+    ):
+        base = agent_root / rel
+        if not base.is_dir():
+            continue
+        for entry in sorted(base.iterdir()):
+            if not entry.is_dir():
+                continue
+            name = entry.name
+            safe = sanitize_path_component(name)
+            if safe == name:
+                continue
+            if not any(ch in name for ch in GLOB_METACHARACTERS):
+                continue
+            target = base / safe
+            if target.exists() or path_contained_under(base, target) is None:
+                continue
+            entry.rename(target)
+            migrated += 1
+    return migrated
 
 
 def validate_session_id_component(value: str) -> str:
@@ -63,9 +78,9 @@ def validate_session_id_component(value: str) -> str:
 __all__ = [
     "GLOB_METACHARACTERS",
     "SESSION_ID_RE",
-    "is_legacy_path_component_safe",
+    "migrate_legacy_session_dirs",
     "path_contained_under",
-    "resolve_legacy_or_sanitized_dir",
+    "resolve_sanitized_dir",
     "sanitize_path_component",
     "validate_session_id_component",
 ]

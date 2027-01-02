@@ -158,14 +158,9 @@ async def test_hung_embedder_rows_stay_pending(db_url: str, tmp_path: Path) -> N
 
 
 @pytest.mark.case("T1-MEM-03")
-def test_object_store_uri_falls_back_and_palace_path_raises(tmp_path: Path) -> None:
+def test_object_store_uri_raises_on_layout_and_palace_path(tmp_path: Path) -> None:
     for raw in ("gcs://bucket/mem", "s3://bucket/mem"):
-        uri = resolve_memory_storage_uri(raw, tmp_path)
-        assert uri.startswith("local://")
-        assert "gcs://" not in uri
-        assert "s3://" not in uri
-        local = Path(uri.removeprefix("local://"))
-        assert local.is_absolute()
-        assert tmp_path == local or tmp_path in local.parents
+        with pytest.raises(ValueError, match="unsupported memory URI"):
+            resolve_memory_storage_uri(raw, tmp_path)
         with pytest.raises(ValueError):
             palace_path_from_uri(raw)

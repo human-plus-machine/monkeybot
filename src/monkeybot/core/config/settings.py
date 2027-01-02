@@ -113,6 +113,8 @@ class SubagentConfig:
     model: str | None = None
     vertex_location: str | None = None
     tool_scope: ToolScope = ALL_TOOLS
+    timeout_sec: float | None = None
+    idle_timeout_sec: float | None = None
 
 
 @dataclass(frozen=True)
@@ -122,6 +124,23 @@ class SubagentSettings:
     vertex_google_search: bool = False
     max_background: int = 4
     lease_ms: int = 60_000
+    idle_timeout_sec: float | None = None
+
+
+def resolve_subagent_timeouts(
+    settings: SubagentSettings, persona: SubagentConfig | None
+) -> tuple[float, float | None]:
+    timeout = (
+        persona.timeout_sec
+        if persona is not None and persona.timeout_sec is not None
+        else settings.timeout_sec
+    )
+    idle_timeout = (
+        persona.idle_timeout_sec
+        if persona is not None and persona.idle_timeout_sec is not None
+        else settings.idle_timeout_sec
+    )
+    return timeout, idle_timeout
 
 
 _DEFAULT_SUBAGENT_SETTINGS = SubagentSettings()
@@ -640,6 +659,17 @@ def get_provider_config(
     )
 
 
+def _parse_optional_timeout(raw: Any, field_name: str) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ConfigError(f"{field_name} must be a number, got {raw!r}")
+    value = float(raw)
+    if not math.isfinite(value) or value < 1.0:
+        raise ConfigError(f"{field_name} must be a finite number >= 1, got {raw!r}")
+    return value
+
+
 def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
     if not raw_entries or not isinstance(raw_entries, list):
         return []
@@ -660,15 +690,24 @@ def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
         if agent_md is not None and not isinstance(agent_md, str):
             logger.warning("Skipping subagent %s: agent_md must be a string", entry.get("name"))
             continue
+        name = entry["name"]
         tool_scope = parse_tool_scope(
             entry.get("tools"),
-            field_path=f"subagents.personas[{entry['name']!r}].tools",
+            field_path=f"subagents.personas[{name!r}].tools",
             forbid_tools=("task",),
             error_cls=ConfigError,
         )
+        timeout_sec = _parse_optional_timeout(
+            entry.get("timeout_sec"),
+            f"subagents.personas[{name!r}].timeout_sec",
+        )
+        idle_timeout_sec = _parse_optional_timeout(
+            entry.get("idle_timeout_sec"),
+            f"subagents.personas[{name!r}].idle_timeout_sec",
+        )
         configs.append(
             SubagentConfig(
-                name=entry["name"],
+                name=name,
                 description=entry["description"],
                 skills=skills,
                 agent_md=agent_md.strip()
@@ -677,6 +716,8 @@ def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
                 model=entry.get("model"),
                 vertex_location=vloc,
                 tool_scope=tool_scope,
+                timeout_sec=timeout_sec,
+                idle_timeout_sec=idle_timeout_sec,
             )
         )
     return configs
@@ -755,12 +796,18 @@ def subagent_settings_from_section(section: dict[str, Any]) -> SubagentSettings:
             raise ConfigError(f"subagents.lease_ms must be an integer, got {raw_lease!r}")
         lease_ms = max(1000, raw_lease)
 
+    idle_timeout_sec = _parse_optional_timeout(
+        section.get("idle_timeout_sec"),
+        "subagents.idle_timeout_sec",
+    )
+
     return SubagentSettings(
         timeout_sec=timeout,
         max_turns=max_turns,
         vertex_google_search=vertex,
         max_background=max_background,
         lease_ms=lease_ms,
+        idle_timeout_sec=idle_timeout_sec,
     )
 
 

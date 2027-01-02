@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from monkeybot.core.config.settings import ConfigError, normalize_model_provider
@@ -7,6 +8,7 @@ from monkeybot.providers.model_capabilities import REALTIME_SUPPORTED_PROVIDERS,
 from monkeybot.providers.pricing import parse_pricing_section
 
 SUPPORTED_MEMORY_BACKENDS = frozenset({"local", "gcs", "drive"})
+DEFAULT_OTLP_EXPORT_BATCH_SIZE = 8
 SUPPORTED_PALACE_BACKENDS = frozenset({"chroma"})
 SUPPORTED_SECRETS_PROVIDERS = frozenset({"env", "gcp_secret_manager"})
 SUPPORTED_MODEL_PROVIDERS = frozenset(
@@ -48,7 +50,31 @@ SUPPORTED_REALTIME_AUDIO_FORMATS = frozenset(
 )
 
 
+def parse_otlp_export_batch_size(raw: str | None) -> int:
+    if raw is None or not raw.strip():
+        return DEFAULT_OTLP_EXPORT_BATCH_SIZE
+    try:
+        size = int(raw.strip())
+    except ValueError as exc:
+        raise ValueError(
+            f"OTEL_BSP_MAX_EXPORT_BATCH_SIZE={raw!r} is not a positive integer"
+        ) from exc
+    if size <= 0:
+        raise ValueError(f"OTEL_BSP_MAX_EXPORT_BATCH_SIZE={raw!r} is not a positive integer")
+    return size
+
+
+def validate_observability_env(env: Mapping[str, str]) -> None:
+    if "OTEL_BSP_MAX_EXPORT_BATCH_SIZE" not in env:
+        return
+    try:
+        parse_otlp_export_batch_size(env.get("OTEL_BSP_MAX_EXPORT_BATCH_SIZE"))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from exc
+
+
 def validate_provider_env(config: dict[str, str]) -> None:
+    validate_observability_env(config)
     memory_backend = config.get("MEMORY_BACKEND", "local")
     if memory_backend not in SUPPORTED_MEMORY_BACKENDS:
         supported = ", ".join(sorted(SUPPORTED_MEMORY_BACKENDS))
@@ -294,8 +320,15 @@ def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | No
     paths = doc.get("paths") if isinstance(doc.get("paths"), dict) else {}
     if isinstance(paths, dict):
         memory_uri = str(paths.get("memory_storage_uri", ""))
-    if memory_uri.startswith("gcs://"):
-        flat["MEMORY_BACKEND"] = "gcs"
+    if memory_uri:
+        from monkeybot.core.memory.uri import object_store_memory_scheme
+
+        remote = object_store_memory_scheme(memory_uri)
+        if remote:
+            raise ConfigError(
+                f"paths.memory_storage_uri {memory_uri!r} uses unsupported scheme {remote}; "
+                "use local://"
+            )
     gcp = doc.get("gcp") if isinstance(doc.get("gcp"), dict) else {}
     if isinstance(gcp, dict) and gcp.get("project_id"):
         flat["GCP_PROJECT_ID"] = str(gcp["project_id"])
@@ -307,6 +340,7 @@ def validate_monkeybot_yaml_doc(doc: dict[str, Any], *, env: dict[str, str] | No
     ):
         if key in env and env[key]:
             flat[key] = env[key]
+    validate_observability_env(env)
     validate_provider_env(flat)
 
     from monkeybot.core.config.runtime_env import (

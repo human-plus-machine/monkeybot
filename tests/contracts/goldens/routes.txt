@@ -44,6 +44,7 @@ HEAD /docs/oauth2-redirect
 HEAD /openapi.json
 HEAD /redoc
 POST /admin/config/reload
+POST /admin/memory/drain
 POST /api/chat-title
 POST /api/warm-prefix
 POST /goals/{goal_id}/pause

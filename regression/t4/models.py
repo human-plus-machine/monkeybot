@@ -23,7 +23,7 @@ class Scenario(BaseModel):
     tags: list[str] = Field(default_factory=list)
     messages: list[str] = Field(default_factory=list)
     sessions: list[list[str]] | None = None
-    session_pause_sec: float = 5.0
+    session_pause_sec: float = 0.0
     assertions: dict[str, Any] = Field(default_factory=dict)
     workspace_fixture: str | None = None
     workspace_overlays: list[str] = Field(default_factory=list)

@@ -324,12 +324,16 @@ def test_cross_session_opens_two_sessions() -> None:
     from regression.t4 import runner as runner_mod
 
     session_post_count = {"n": 0}
+    drain_post_count = {"n": 0}
     orig_client_cls = httpx.AsyncClient
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/sessions" and request.method == "POST":
             session_post_count["n"] += 1
             return httpx.Response(200, json={"session_id": f"sess-{session_post_count['n']}"})
+        if request.url.path == "/admin/memory/drain" and request.method == "POST":
+            drain_post_count["n"] += 1
+            return httpx.Response(200, json={"status": "disabled", "flushed": 0, "pending": 0})
         if request.url.path.endswith("/reply"):
             return httpx.Response(200, json={"ok": True})
         if request.url.path.endswith("/events"):
@@ -360,6 +364,38 @@ def test_cross_session_opens_two_sessions() -> None:
 
     assert len(turns) == 2
     assert session_post_count["n"] == 2
+    assert drain_post_count["n"] == 1
+
+
+def test_collect_turn_output_times_out_despite_sse_keepalives() -> None:
+    from regression.t4.runner import _collect_turn_output
+
+    class _PingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            i = 0
+            while True:
+                i += 1
+                yield f": ping {i}\n\n".encode()
+                await asyncio.sleep(0.05)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/reply"):
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(
+            200,
+            stream=_PingStream(),
+            headers={"content-type": "text/event-stream"},
+        )
+
+    async def _run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await _collect_turn_output(
+                client, "http://fake-agent", "s1", "r1", "hi", timeout_sec=0.2
+            )
+
+    _, error = asyncio.run(_run())
+    assert error is not None
+    assert "timed out" in error
 
 
 def test_path_args_matches_core_tool_aliases() -> None:

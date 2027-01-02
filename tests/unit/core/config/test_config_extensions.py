@@ -834,6 +834,49 @@ class TestSubagentSettings:
         assert configs[0].name == "researcher"
         assert configs[0].agent_md == "./agents/researcher.md"
 
+    def test_persona_timeout_overrides_and_idle_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.config.settings import resolve_subagent_timeouts
+
+        monkeypatch.chdir(tmp_path)
+        self._write_config(
+            tmp_path,
+            "subagents:\n"
+            "  timeout_sec: 120\n"
+            "  idle_timeout_sec: 30\n"
+            "  personas:\n"
+            "    - name: fast\n"
+            "      description: Fast.\n"
+            "      timeout_sec: 45\n"
+            "      idle_timeout_sec: 10\n"
+            "    - name: inherit\n"
+            "      description: Inherit.\n",
+        )
+        settings = get_subagent_settings()
+        assert settings.idle_timeout_sec == 30.0
+        configs = {c.name: c for c in get_subagent_configs()}
+        assert resolve_subagent_timeouts(settings, configs["fast"]) == (45.0, 10.0)
+        assert resolve_subagent_timeouts(settings, configs["inherit"]) == (120.0, 30.0)
+
+    def test_invalid_idle_timeout_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        self._write_config(tmp_path, "subagents:\n  idle_timeout_sec: 0\n")
+        with pytest.raises(ConfigError, match="idle_timeout_sec"):
+            get_subagent_settings()
+
+    def test_invalid_otlp_export_batch_size_rejected_by_validation(self) -> None:
+        from monkeybot.core.config.validation import validate_monkeybot_yaml_doc
+
+        doc = {"model": {"provider": "gemini", "name": "test"}}
+        with pytest.raises(ConfigError, match="OTEL_BSP_MAX_EXPORT_BATCH_SIZE"):
+            validate_monkeybot_yaml_doc(doc, env={"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "0"})
+        with pytest.raises(ConfigError, match="OTEL_BSP_MAX_EXPORT_BATCH_SIZE"):
+            validate_monkeybot_yaml_doc(doc, env={"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "nope"})
+        validate_monkeybot_yaml_doc(doc, env={"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "16"})
+
     def test_top_level_agent_md_rejected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

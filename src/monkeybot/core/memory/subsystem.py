@@ -383,6 +383,19 @@ class MemorySubsystem:
             return 0
         return await self._writer.drain(timeout_s=timeout_s)
 
+    async def total_outbox_count(self) -> int:
+        store = self._outbox
+        if store is None:
+            return 0
+        return await store.total_count()
+
+    async def pending_outbox_count(self) -> int:
+        store = self._outbox
+        if store is None:
+            return 0
+        count, _ = await store.pending_depth(agent_id=self._agent_id)
+        return count
+
     async def close(self) -> None:
         task = self._warm_task
         self._warm_task = None

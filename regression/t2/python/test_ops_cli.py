@@ -217,7 +217,6 @@ async def test_cli_chat_prints_scripted_gateway_reply(tmp_path: Path) -> None:
                 "MONKEYBOT_CONFIG": str(config_dir / "monkeybot.yaml"),
                 "MONKEYBOT_AGENT_ROOT": str(root),
                 "DB_URL": "sqlite:///data/monkeybot.db",
-                "MONKEYBOT_FAKE_PROVIDER_SCRIPT": str(script_path),
                 "AGENT_MD": str(config_dir / "AGENT.md"),
                 "MCP_CONFIG": str(config_dir / "mcp.json"),
                 "SKILLS_PATH": str(root / "skills"),
@@ -227,7 +226,9 @@ async def test_cli_chat_prints_scripted_gateway_reply(tmp_path: Path) -> None:
         )
         previous = _push_env(updates, _DROP)
         reset_runtime_env_state_for_tests()
-        app = create_app()
+        from monkeybot.core.testing.mocks_provider import load_scripted_provider
+
+        app = create_app(provider_override=load_scripted_provider(script_path))
         port = _free_port()
         config = uvicorn.Config(
             app,

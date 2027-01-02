@@ -11,8 +11,7 @@ config:
   env:
     MCP_CONFIG: regression/fixtures/configs/mcp.autoconnect.json
     MONKEYBOT_SUBAGENT_SCRIPT: "{repo_root}/src/monkeybot/core/subagents/subagent_worker.py"
-    MONKEYBOT_CONFIG: "{repo_root}/regression/fixtures/configs/agent.base.yaml"
-    MONKEYBOT_FAKE_PROVIDER_SCRIPT: "{repo_root}/regression/t2/loop/scenarios/mcp/child_calls_fixture.yml"
+    MONKEYBOT_CONFIG: "{repo_root}/regression/fixtures/configs/child_calls_fixture.yaml"
     AGENT_MD: "{repo_root}/regression/t4/agent/monkeybot_config/AGENT.md"
     DB_URL: "sqlite:///{workspace}/child.db"
 steps:

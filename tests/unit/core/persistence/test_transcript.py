@@ -212,14 +212,15 @@ async def test_transcript_path_sanitizes_session_id(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_transcript_reuses_legacy_glob_session_dir(tmp_path: Path) -> None:
+async def test_transcript_uses_sanitized_session_dir_only(tmp_path: Path) -> None:
     transcripts = tmp_path / ".monkeybot" / "transcripts"
     legacy = transcripts / "20260101T000000Z_sess*1"
     legacy.mkdir(parents=True)
     (legacy / "transcript.ndjson").write_text("{}\n", encoding="utf-8")
 
     writer = TranscriptWriter("sess*1", workspace_root=tmp_path)
-    assert writer.session_dir == legacy
+    assert writer.session_dir != legacy
+    assert writer.session_dir.name.endswith("_sess_1")
 
 
 @pytest.mark.asyncio

@@ -833,18 +833,22 @@ class MCPClient:
     async def _release_held_session(self, stop: asyncio.Event, task: asyncio.Task[None]) -> None:
         stop.set()
         task.cancel()
-        current = asyncio.current_task()
-        if current is None:
-            return
-        if current.uncancel() > 0:
-            while current.cancelling():
-                current.uncancel()
-        try:
-            await task
-        except (asyncio.CancelledError, Exception):
-            logger.debug("mcp session owner ended during cancellation", exc_info=True)
-        finally:
-            current.cancel()
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if task.done():
+                    break
+            except Exception:
+                logger.debug("mcp session owner ended during cancellation", exc_info=True)
+                break
+        if task.done() and not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.debug(
+                    "mcp session owner ended during cancellation (%s)",
+                    exc.__class__.__name__,
+                )
 
     async def _spawn_held_session(self, name: str, opener: _SessionOpener) -> _ServerRecord:
         loop = asyncio.get_running_loop()

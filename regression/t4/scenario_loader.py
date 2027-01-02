@@ -19,7 +19,7 @@ EVAL_ROOT = Path(__file__).resolve().parent
 SCENARIOS_ROOT = EVAL_ROOT / "scenarios"
 FIXTURES_ROOT = EVAL_ROOT.parent / "fixtures" / "workspaces"
 _AGENT_WORKSPACE = EVAL_ROOT / "agent" / "workspace"
-_DEFAULT_SESSION_PAUSE_SEC = 5.0
+_DEFAULT_SESSION_PAUSE_SEC = 0.0
 
 
 def parse_scenario_yaml(text: str, *, sid: str | None) -> Scenario:

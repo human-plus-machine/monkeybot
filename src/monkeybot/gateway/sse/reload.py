@@ -402,4 +402,29 @@ def build_admin_router() -> APIRouter:
             )
         return report
 
+    @router.post("/memory/drain")
+    async def post_memory_drain(
+        request: Request,
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        raw_timeout = (body or {}).get("timeout_sec", 10.0)
+        try:
+            timeout_sec = max(0.1, min(120.0, float(raw_timeout)))
+        except (TypeError, ValueError) as exc:
+            raise APIError(
+                422,
+                "INVALID_TIMEOUT",
+                f"timeout_sec must be a positive number, got {raw_timeout!r}",
+                uuid.uuid4().hex,
+            ) from exc
+        memory = getattr(request.app.state, "memory", None)
+        if memory is None:
+            rt = getattr(request.app.state, "gateway_runtime", None)
+            memory = getattr(rt, "memory", None) if rt is not None else None
+        if memory is None:
+            return {"status": "disabled", "flushed": 0, "pending": 0}
+        flushed = await memory.drain_writer(timeout_s=timeout_sec)
+        pending = await memory.pending_outbox_count()
+        return {"status": "ok", "flushed": flushed, "pending": pending}
+
     return router

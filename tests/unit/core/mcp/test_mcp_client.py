@@ -1554,6 +1554,35 @@ async def test_cancelled_connect_reaps_stdio_child(tmp_path: Path) -> None:
     pytest.fail(f"slow server still running after cancelled connect: {spawned}")
 
 
+@pytest.mark.asyncio
+async def test_release_held_session_does_not_corrupt_cancelling_count() -> None:
+    client = MCPClient()
+    stop = asyncio.Event()
+    cleanup_done = asyncio.Event()
+
+    async def _owner() -> None:
+        try:
+            await stop.wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)
+            cleanup_done.set()
+            raise
+
+    owner_task = asyncio.create_task(_owner(), name="mcp-session-shield-test")
+    await asyncio.sleep(0)
+
+    async def _caller() -> None:
+        await client._release_held_session(stop, owner_task)
+
+    caller = asyncio.create_task(_caller())
+    await asyncio.sleep(0.01)
+    caller.cancel()
+    await caller
+    assert cleanup_done.is_set()
+    assert owner_task.done()
+    assert caller.cancelling() == 1
+
+
 def test_listing_schema_key_order_does_not_change_the_bytes() -> None:
     reordered = {
         "type": "object",

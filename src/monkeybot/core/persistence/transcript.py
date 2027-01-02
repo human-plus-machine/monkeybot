@@ -13,7 +13,6 @@ from typing import Any
 from monkeybot.core.config.store import current_env
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.path_safety import (
-    is_legacy_path_component_safe,
     path_contained_under,
     sanitize_path_component,
 )
@@ -94,15 +93,9 @@ def _find_existing_session_dir(transcripts_root: Path, session_id: str) -> Path 
     if not transcripts_root.is_dir():
         return None
     safe_id = sanitize_path_component(session_id)
-    suffixes = [f"_{safe_id}"]
-    if safe_id != session_id and is_legacy_path_component_safe(session_id):
-        suffixes.append(f"_{session_id}")
+    suffix = f"_{safe_id}"
     matches = sorted(
-        (
-            p
-            for p in transcripts_root.iterdir()
-            if p.is_dir() and any(p.name.endswith(sfx) for sfx in suffixes)
-        ),
+        (p for p in transcripts_root.iterdir() if p.is_dir() and p.name.endswith(suffix)),
         key=lambda p: p.name,
         reverse=True,
     )

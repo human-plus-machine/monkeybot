@@ -98,8 +98,6 @@ class ScriptedFakeProvider:
         return fake_provider_prompt_tokens(messages, tools)
 
 
-_SCRIPT_ENV = "MONKEYBOT_FAKE_PROVIDER_SCRIPT"
-
 _PROVIDER_EVENT_TYPES = (
     TextDelta,
     ThinkingDelta,
@@ -591,25 +589,13 @@ def load_scripted_provider(
     file = Path(path).expanduser()
     where = str(file)
     if not file.is_file():
-        raise FileNotFoundError(f"{_SCRIPT_ENV} file not found: {file}")
+        raise FileNotFoundError(f"fake provider script file not found: {file}")
     data = _load_document(file.read_text(encoding="utf-8"), suffix=file.suffix.lower(), where=where)
     return ScriptedProvider(
         _turns_from_document(data, where=where),
         name=name,
         supports_streaming=supports_streaming,
     )
-
-
-def scripted_provider_from_env(
-    *,
-    name: str = "fake",
-    supports_streaming: bool = True,
-) -> ScriptedProvider | None:
-    pinned = current_env_or_none(_SCRIPT_ENV)
-    path = pinned.strip() if pinned is not None else os.environ.get(_SCRIPT_ENV, "").strip()
-    if not path:
-        return None
-    return load_scripted_provider(path, name=name, supports_streaming=supports_streaming)
 
 
 __all__ = [
@@ -621,5 +607,4 @@ __all__ = [
     "ScriptedProviderExhaustedError",
     "fake_provider_prompt_tokens",
     "load_scripted_provider",
-    "scripted_provider_from_env",
 ]

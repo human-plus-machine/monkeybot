@@ -177,6 +177,7 @@ class ModelConfig:
     anthropic_vertex_project_id: str | None = None
     anthropic_vertex_region: str | None = None
     fake_provider_events: str | None = None
+    fake_provider_script: str | None = None
     reasoning_effort: str | None = None
 
 
@@ -401,7 +402,9 @@ def build_runtime_config(
         source_path=source_path,
         loaded_at=time.time(),
         model=_model_from_env(
-            env_values, fake_provider_events=_fake_provider_events_from_doc(merged)
+            env_values,
+            fake_provider_events=_fake_provider_events_from_doc(merged),
+            fake_provider_script=_fake_provider_script_from_doc(merged),
         ),
         paths=_paths_from_env(env_values, content),
         gateway=_gateway_from_env(
@@ -507,6 +510,9 @@ def diff_runtime_configs(old: RuntimeConfig, new: RuntimeConfig) -> ConfigDiff:
         changed_env.add(TOOLS_DENIED_PATTERNS_DIFF_KEY)
     if old.model.fake_provider_events != new.model.fake_provider_events:
         changed_content.add("fake_provider_events")
+        changed_env.add(FAKE_PROVIDER_EVENTS_DIFF_KEY)
+    if old.model.fake_provider_script != new.model.fake_provider_script:
+        changed_content.add("fake_provider_script")
         changed_env.add(FAKE_PROVIDER_EVENTS_DIFF_KEY)
     if old.tools.resume_thinking_budget != new.tools.resume_thinking_budget:
         changed_content.add("resume_thinking_budget")
@@ -761,7 +767,11 @@ def _snapshot_with_env(
         cfg,
         env_values=merged,
         digest=_digest_with_env(base_digest, merged),
-        model=_model_from_env(merged, fake_provider_events=cfg.model.fake_provider_events),
+        model=_model_from_env(
+            merged,
+            fake_provider_events=cfg.model.fake_provider_events,
+            fake_provider_script=cfg.model.fake_provider_script,
+        ),
         paths=_paths_from_env(merged, _paths_content(cfg.paths)),
         gateway=_gateway_from_env(
             merged,
@@ -799,7 +809,10 @@ def _apply_overlays(
 
 
 def _model_from_env(
-    env: Mapping[str, str], *, fake_provider_events: str | None = None
+    env: Mapping[str, str],
+    *,
+    fake_provider_events: str | None = None,
+    fake_provider_script: str | None = None,
 ) -> ModelConfig:
     return ModelConfig(
         provider=env.get("MODEL_PROVIDER"),
@@ -819,6 +832,7 @@ def _model_from_env(
         anthropic_vertex_project_id=env.get("ANTHROPIC_VERTEX_PROJECT_ID"),
         anthropic_vertex_region=env.get("ANTHROPIC_VERTEX_REGION"),
         fake_provider_events=fake_provider_events,
+        fake_provider_script=fake_provider_script,
         reasoning_effort=env.get("MODEL_REASONING_EFFORT"),
     )
 
@@ -887,6 +901,26 @@ def _fake_provider_events_from_doc(doc: Mapping[str, Any]) -> str | None:
     raw = section.get("events_json")
     if isinstance(raw, str):
         return raw
+    return None
+
+
+def resolve_fake_provider_script(cfg: RuntimeConfig | None) -> str:
+    if cfg is None or not cfg.model.fake_provider_script:
+        return ""
+    raw = cfg.model.fake_provider_script
+    path = Path(raw).expanduser()
+    if not path.is_absolute() and cfg.source_path is not None:
+        return str((cfg.source_path.parent / path).resolve())
+    return str(path)
+
+
+def _fake_provider_script_from_doc(doc: Mapping[str, Any]) -> str | None:
+    section = doc.get("fake_provider")
+    if not isinstance(section, dict) or "script" not in section:
+        return None
+    raw = section.get("script")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
     return None
 
 

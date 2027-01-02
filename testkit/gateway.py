@@ -150,10 +150,11 @@ async def open_gateway(
             drop = (*_DROP, "DB_URL")
         else:
             updates["DB_URL"] = "sqlite:///data/monkeybot.db"
-        updates["MONKEYBOT_FAKE_PROVIDER_SCRIPT"] = str(script_path)
         previous = _push_env(updates, drop)
         reset_runtime_env_state_for_tests()
-        app = create_app()
+        from monkeybot.core.testing.mocks_provider import load_scripted_provider
+
+        app = create_app(provider_override=load_scripted_provider(script_path))
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 123)),
             base_url="http://gateway.test",

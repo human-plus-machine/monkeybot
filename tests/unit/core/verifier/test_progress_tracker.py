@@ -258,24 +258,35 @@ def test_error_streak_emits_after_three() -> None:
     assert any("error_streak" in v.triggering_signals for v in verdicts)
 
 
-def test_budget_burn_and_no_progress_are_logged_not_emitted() -> None:
+def test_high_token_silent_tool_turns_do_not_emit_or_log_uncalibrated_signals(caplog) -> None:
     mailbox = _mailbox()
+    recorded: list[int] = []
+
+    class _JudgeStub:
+        def note_agent_tokens(self, thread_id: str, request_id: str, tokens: int) -> None:
+            recorded.append(tokens)
+
     tracker = ProgressTracker(
         mailbox,
         ledger_fn=lambda: None,
         config=VerifierTrackerConfig(enabled=True, min_turn_before_verdict=1),
+        judge=_JudgeStub(),  # type: ignore[arg-type]
     )
-    for _ in range(4):
-        tracker._observe_provider(
-            _payload(
-                event=HookEvent.AFTER_PROVIDER_RESPONSE,
-                inner_turn=4,
-                assistant_text="",
-                tool_requests=[{"name": "run_command"}],
-                usage={"input_tokens": 120_000, "output_tokens": 10},
+    with caplog.at_level("INFO"):
+        for _ in range(4):
+            tracker._observe_provider(
+                _payload(
+                    event=HookEvent.AFTER_PROVIDER_RESPONSE,
+                    inner_turn=4,
+                    assistant_text="",
+                    tool_requests=[{"name": "run_command"}],
+                    usage={"input_tokens": 120_000, "output_tokens": 10},
+                )
             )
-        )
     assert mailbox.take_ready("t1") == []
+    assert recorded == [120_010, 120_010, 120_010, 120_010]
+    assert "no_progress" not in caplog.text
+    assert "budget_burn" not in caplog.text
 
 
 @pytest.mark.asyncio

@@ -573,6 +573,57 @@ async def test_writer_stop_times_out_on_hung_embedder(db_url: str, tmp_path: Pat
 
 
 @pytest.mark.asyncio
+async def test_subprocess_upsert_client_terminates_hung_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sys
+
+    from monkeybot.core.memory.outbox import OutboxRow
+    from monkeybot.core.memory.palace import MemPalaceAdapter
+    from monkeybot.core.memory.writer import _SubprocessUpsertClient
+
+    hung_script = "import sys, time; sys.stdin.readline(); sys.stdin.readline(); time.sleep(60)"
+    palace = MemPalaceAdapter(tmp_path / "mp", agent_name="agent-a")
+    client = _SubprocessUpsertClient(palace)
+
+    real_exec = asyncio.create_subprocess_exec
+
+    async def _fake_exec(*args: object, **kwargs: object) -> asyncio.subprocess.Process:
+        return await real_exec(sys.executable, "-c", hung_script, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    row = OutboxRow(
+        id="r1",
+        agent_id="agent-a",
+        thread_id="t1",
+        turn_id="1",
+        message_id="m1",
+        role="user",
+        content="hi",
+        workspace_id="ws",
+        wing="w",
+        room="r",
+        created_at="2027-01-01T00:00:00Z",
+        status="processing",
+        attempts=0,
+        next_attempt_at=None,
+        last_error=None,
+        traceparent=None,
+        lease_owner="owner",
+        lease_expires_at=None,
+        palace_id="p1",
+    )
+    task = asyncio.create_task(client.upsert(row))
+    await asyncio.sleep(0.15)
+    proc = client._proc
+    assert proc is not None and proc.returncode is None
+    await client.terminate()
+    with pytest.raises((RuntimeError, asyncio.CancelledError)):
+        await asyncio.wait_for(task, timeout=2.0)
+    assert proc.returncode is not None
+
+
+@pytest.mark.asyncio
 async def test_history_append_receives_turn_and_message_ids() -> None:
     from monkeybot.core.llm.provider import Message
     from monkeybot.core.memory.ingest import persist_message

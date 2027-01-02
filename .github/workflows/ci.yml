@@ -40,6 +40,11 @@ jobs:
       - name: Pytest
         run: uv run pytest tests regression -m "t1 or t2 or t3" -q -n auto
 
+      - name: Linux mount-namespace jail verification
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          MONKEYBOT_REQUIRE_LINUX_NS=1 uv run pytest tests/unit/core/tools/test_fs_isolation.py -k "TestLinuxBootstrap or TestLinuxJailBootstrap" -v
+
       - name: CLI pytest
         working-directory: cli
         run: |
@@ -52,3 +57,37 @@ jobs:
           uv sync --dev
           # Root pytest.ini addopts load regression.plugin, which imports monkeybot.
           uv run pytest -q -o addopts= -p testkit.failure_ledger
+
+  opensandbox-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "latest"
+
+      - name: Sync sandbox extra
+        run: uv sync --extra sandbox
+
+      - name: Start pinned OpenSandbox server
+        run: |
+          docker run -d --name opensandbox-ci \
+            -p 18080:8080 \
+            -e OPENSANDBOX_INSECURE_SERVER=YES \
+            opensandbox/server:v1.0.22
+          for i in $(seq 1 30); do
+            if curl -sf http://127.0.0.1:18080/health >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs opensandbox-ci || true
+          exit 1
+
+      - name: Run OpenSandbox SDK & live integration tests
+        env:
+          OPENSANDBOX_LIVE_URL: http://127.0.0.1:18080
+        run: |
+          uv run pytest tests/unit/core/tools/test_sandbox_session.py -k test_real_opensandbox_models_accept_expected_kwargs -v
+          uv run pytest tests/integration/test_opensandbox_live.py -v

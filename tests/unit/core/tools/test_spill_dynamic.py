@@ -295,6 +295,43 @@ def test_hard_sliced_line_is_marked_and_omits_dead_next_offset(tmp_path: Path) -
     assert result["truncated"] is True
     assert "line cut at char budget" in result["content"]
     assert "next_offset" not in result
+    assert "next_char_offset" in result
+
+
+def test_char_offset_pages_entire_single_line(tmp_path: Path) -> None:
+    svc = WorkspaceFileService(tmp_path)
+    payload = "".join(f"[{i:04d}]" for i in range(120))
+    (tmp_path / "minified.txt").write_text(payload, encoding="utf-8")
+    chunks: list[str] = []
+    char_offset = 0
+    while True:
+        result = svc.read_file(
+            "minified.txt",
+            offset=1,
+            max_chars=120,
+            char_offset=char_offset,
+            apply_default_limit=False,
+        )
+        line = result["content"].split("|", 1)[1]
+        marker = " …[line cut at char budget]"
+        if line.endswith(marker):
+            line = line[: -len(marker)]
+        chunks.append(line)
+        if "next_char_offset" not in result:
+            assert result["truncated"] is False
+            break
+        assert result["next_char_offset"] > char_offset
+        char_offset = result["next_char_offset"]
+    assert "".join(chunks) == payload
+
+
+def test_char_offset_rejects_negative(tmp_path: Path) -> None:
+    from monkeybot.core.tools.workspace_service import WorkspaceError
+
+    svc = WorkspaceFileService(tmp_path)
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        svc.read_file("a.txt", char_offset=-1)
 
 
 def test_oversized_json_inlines_valid_json(tmp_path: Path) -> None:

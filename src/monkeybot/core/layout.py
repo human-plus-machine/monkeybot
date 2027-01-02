@@ -124,14 +124,9 @@ def resolve_memory_storage_uri(raw: str, agent_root: Path) -> str:
     value = raw.strip()
     remote = object_store_memory_scheme(value)
     if remote:
-        fallback = f"local://{resolve_agent_path(DEFAULT_LOCAL_MEMORY_RELPATH, agent_root)}"
-        _log.warning(
-            "unsupported memory URI %r (%s); falling back to %s",
-            value,
-            remote,
-            fallback,
+        raise ValueError(
+            f"unsupported memory URI {value!r}; MemPalace does not support {remote} (use local://)"
         )
-        return fallback
     scheme, _, rest = value.partition("://")
     local_path = rest if rest and scheme.lower() in {"local", "file"} else value
     return f"local://{resolve_agent_path(local_path or DEFAULT_LOCAL_MEMORY_RELPATH, agent_root)}"
@@ -271,22 +266,6 @@ def bootstrap_agent_layout(
     *, cwd: Path | None = None, config_path: Path | None = None
 ) -> AgentLayout:
     root = resolve_agent_root(cwd=cwd, config_path=config_path)
-
-    try:
-        from monkeybot.core.memory.migrate_layout import (
-            migrate_all_local_agent_memory_layouts,
-        )
-
-        migrate_all_local_agent_memory_layouts(include=root)
-    except Exception as exc:  # noqa: BLE001 — layout must still boot
-        _log.warning("Memory layout migrate skipped: %r", exc)
-
-    try:
-        from monkeybot.core.memory.migrate_embedding import migrate_all_agent_embeddings
-
-        migrate_all_agent_embeddings(include=root)
-    except Exception as exc:  # noqa: BLE001 — layout must still boot
-        _log.warning("Embedding model migrate skipped: %r", exc)
 
     env_file = root / ".env"
     if env_file.is_file():

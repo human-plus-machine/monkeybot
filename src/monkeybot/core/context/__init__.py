@@ -4,7 +4,7 @@ import asyncio
 import dataclasses
 import logging
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, overload, runtime_checkable
 
@@ -245,9 +245,38 @@ LOOPS_REGISTRY_MUTATING_TOOLS = frozenset(
 )
 
 
+_LOOPS_ADVERTISED_FLAG = "loops_advertised"
+
+
 @dataclass
 class LoopsToolRegistry:
     advertised: bool = False
+    _store: Any | None = field(default=None, repr=False, compare=False)
+    _by_session: dict[str, bool] = field(default_factory=dict, repr=False, compare=False)
+
+    def bind_store(self, store: Any | None) -> None:
+        self._store = store
+
+    async def is_advertised(self, session_id: str) -> bool:
+        if not session_id:
+            return self.advertised
+        if self._store is not None:
+            value = bool(await self._store.get_flag(session_id, _LOOPS_ADVERTISED_FLAG))
+            self._by_session[session_id] = value
+            return value
+        return self._by_session.get(session_id, self.advertised)
+
+    def is_advertised_cached(self, session_id: str) -> bool:
+        if not session_id:
+            return self.advertised
+        return self._by_session.get(session_id, self.advertised)
+
+    async def set_advertised(self, session_id: str, value: bool) -> None:
+        self.advertised = value
+        if session_id:
+            self._by_session[session_id] = value
+            if self._store is not None:
+                await self._store.set_flag(session_id, _LOOPS_ADVERTISED_FLAG, value)
 
 
 _MCP_SERVER_FILTER_SCHEMA: dict[str, object] = {
@@ -594,8 +623,16 @@ def _core_tool_defs(
                     f"prefer omitting limit (or >= {default_lines}) over many small reads. "
                     f"Pass a larger value when you need more of the file. Large reads are "
                     f"additionally bounded by a context-derived char budget; check "
-                    f"truncated / next_offset. Avoid small limits (e.g. 40) with repeated "
-                    f"read_file calls — one larger read is cheaper."
+                    f"truncated / next_offset / next_char_offset. Avoid small limits (e.g. 40) "
+                    f"with repeated read_file calls — one larger read is cheaper."
+                ),
+            },
+            "char_offset": {
+                "type": "integer",
+                "description": (
+                    "0-based character offset within the starting line (optional). "
+                    "Use with offset to continue reading a single long line from "
+                    "next_char_offset when a line is cut at the char budget."
                 ),
             },
         },
@@ -984,7 +1021,8 @@ def _core_tool_defs(
                 f"are readable in place. "
                 f"Without limit, returns up to {default_lines} lines from offset. "
                 f"Prefer that default (or a larger limit) over many small reads; "
-                f"use offset+limit only to continue from next_offset when truncated. "
+                f"use offset+limit only to continue from next_offset when truncated, "
+                f"and char_offset to continue a single long line from next_char_offset. "
                 f"When several paths are already known and the reads do not depend "
                 f"on each other, issue one read_file call per path in the same "
                 f"response. Do not take one file per turn. "

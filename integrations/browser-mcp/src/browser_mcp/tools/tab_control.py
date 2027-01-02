@@ -215,24 +215,29 @@ def browser_login(username: str | None = None, expected_origin: str | None = Non
     return results.json_text(result)
 
 
-@app.tool
+_BROWSER_PASSKEY_DESCRIPTION = (
+    "Sign in with a saved Spaces passkey without revealing any key material.\n\n"
+    "Call this only when the user asked to sign in and a passkey (not a saved "
+    "password) is what's stored for the site. Returns {ok, loggedIn, origin, "
+    'mode: "passkey"} — never any credential material.\n\n'
+    "Gated behind BROWSER_MCP_PASSKEY_ENABLED=1 until exercised end-to-end "
+    "against a live Electron passkey instance.\n\n"
+    "Signs in to the tab the user has focused, same caveat as browser_login: "
+    "pass expected_origin to make the bridge refuse a mismatched site, and "
+    "always check the returned origin before reporting success."
+)
+
+
 def browser_passkey(expected_origin: str | None = None) -> str:
-    """Sign in with a saved Spaces passkey without revealing any key material.
-
-    Call this only when the user asked to sign in and a passkey (not a saved
-    password) is what's stored for the site. Returns {ok, loggedIn, origin,
-    mode: "passkey"} — never any credential material.
-
-    UNVERIFIED (phase 4.4): this has not been exercised against a live
-    browser or a real passkey-enabled site — see docs/credential-broker.md
-    in the Spaces repo. Prefer browser_login when a saved password exists.
-
-    Signs in to the tab the user has focused, same caveat as browser_login:
-    pass expected_origin to make the bridge refuse a mismatched site, and
-    always check the returned origin before reporting success.
-    """
     result = login._sealed_passkey(expected_origin)
     return results.json_text(result)
+
+
+if login.passkey_enabled():
+    browser_passkey.__doc__ = _BROWSER_PASSKEY_DESCRIPTION
+    browser_passkey = app.tool(browser_passkey)
+else:
+    browser_passkey = app._public_tool(browser_passkey)
 
 
 @app.tool

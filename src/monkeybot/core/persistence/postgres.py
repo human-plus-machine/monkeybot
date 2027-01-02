@@ -195,6 +195,13 @@ _SCHEMA_DDLS: tuple[str, ...] = (
     request_id TEXT,
     claimed_at_ms BIGINT
 )""",
+    """CREATE TABLE IF NOT EXISTS session_tool_flags (
+    session_id TEXT NOT NULL,
+    flag_key TEXT NOT NULL,
+    flag_value BOOLEAN NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (session_id, flag_key)
+)""",
     """CREATE TABLE IF NOT EXISTS session_branches (
     agent_scope TEXT NOT NULL DEFAULT '',
     session_id TEXT NOT NULL,
@@ -2034,6 +2041,11 @@ class PostgresOutboxStore:
                 )
         return int(val or 0)
 
+    async def total_count(self) -> int:
+        async with self._pool.acquire() as conn:
+            val = await conn.fetchval("SELECT COUNT(*) FROM memory_outbox")
+        return int(val or 0)
+
     async def close(self) -> None:
         return
 
@@ -2175,6 +2187,41 @@ class PostgresBranchStore:
         return [record_from_mapping(row) for row in rows]
 
 
+class PostgresSessionFlagsStore:
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
+
+    async def get_flag(self, session_id: str, key: str) -> bool:
+        async with self._pool.acquire() as conn:
+            val = await conn.fetchval(
+                "SELECT flag_value FROM session_tool_flags WHERE session_id = $1 AND flag_key = $2",
+                session_id,
+                key,
+            )
+        return bool(val) if val is not None else False
+
+    async def set_flag(self, session_id: str, key: str, value: bool) -> None:
+        now_ms = int(time.time() * 1000)
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO session_tool_flags (session_id, flag_key, flag_value, updated_at_ms)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (session_id, flag_key)
+                DO UPDATE SET flag_value = EXCLUDED.flag_value, updated_at_ms = EXCLUDED.updated_at_ms""",
+                session_id,
+                key,
+                value,
+                now_ms,
+            )
+
+    async def delete_session(self, session_id: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM session_tool_flags WHERE session_id = $1",
+                session_id,
+            )
+
+
 class PostgresStorageBackend:
     shares_outbox = True
 
@@ -2187,6 +2234,7 @@ class PostgresStorageBackend:
         self._runs_store: PostgresRunStore | None = None
         self._scheduled_loops_store: PostgresScheduledLoopStore | None = None
         self._session_turn_lock_store: PostgresSessionTurnLockStore | None = None
+        self._session_flags_store: PostgresSessionFlagsStore | None = None
         self._branch_store: PostgresBranchStore | None = None
         self._outbox_store: PostgresOutboxStore | None = None
 
@@ -2203,6 +2251,7 @@ class PostgresStorageBackend:
         self._runs_store = PostgresRunStore(self._pool)
         self._scheduled_loops_store = PostgresScheduledLoopStore(self._pool)
         self._session_turn_lock_store = PostgresSessionTurnLockStore(self._pool)
+        self._session_flags_store = PostgresSessionFlagsStore(self._pool)
         self._branch_store = PostgresBranchStore(self._pool, self._agent_scope)
         self._outbox_store = PostgresOutboxStore(self._pool)
 
@@ -2215,6 +2264,7 @@ class PostgresStorageBackend:
             self._runs_store = None
             self._scheduled_loops_store = None
             self._session_turn_lock_store = None
+            self._session_flags_store = None
             self._branch_store = None
             self._outbox_store = None
 
@@ -2248,6 +2298,11 @@ class PostgresStorageBackend:
         if self._session_turn_lock_store is None:
             raise RuntimeError("PostgresStorageBackend.open() has not been called")
         return self._session_turn_lock_store
+
+    def session_flags(self) -> PostgresSessionFlagsStore:
+        if self._session_flags_store is None:
+            raise RuntimeError("PostgresStorageBackend.open() has not been called")
+        return self._session_flags_store
 
     def branches(self) -> PostgresBranchStore:
         if self._branch_store is None:

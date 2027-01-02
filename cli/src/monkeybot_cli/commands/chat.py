@@ -49,7 +49,11 @@ from monkeybot_cli.opensandbox_lifecycle import (
     is_sandbox_enabled,
     server_url_from_config,
 )
-from monkeybot_cli.process_tree import popen_kwargs_for_platform, stop_process_group
+from monkeybot_cli.process_tree import (
+    assign_process_to_job,
+    popen_kwargs_for_platform,
+    stop_process_group,
+)
 from monkeybot_cli.runtime_python import DEFAULT_PORT, gateway_argv, prepare_runtime_python
 from monkeybot_cli.terminal_markdown import MarkdownPlainStream
 
@@ -683,6 +687,7 @@ def _spawn_gateway(config_path: Path | None, agent_root: Path, port: int) -> _Sp
         stderr=log_file,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
     return _SpawnedGateway(proc=proc, log_path=Path(log_file.name), log_file=log_file)
 
 

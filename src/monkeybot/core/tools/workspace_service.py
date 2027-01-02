@@ -125,6 +125,8 @@ class ReadFileResult(TypedDict):
     total_lines: int
     truncated: bool
     next_offset: NotRequired[int]
+    char_offset: NotRequired[int]
+    next_char_offset: NotRequired[int]
 
 
 class WriteFileResult(TypedDict):
@@ -1202,10 +1204,13 @@ class WorkspaceFileService:
         offset: int = 1,
         limit: int | None = None,
         max_chars: int | None = None,
+        char_offset: int = 0,
         apply_default_limit: bool = True,
     ) -> ReadFileResult:
         if offset < 1:
             raise WorkspaceError("offset must be >= 1", code="invalid_offset")
+        if char_offset < 0:
+            raise WorkspaceError("char_offset must be >= 0", code="invalid_char_offset")
         max_lines = self._settings.WORKSPACE_READ_MAX_LINES
         if limit is None:
             if apply_default_limit:
@@ -1309,6 +1314,7 @@ class WorkspaceFileService:
                 end_cap=end_cap,
                 total=total,
                 max_chars=max_chars,
+                char_offset=char_offset,
             )
 
         text = fp.read_text(encoding="utf-8", errors="replace")
@@ -1332,6 +1338,7 @@ class WorkspaceFileService:
             end_cap=end_cap,
             total=total,
             max_chars=max_chars,
+            char_offset=char_offset,
         )
 
     def _format_read_slice(
@@ -1343,12 +1350,14 @@ class WorkspaceFileService:
         end_cap: int,
         total: int,
         max_chars: int | None,
+        char_offset: int = 0,
     ) -> ReadFileResult:
         width = max(6, len(str(max(total, 1))))
         if max_chars is None:
             end_idx = end_cap
             numbered = "\n".join(
-                f"{start_idx + 1 + i:{width}d}|{chunk[i]}" for i in range(len(chunk))
+                f"{start_idx + 1 + i:{width}d}|{chunk[i][char_offset:] if i == 0 else chunk[i]}"
+                for i in range(len(chunk))
             )
             truncated = end_idx < total
             result: ReadFileResult = {
@@ -1360,6 +1369,8 @@ class WorkspaceFileService:
                 "total_lines": total,
                 "truncated": truncated,
             }
+            if char_offset > 0:
+                result["char_offset"] = char_offset
             if truncated:
                 result["next_offset"] = end_idx + 1
             return result
@@ -1368,16 +1379,22 @@ class WorkspaceFileService:
         used = 0
         end_idx = start_idx
         sliced = False
+        next_char_offset: int | None = None
         for i, line in enumerate(chunk):
-            numbered_line = f"{start_idx + i + 1:{width}d}|{line}"
+            prefix = f"{start_idx + i + 1:{width}d}|"
+            body = line[char_offset:] if i == 0 else line
+            numbered_line = f"{prefix}{body}"
             add = len(numbered_line) + (1 if selected else 0)
             if selected and used + add > max_chars:
                 break
             if not selected and add > max_chars:
-                kept = numbered_line[: max(1, max_chars)]
-                selected.append(f"{kept}{_LINE_SLICED_MARKER}")
+                content_budget = max(1, max_chars - len(prefix))
+                piece = body[:content_budget]
+                selected.append(f"{prefix}{piece}{_LINE_SLICED_MARKER}")
                 end_idx = start_idx + i + 1
                 sliced = True
+                if i == 0 and char_offset + len(piece) < len(line):
+                    next_char_offset = char_offset + len(piece)
                 break
             selected.append(numbered_line)
             used += add
@@ -1393,6 +1410,10 @@ class WorkspaceFileService:
             "total_lines": total,
             "truncated": more_lines or sliced,
         }
+        if char_offset > 0:
+            out["char_offset"] = char_offset
+        if next_char_offset is not None:
+            out["next_char_offset"] = next_char_offset
         if more_lines:
             out["next_offset"] = end_idx + 1
         return out

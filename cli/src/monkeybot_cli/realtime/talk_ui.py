@@ -27,7 +27,11 @@ from monkeybot_cli.config_resolve import (
     resolve_config,
 )
 from monkeybot_cli.gateway_health import health_ok, wait_for_health
-from monkeybot_cli.process_tree import popen_kwargs_for_platform, stop_process_group
+from monkeybot_cli.process_tree import (
+    assign_process_to_job,
+    popen_kwargs_for_platform,
+    stop_process_group,
+)
 from monkeybot_cli.realtime.session_controller import RealtimeSessionController
 from monkeybot_cli.runtime_python import (
     COMBINED_GATEWAY_MODULE,
@@ -96,6 +100,7 @@ def _spawn_combined_gateway(
         stderr=log_file,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
     return _SpawnedGateway(proc=proc, log_path=Path(log_file.name), log_file=log_file)
 
 

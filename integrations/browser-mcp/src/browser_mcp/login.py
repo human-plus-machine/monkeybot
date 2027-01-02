@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.error
 import urllib.request
 from typing import Any
@@ -172,7 +173,22 @@ def _sealed_login(username: str | None, expected_origin: str | None) -> dict[str
     return result
 
 
+def passkey_enabled() -> bool:
+    return os.environ.get("BROWSER_MCP_PASSKEY_ENABLED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
 def _sealed_passkey(expected_origin: str | None) -> dict[str, Any]:
+    if not passkey_enabled():
+        return {
+            "ok": False,
+            "loggedIn": False,
+            "error": "passkey login is disabled; set BROWSER_MCP_PASSKEY_ENABLED=1 to enable",
+        }
     if chat_context.active().bound_cdp == "agentcore":
         return {"ok": False, "loggedIn": False, "error": "in-app browser is not available"}
     http, token = _in_app_http_and_token()

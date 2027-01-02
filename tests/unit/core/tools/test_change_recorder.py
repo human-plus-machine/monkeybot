@@ -382,6 +382,25 @@ def test_revert_refuses_a_log_path_outside_the_workspace(tmp_path: Path) -> None
     assert outside.read_text(encoding="utf-8") == "keep\n"
 
 
+def test_prune_legacy_out_of_workspace_archives_absolute_entries_once(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    session_dir = root / ".monkeybot" / "changes" / "sess-legacy"
+    session_dir.mkdir(parents=True)
+    log_path = session_dir / "log.jsonl"
+    abs_entry = json.dumps({"change_id": "old-1", "path": "/etc/hosts", "action": "modify"})
+    rel_entry = json.dumps({"change_id": "ok-1", "path": "notes.txt", "action": "modify"})
+    log_path.write_text(f"{abs_entry}\n{rel_entry}\n", encoding="utf-8")
+
+    store = ChangeStore(root)
+    changes = store.list_changes("sess-legacy")
+    assert [c["change_id"] for c in changes] == ["ok-1"]
+    archive = session_dir / "legacy_out_of_workspace.jsonl"
+    assert archive.is_file()
+    assert json.loads(archive.read_text(encoding="utf-8").strip())["change_id"] == "old-1"
+    assert store.prune_legacy_out_of_workspace() == 0
+
+
 def test_content_refuses_a_blob_name_outside_the_store(tmp_path: Path) -> None:
     root = tmp_path / "ws"
     root.mkdir()

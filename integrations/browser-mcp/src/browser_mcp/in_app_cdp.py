@@ -8,8 +8,6 @@ from pathlib import Path
 from typing import NoReturn
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from browser_mcp import chat_scope
-
 logger = logging.getLogger(__name__)
 
 _IN_APP_CDP_URL_FILE = Path.home() / ".monkeybot" / "runtime" / "in-app-cdp-url"
@@ -165,12 +163,9 @@ def _bind_in_app_endpoint_locked(url: str, token: str | None) -> str:
     if not _env_set_from_in_app_file:
         _saved_operator_env = (os.environ.get("BU_CDP_URL"), os.environ.get("BU_CDP_WS"))
     endpoint = _in_app_ws_url(url, token)
-    prev = os.environ.get("BU_CDP_WS")
     os.environ["BU_CDP_WS"] = endpoint
     os.environ.pop("BU_CDP_URL", None)
     _env_set_from_in_app_file = True
-    if prev != endpoint:
-        chat_scope.reset(every_chat=True)
     return endpoint
 
 

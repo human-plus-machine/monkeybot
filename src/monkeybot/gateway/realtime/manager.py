@@ -4,7 +4,7 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
 from monkeybot.core.config.realtime_config import RealtimeConfig
 from monkeybot.core.logging_utils import kv
@@ -15,17 +15,27 @@ from .session import RealtimeConnectionState
 logger = logging.getLogger("monkeybot.gateway.realtime.manager")
 
 
-@dataclass
-class RealtimeSessionManager:
-    config: RealtimeConfig
-    _sessions: dict[str, RealtimeConnectionState] = field(default_factory=dict)
-    _todo_stores: dict[str, TodoListStore] = field(default_factory=dict)
-    _claimed: set[str] = field(default_factory=set)
-    _rewriting: set[str] = field(default_factory=set)
-    _sem: asyncio.Semaphore = field(init=False)
+@runtime_checkable
+class RealtimeSessionCoordinator(Protocol):
+    async def acquire_slot(self, session_id: str) -> bool: ...
 
-    def __post_init__(self) -> None:
-        self._sem = asyncio.Semaphore(self.config.session.max_concurrent_sessions)
+    def release_slot(self, session_id: str) -> None: ...
+
+    def claim(self, session_id: str) -> bool: ...
+
+    def unclaim(self, session_id: str) -> None: ...
+
+    def begin_rewrite(self, session_id: str, *, active: bool) -> bool: ...
+
+    def end_rewrite(self, session_id: str) -> None: ...
+
+
+class InMemoryRealtimeCoordinator:
+    def __init__(self, max_concurrent_sessions: int) -> None:
+        self._max_concurrent = max_concurrent_sessions
+        self._sem = asyncio.Semaphore(max_concurrent_sessions)
+        self._claimed: set[str] = set()
+        self._rewriting: set[str] = set()
 
     async def acquire_slot(self, session_id: str) -> bool:
         if self._sem.locked():
@@ -33,7 +43,7 @@ class RealtimeSessionManager:
                 "realtime concurrency limit reached %s",
                 kv(
                     session_id=session_id,
-                    max_concurrent=self.config.session.max_concurrent_sessions,
+                    max_concurrent=self._max_concurrent,
                 ),
             )
             return False
@@ -56,18 +66,48 @@ class RealtimeSessionManager:
     def unclaim(self, session_id: str) -> None:
         self._claimed.discard(session_id)
 
-    def begin_rewrite(self, session_id: str) -> bool:
-        if (
-            session_id in self._rewriting
-            or session_id in self._claimed
-            or session_id in self._sessions
-        ):
+    def begin_rewrite(self, session_id: str, *, active: bool) -> bool:
+        if session_id in self._rewriting or session_id in self._claimed or active:
             return False
         self._rewriting.add(session_id)
         return True
 
     def end_rewrite(self, session_id: str) -> None:
         self._rewriting.discard(session_id)
+
+
+@dataclass
+class RealtimeSessionManager:
+    config: RealtimeConfig
+    coordinator: RealtimeSessionCoordinator | None = None
+    _sessions: dict[str, RealtimeConnectionState] = field(default_factory=dict)
+    _todo_stores: dict[str, TodoListStore] = field(default_factory=dict)
+    _coordinator: RealtimeSessionCoordinator = field(init=False)
+
+    def __post_init__(self) -> None:
+        self._coordinator = (
+            self.coordinator
+            if self.coordinator is not None
+            else InMemoryRealtimeCoordinator(self.config.session.max_concurrent_sessions)
+        )
+
+    async def acquire_slot(self, session_id: str) -> bool:
+        return await self._coordinator.acquire_slot(session_id)
+
+    def release_slot(self, session_id: str) -> None:
+        self._coordinator.release_slot(session_id)
+
+    def claim(self, session_id: str) -> bool:
+        return self._coordinator.claim(session_id)
+
+    def unclaim(self, session_id: str) -> None:
+        self._coordinator.unclaim(session_id)
+
+    def begin_rewrite(self, session_id: str) -> bool:
+        return self._coordinator.begin_rewrite(session_id, active=session_id in self._sessions)
+
+    def end_rewrite(self, session_id: str) -> None:
+        self._coordinator.end_rewrite(session_id)
 
     def register(self, session_id: str, state: RealtimeConnectionState) -> None:
         if session_id in self._sessions:

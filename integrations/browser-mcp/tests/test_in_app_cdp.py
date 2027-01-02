@@ -1018,9 +1018,18 @@ def test_in_app_http_origin_keeps_https_for_wss() -> None:
     )
 
 
+def test_sealed_passkey_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BROWSER_MCP_PASSKEY_ENABLED", raising=False)
+    result = login._sealed_passkey(None)
+    assert result["ok"] is False
+    assert result["loggedIn"] is False
+    assert "disabled" in result["error"]
+
+
 def test_sealed_passkey_posts_bearer_and_strips_secrets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
     captured: dict[str, object] = {}
 
@@ -1048,6 +1057,7 @@ def test_sealed_passkey_posts_bearer_and_strips_secrets(
 
 
 def test_browser_passkey_tool_returns_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
 
     def fake_open(req: Request, timeout: object = None) -> _FakeHttpResponse:
@@ -1061,6 +1071,7 @@ def test_browser_passkey_tool_returns_json(tmp_path: Path, monkeypatch: pytest.M
 def test_sealed_passkey_forwards_expected_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
     captured: dict[str, object] = {}
 
@@ -1081,6 +1092,7 @@ def test_sealed_passkey_forwards_expected_origin(
 def test_sealed_passkey_fails_when_bridge_cannot_verify_expected_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
 
     def fake_open(req: Request, timeout: object = None) -> _FakeHttpResponse:
@@ -1098,6 +1110,7 @@ def test_sealed_passkey_fails_when_bridge_cannot_verify_expected_origin(
 def test_sealed_passkey_maps_unknown_errors(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
 
     def fake_open(req: Request, timeout: object = None) -> _FakeHttpResponse:
@@ -1115,6 +1128,7 @@ def test_sealed_passkey_maps_unknown_errors(
 def test_sealed_passkey_reads_allowlisted_error_from_http_400(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps(
         {"ok": False, "loggedIn": False, "error": "no saved passkey for this site"}
@@ -1135,6 +1149,7 @@ def test_sealed_passkey_reads_allowlisted_error_from_http_400(
 def test_sealed_passkey_passes_through_grant_expired(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps({"ok": False, "loggedIn": False, "error": "grant expired"}).encode("utf-8")
 
@@ -1153,6 +1168,7 @@ def test_sealed_passkey_passes_through_grant_expired(
 def test_sealed_passkey_drops_unallowlisted_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
     payload = json.dumps(
         {"ok": False, "loggedIn": False, "error": "this password is not allowed for agent use"}
@@ -1173,6 +1189,7 @@ def test_sealed_passkey_drops_unallowlisted_error(
 def test_sealed_passkey_refuses_when_agentcore_is_bound(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("BROWSER_MCP_PASSKEY_ENABLED", "1")
     _publish_loopback_bridge(tmp_path, monkeypatch)
     chat_context.shared().bound_cdp = "agentcore"
 

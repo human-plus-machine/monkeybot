@@ -103,6 +103,34 @@ async def test_admin_reload_digest_noop(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_admin_memory_drain_endpoint() -> None:
+    app = create_app(registry=SessionRegistry())
+    async with AsyncClient(transport=_loopback_transport(app), base_url="http://test") as client:
+        r = await client.post("/admin/memory/drain", json={"timeout_sec": 2.0})
+    assert r.status_code == 200
+    assert r.json() == {"status": "disabled", "flushed": 0, "pending": 0}
+
+    class _FakeMemory:
+        def __init__(self) -> None:
+            self.timeouts: list[float] = []
+
+        async def drain_writer(self, *, timeout_s: float = 5.0) -> int:
+            self.timeouts.append(timeout_s)
+            return 3
+
+        async def pending_outbox_count(self) -> int:
+            return 0
+
+    mem = _FakeMemory()
+    app.state.memory = mem
+    async with AsyncClient(transport=_loopback_transport(app), base_url="http://test") as client:
+        r2 = await client.post("/admin/memory/drain", json={"timeout_sec": 4.0})
+    assert r2.status_code == 200
+    assert r2.json() == {"status": "ok", "flushed": 3, "pending": 0}
+    assert mem.timeouts == [4.0]
+
+
+@pytest.mark.asyncio
 async def test_admin_reload_reports_restart_required(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
