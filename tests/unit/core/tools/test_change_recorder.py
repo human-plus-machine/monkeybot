@@ -1,5 +1,3 @@
-"""Change recorder: snapshots, diffs stats, conflict, and undo."""
-
 from __future__ import annotations
 
 import json
@@ -277,7 +275,6 @@ def test_second_revert_of_the_same_request_is_a_no_op(tmp_path: Path) -> None:
 
 
 def test_unrecorded_later_edit_conflicts_and_keeps_those_bytes(tmp_path: Path) -> None:
-    """A write the recorder never saw, such as ``sed -i``, must not be overwritten."""
     ws = _ws(tmp_path)
     pre = capture_preimages(ws, "write_file", {"path": "a.txt"})
     ws.write_file("a.txt", "one")
@@ -344,7 +341,6 @@ async def test_failed_replace_and_patch_record_nothing(tmp_path: Path) -> None:
 
 
 def test_undo_of_a_write_then_move_removes_both_paths(tmp_path: Path) -> None:
-    """One request that creates a file and then moves it undoes back to nothing."""
     ws = _ws(tmp_path)
     pre_write = capture_preimages(ws, "write_file", {"path": "new.txt"})
     ws.write_file("new.txt", "body\n")
@@ -381,10 +377,28 @@ def test_revert_refuses_a_log_path_outside_the_workspace(tmp_path: Path) -> None
     entry["action"] = "modify"
     entry["before_sha"] = entry["after_sha"]
     _write_log(root, entry)
-    # Fail closed: refuse (and do not mark reverted) rather than silently skip.
     with pytest.raises(ChangeRevertError):
         ChangeStore(root).revert("sess1", change_ids=[records[0].change_id], force=True)
     assert outside.read_text(encoding="utf-8") == "keep\n"
+
+
+def test_prune_legacy_out_of_workspace_archives_absolute_entries_once(tmp_path: Path) -> None:
+    root = tmp_path / "ws"
+    root.mkdir()
+    session_dir = root / ".monkeybot" / "changes" / "sess-legacy"
+    session_dir.mkdir(parents=True)
+    log_path = session_dir / "log.jsonl"
+    abs_entry = json.dumps({"change_id": "old-1", "path": "/etc/hosts", "action": "modify"})
+    rel_entry = json.dumps({"change_id": "ok-1", "path": "notes.txt", "action": "modify"})
+    log_path.write_text(f"{abs_entry}\n{rel_entry}\n", encoding="utf-8")
+
+    store = ChangeStore(root)
+    changes = store.list_changes("sess-legacy")
+    assert [c["change_id"] for c in changes] == ["ok-1"]
+    archive = session_dir / "legacy_out_of_workspace.jsonl"
+    assert archive.is_file()
+    assert json.loads(archive.read_text(encoding="utf-8").strip())["change_id"] == "old-1"
+    assert store.prune_legacy_out_of_workspace() == 0
 
 
 def test_content_refuses_a_blob_name_outside_the_store(tmp_path: Path) -> None:

@@ -1,11 +1,3 @@
-"""Verifier doubles shared by goal-ledger tests and scripted T2 scenarios.
-
-Scenario YAML carries one classifier row per human message in
-``config.env.MONKEYBOT_CLASSIFIER_ROWS`` and judge completions in
-``config.env.MONKEYBOT_JUDGE_SCRIPT``. Both values are JSON strings.
-``done_when`` is stored on the classification and persisted with the goal row.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -14,7 +6,7 @@ import os
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.hooks import HookEvent, HookPayload
 from monkeybot.core.llm.provider import Done, Message, TextDelta, UsageEvent
 from monkeybot.core.persistence.goal_ledger import (
@@ -108,8 +100,6 @@ def _rows_payload(raw: str) -> list[object]:
 
 
 class ScriptedClassifier:
-    """Queued classifications. YAML rows are one intent plus constraints per human message."""
-
     def __init__(
         self,
         results: Sequence[Classification | Mapping[str, Any]],
@@ -118,7 +108,6 @@ class ScriptedClassifier:
     ) -> None:
         parsed = [_classification(item) for item in results]
         self._results = [item[0] for item in parsed]
-        # Parallel to the original rows. The ledger does not read this.
         self.done_when: list[tuple[str, ...]] = [item[1] for item in parsed]
         self._delay_s = delay_s
         self.calls: list[str] = []
@@ -140,7 +129,6 @@ class ScriptedClassifier:
         *,
         delay_s: float = 0.0,
     ) -> ScriptedClassifier | None:
-        """Build from ``MONKEYBOT_CLASSIFIER_ROWS``, or None when it is unset."""
         source = os.environ if environ is None else environ
         raw = source.get(CLASSIFIER_ROWS_ENV, "").strip()
         if not raw:
@@ -206,13 +194,6 @@ def _judge_payload(raw: str) -> list[object]:
 
 
 class ScriptedJudge:
-    """Fixed judge completions for ``ProviderJudge``: valid JSON, malformed text, or timeout.
-
-    ``timeout`` raises ``TimeoutError`` (after ``hang_s``, when set) so
-    ``ProviderJudge`` fail-opens. ``hang_s`` on ``valid`` or ``malformed`` delays
-    that reply so a later checkpoint can land first.
-    """
-
     def __init__(self, completions: Sequence[Mapping[str, Any] | str] | None = None) -> None:
         self._completions = [_judge_completion(item) for item in (completions or ())]
         self.calls: list[str] = []
@@ -232,7 +213,6 @@ class ScriptedJudge:
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> ScriptedJudge | None:
-        """Build from ``MONKEYBOT_JUDGE_SCRIPT``, or None when it is unset."""
         source = os.environ if environ is None else environ
         raw = source.get(JUDGE_SCRIPT_ENV, "").strip()
         if not raw:
@@ -306,7 +286,7 @@ def _tracker_ctx() -> TurnContext:
         agent_md="# Agent",
         memory_index=[],
         skills=[],
-        tools=[ToolDef("write_file", "w", {})],
+        tools=ActiveToolSet([ToolDef("write_file", "w", {})]),
         user_id=None,
         parent_run_id=None,
         model="gemini-2.5-flash",

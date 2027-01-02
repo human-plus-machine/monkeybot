@@ -1,11 +1,3 @@
-"""History routes: edit, regenerate, rewind, restore, list, switch, truncate, and fork.
-
-Every op needs an idle session: it takes the turn lock and blocks new voice
-calls. Edit and regenerate hand the lock to the reply scheduler, so the new
-turn cannot race another admission. Restore starts no turn: like rewind, it
-drains queued follow-ups onto the new branch.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -16,14 +8,17 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 
+from monkeybot.core.llm.provider import Message
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.persistence.branches import ROOT_BRANCH_ID, BranchRecord, root_record
+from monkeybot.core.persistence.thread_summary import messages_to_wire
 from monkeybot.core.runtime.events import HistoryRewritten, event_to_json
 from monkeybot.core.runtime.history_rewrite import (
     HistoryRewriteError,
     activate_branch,
     branch_op,
     fork_session,
+    load_active_history,
     truncate_active,
 )
 from monkeybot.core.types.content_blocks import ContentBlock
@@ -73,11 +68,6 @@ def _branch_wire(record: BranchRecord) -> dict[str, Any]:
 
 @dataclass
 class _IdleLease:
-    """Turn lock plus a voice-call block for one history change, or 409 ``SESSION_BUSY``.
-
-    :meth:`hand_off` passes the turn lock to a scheduled turn, which releases it.
-    """
-
     bus: SessionBus
     request: Request
     storage: Any
@@ -132,7 +122,6 @@ async def _publish(
 
 
 def register_history_rewrite_routes(api: APIRouter) -> None:
-    """Attach the branch routes to the gateway router."""
 
     @api.get("/sessions/{session_id}/branches")
     async def list_branches(
@@ -182,7 +171,20 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                 logger.exception("branch op failed %s", kv(session_id=session_id, op=body.op))
                 raise
             replay = edited if body.op == "edit" else result.replay_content
+            view = await load_active_history(
+                storage.history(), storage.branches(), session_id, limit=500
+            )
+            wire_messages = messages_to_wire(
+                view.messages, thread_id=session_id, include_anchors=True
+            )
             if replay is not None:
+                wire_messages.extend(
+                    messages_to_wire(
+                        [Message(role="user", content=list(replay))],
+                        thread_id=session_id,
+                        include_anchors=False,
+                    )
+                )
                 await _publish(
                     bus,
                     session_id=session_id,
@@ -191,7 +193,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                     request_id=request_id,
                 )
                 bus.current_request_id = request_id
-                # Follow-ups queued during the op drain when the replay ends.
                 _schedule_turn(
                     bus=bus,
                     loop_ref=request.app.state.loop,
@@ -201,13 +202,21 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                     user_content=replay,
                 )
                 lease.hand_off()
-                return BranchOpResponse(branch_id=result.branch_id, request_id=request_id)
+                return BranchOpResponse(
+                    branch_id=result.branch_id,
+                    request_id=request_id,
+                    messages=wire_messages,
+                    branch_points=view.branch_points,
+                )
             await _publish(bus, session_id=session_id, branch_id=result.branch_id, op=body.op)
-        # Follow-ups queued while the lease held the turn lock run on the new branch.
         await _drain_follow_up(
             bus=bus, loop_ref=request.app.state.loop, storage=storage, session_id=session_id
         )
-        return BranchOpResponse(branch_id=result.branch_id)
+        return BranchOpResponse(
+            branch_id=result.branch_id,
+            messages=wire_messages,
+            branch_points=view.branch_points,
+        )
 
     @api.put("/sessions/{session_id}/branches/active")
     async def put_active_branch(
@@ -266,8 +275,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
     ) -> ForkResponse:
         bus = _require_bus(reg_dep, session_id)
         storage = _storage_backend(request)
-        # Fork only reads this session, but holds it idle so the copied prefix
-        # is never a turn caught halfway through writing its rows.
         async with _IdleLease(bus, request, storage, session_id, uuid.uuid4().hex):
             try:
                 result = await fork_session(
@@ -280,7 +287,6 @@ def register_history_rewrite_routes(api: APIRouter) -> None:
                 )
             except HistoryRewriteError as exc:
                 raise _rewrite_error(exc) from exc
-        # The fork keeps the source's model and instructions.
         reg_dep.create(
             result.session_id,
             agent_md=bus.agent_md,

@@ -1,10 +1,3 @@
-"""Spawn and teardown for chat, talk, and the gateway manager.
-
-The port-release spike in ``spikes/chat_gateway_orphan_port.py`` is the
-process-level regression. These tests lock the wiring: new sessions, group
-SIGTERM, and escalation when a shim exits before its grandchild.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -61,7 +54,6 @@ def test_stop_process_group_returns_when_the_group_exits(
 def test_stop_process_group_kills_group_after_leader_exits(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A shim can _exit on SIGTERM while the listener ignores it."""
     monkeypatch.setattr(process_tree, "IS_WINDOWS", False)
     proc = _Proc()
     alive = True
@@ -343,6 +335,5 @@ def _load_spike() -> object:
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX process-group teardown")
 def test_chat_teardown_releases_port_held_by_shim_grandchild() -> None:
-    """Same scenario as the pre-fix spike: shim exits, grandchild holds the port."""
     module = _load_spike()
     assert module.run_cases() == 0  # type: ignore[attr-defined]

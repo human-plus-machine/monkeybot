@@ -1,9 +1,3 @@
-"""Scheduler engine cases driven by FakeClock (T2-SCHED-05..08).
-
-``create`` stamps ``next_tick_at_ms`` from the wall clock. These tests place
-the fake clock on that stamp and pass ``clock=`` into ``run_scheduler_loop``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +22,6 @@ from monkeybot.scheduler.engine import SessionBusyChecker, TickInvoker, run_sche
 from monkeybot.scheduler.tick_result import TickInvokeResult
 from testkit.clock import FakeClock
 
-# Same default as ``run_scheduler_loop``'s ``stale_claim_ms`` parameter.
 STALE_CLAIM_MS = 600_000
 
 _TickCall = tuple[str, str, list[ContentBlock]]
@@ -50,8 +43,6 @@ class _AlwaysBusy:
 
 @dataclass
 class _StealBusy:
-    """Release the scheduler's claim and let another worker take it."""
-
     store: ScheduledLoopStore
     clock: FakeClock
     loop_id: str
@@ -99,8 +90,6 @@ class _RecordingInvoker:
 
 @dataclass
 class _HeartbeatProbe:
-    """Jump the clock, then let the claim heartbeat renew before a stale check."""
-
     store: ScheduledLoopStore
     clock: FakeClock
     loop_id: str

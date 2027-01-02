@@ -1,5 +1,3 @@
-"""Factory for :class:`~monkeybot.core.workspace.protocol.WorkspaceStorage` from a URI string."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,10 +15,6 @@ def _bucket_and_prefix(scheme_body: str) -> tuple[str, str]:
 
 
 def create_workspace_storage(uri: str) -> WorkspaceStorage:
-    """Return storage for ``local://``, ``gcs://``, ``s3://``, or a bare filesystem path.
-
-    Lazy-imports optional cloud SDKs so local-only installs pay no import cost.
-    """
     u = uri.strip()
     if not u:
         raise ValueError("workspace storage URI is empty")

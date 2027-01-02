@@ -1,5 +1,3 @@
-"""Tests for in-memory tool-turn integrity repair."""
-
 from __future__ import annotations
 
 import logging
@@ -204,7 +202,6 @@ def test_repair_drops_duplicate_tool_result_in_the_same_user_message() -> None:
 
 
 def test_repair_drops_tool_result_whose_request_is_not_immediately_previous() -> None:
-    """A later copy is not a second result once the request already has one."""
     messages = [
         Message(role="assistant", content=[ToolRequest(id="c1", name="echo", args={})]),
         Message(role="user", content=[Text(text="wait")]),
@@ -225,7 +222,6 @@ def test_repair_drops_tool_result_whose_request_is_not_immediately_previous() ->
 
 
 def test_repair_keeps_a_reused_call_id_on_a_later_turn() -> None:
-    """Provider-issued ids such as ``anon:echo:0`` repeat across turns."""
     messages = [
         Message(role="assistant", content=[ToolRequest(id="anon:echo:0", name="echo", args={})]),
         Message(

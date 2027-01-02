@@ -1,5 +1,3 @@
-"""BEFORE_PROVIDER sticky nudge: labeled verifier block from an active verdict."""
-
 from __future__ import annotations
 
 import logging
@@ -20,7 +18,6 @@ _STICKY_TAIL = (
 
 
 def format_nudge_block(text: str) -> str:
-    """Labeled system-level correction. Always starts with ``[Verifier]``."""
     body = text.strip()
     if not body:
         return ""
@@ -38,13 +35,13 @@ def _append_verifier_block(system: Message, block: str) -> Message:
 
 
 class NudgeActuator:
-    """Fails open. Peeks the active nudge into every provider call until recovery."""
-
     def __init__(self, mailbox: VerdictMailbox) -> None:
         self._mailbox = mailbox
 
-    def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.BEFORE_PROVIDER_REQUEST, self.on_before_provider)
+    def register(self, manager: HookManager, *, priority: int = 0) -> None:
+        manager.register(
+            HookEvent.BEFORE_PROVIDER_REQUEST, self.on_before_provider, priority=priority
+        )
 
     async def on_before_provider(self, payload: HookPayload) -> None:
         try:

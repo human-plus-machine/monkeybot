@@ -1,9 +1,3 @@
-"""Convert agent-facing messages into the provider-facing payload.
-
-Pipeline stage after :func:`transform_context`. Resolves attachments and applies
-optional pressure-tier tool-result shaping without mutating persisted history.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -24,12 +18,6 @@ def convert_to_provider(
     protect_recent: int = 6,
     media_memo: MediaMemo | None = None,
 ) -> list[Message]:
-    """Agent messages → provider-ready messages (attachments resolved, shaped).
-
-    Persisted history is never mutated; shaping and resolution are view-only.
-    ``media_memo`` is request-scoped: later converts of the same request reuse
-    a resolved image or file instead of reading it again.
-    """
     working: Sequence[Message] = messages
     if pressure_tier in ("moderate", "aggressive"):
         working = shape_messages_tool_results(

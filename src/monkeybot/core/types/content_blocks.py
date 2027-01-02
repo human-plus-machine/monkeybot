@@ -1,14 +1,3 @@
-"""Typed conversation content blocks (goose-style discriminated union).
-
-Each message turn is a list of ContentBlock values serialized as JSON objects
-with a ``type`` discriminator. Wire field names use camelCase; Python
-dataclass fields use snake_case. This module owns serde invariants shared by
-SQLite history (Story 2), provider adapters (Story 3), and gateway payloads.
-
-The variant set is closed; unknown ``type`` tags fail deserialization with
-ValueError. Optional fields are omitted from JSON when None.
-"""
-
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
@@ -20,12 +9,10 @@ _DISPATCH: dict[str, type[ContentBlock]] = {}
 
 
 def _drop_none(values: dict[str, object | None]) -> dict[str, object]:
-    """Return a copy with key/value pairs whose value is not None."""
     return {k: v for k, v in values.items() if v is not None}
 
 
 def _require_str(d: Mapping[str, object], key: str, *, context: str) -> str:
-    """Return a required string field or raise ValueError."""
     if key not in d:
         raise ValueError(f"{context}: missing required field {key!r}")
     val = d[key]
@@ -35,7 +22,6 @@ def _require_str(d: Mapping[str, object], key: str, *, context: str) -> str:
 
 
 def _optional_str(d: Mapping[str, object], key: str) -> str | None:
-    """Return optional string: absent or JSON null -> None."""
     if key not in d or d[key] is None:
         return None
     val = d[key]
@@ -47,7 +33,6 @@ def _optional_str(d: Mapping[str, object], key: str) -> str | None:
 
 
 def _require_dict(d: Mapping[str, object], key: str, context: str) -> dict[str, object]:
-    """Return a required JSON object at key."""
     if key not in d:
         raise ValueError(f"{context}: missing required field {key!r}")
     val = d[key]
@@ -59,7 +44,6 @@ def _require_dict(d: Mapping[str, object], key: str, context: str) -> dict[str, 
 
 
 def _optional_dict(d: Mapping[str, object], key: str, *, context: str) -> dict[str, object] | None:
-    """Return optional JSON object; absent or null -> None."""
     if key not in d or d[key] is None:
         return None
     val = d[key]
@@ -71,7 +55,6 @@ def _optional_dict(d: Mapping[str, object], key: str, *, context: str) -> dict[s
 
 
 def _require_bool(d: Mapping[str, object], key: str, *, context: str) -> bool:
-    """Return a required boolean field."""
     if key not in d:
         raise ValueError(f"{context}: missing required field {key!r}")
     val = d[key]
@@ -81,14 +64,12 @@ def _require_bool(d: Mapping[str, object], key: str, *, context: str) -> bool:
 
 
 def _parse_tool_response_is_error(d: Mapping[str, object], *, context: str) -> bool:
-    """Parse ``isError``; default False when absent (read tolerant)."""
     if "isError" not in d or d["isError"] is None:
         return False
     return _require_bool(d, "isError", context=context)
 
 
 def _require_block_list(d: Mapping[str, object], key: str, *, context: str) -> list[ContentBlock]:
-    """Parse a list of content block objects."""
     if key not in d:
         raise ValueError(f"{context}: missing required field {key!r}")
     val = d[key]
@@ -105,12 +86,10 @@ def _require_block_list(d: Mapping[str, object], key: str, *, context: str) -> l
 
 
 def _require_args_dict(d: Mapping[str, object], key: str, *, context: str) -> dict[str, object]:
-    """Parse ``args`` / ``arguments`` as a JSON object."""
     return _require_dict(d, key, context)
 
 
 def _action_data_from_mapping(data: Mapping[str, object]) -> ActionRequiredData:
-    """Parse ActionRequired inner ``data`` object."""
     action_type = _require_str(data, "actionType", context="ActionRequired.data")
     ctx = "ActionRequired.data"
     if action_type == ToolConfirmationAction.ACTION_TYPE:
@@ -135,7 +114,6 @@ def _action_data_from_mapping(data: Mapping[str, object]) -> ActionRequiredData:
 
 
 def _action_data_to_dict(data: ActionRequiredData) -> dict[str, object]:
-    """Serialize ActionRequired inner data to wire JSON (camelCase)."""
     if isinstance(data, ToolConfirmationAction):
         inner: dict[str, object | None] = {
             "actionType": data.ACTION_TYPE,
@@ -164,7 +142,6 @@ def _action_data_to_dict(data: ActionRequiredData) -> dict[str, object]:
 def _notification_type_from_wire(
     d: Mapping[str, object], *, context: str
 ) -> SystemNotificationType:
-    """Parse and validate ``notificationType``."""
     raw = _require_str(d, "notificationType", context=context)
     if raw not in SYSTEM_NOTIFICATION_TYPES:
         raise ValueError(f"{context}: invalid notificationType: {raw!r}")
@@ -172,23 +149,18 @@ def _notification_type_from_wire(
 
 
 class ContentBlock(ABC):
-    """Abstract base for all typed blocks (see subclasses for variants)."""
-
     __slots__ = ()
     TYPE: ClassVar[str]
 
     @abstractmethod
-    def to_dict(self) -> dict[str, object]:
-        """Serialize this block to a JSON-compatible dict (camelCase keys)."""
+    def to_dict(self) -> dict[str, object]: ...
 
     @classmethod
     @abstractmethod
-    def _from_dict_payload(cls, payload: Mapping[str, object]) -> Self:
-        """Parse validated payload (``type`` already checked by dispatcher)."""
+    def _from_dict_payload(cls, payload: Mapping[str, object]) -> Self: ...
 
     @classmethod
     def from_dict(cls, d: Mapping[str, object]) -> Self:
-        """Deserialize a content block or dispatch from the abstract base."""
         if cls is ContentBlock:
             tag = d.get("type")
             if not isinstance(tag, str) or tag not in _DISPATCH:
@@ -203,8 +175,6 @@ class ContentBlock(ABC):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ToolConfirmationAction:
-    """Tool confirmation payload for :class:`ActionRequired`."""
-
     ACTION_TYPE: ClassVar[str] = "toolConfirmation"
     id: str
     tool_name: str
@@ -214,8 +184,6 @@ class ToolConfirmationAction:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ElicitationAction:
-    """Elicitation request payload for :class:`ActionRequired`."""
-
     ACTION_TYPE: ClassVar[str] = "elicitation"
     id: str
     message: str
@@ -224,8 +192,6 @@ class ElicitationAction:
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ElicitationResponseAction:
-    """Elicitation response payload for :class:`ActionRequired`."""
-
     ACTION_TYPE: ClassVar[str] = "elicitationResponse"
     id: str
     user_data: dict[str, object]
@@ -248,8 +214,6 @@ SystemNotificationType = Literal[
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Text(ContentBlock):
-    """Plain text segment."""
-
     TYPE: ClassVar[str] = "text"
     text: str
 
@@ -261,17 +225,11 @@ class Text(ContentBlock):
         return cls(text=_require_str(payload, "text", context="Text"))
 
 
-# Providers bill an image by its pixels, not its base64 length. Previews are
-# capped at 1200 px, and Anthropic charges ceil(edge / 28) squared: 43 * 43
-# = 1,849 tokens at that cap. 2,000 rounds up, so a local estimate compacts
-# early rather than overflowing.
 IMAGE_TOKEN_ESTIMATE = 2000
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Image(ContentBlock):
-    """Base64 image payload."""
-
     TYPE: ClassVar[str] = "image"
     mime_type: str
     data: str
@@ -298,8 +256,6 @@ class Image(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class File(ContentBlock):
-    """Base64 document payload (e.g. PDF)."""
-
     TYPE: ClassVar[str] = "file"
     mime_type: str
     data: str
@@ -326,8 +282,6 @@ class File(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class AttachmentRef(ContentBlock):
-    """Reference to a session-scoped uploaded attachment (client / pre-freeze user turn)."""
-
     TYPE: ClassVar[str] = "attachmentRef"
     attachment_id: str
     mime_type: str
@@ -354,8 +308,6 @@ class AttachmentRef(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class AttachmentDescriptor(ContentBlock):
-    """Structured attachment metadata for SSE/UI (not persisted in history)."""
-
     TYPE: ClassVar[str] = "attachmentDescriptor"
     attachment_id: str
     mime_type: str
@@ -384,13 +336,39 @@ class AttachmentDescriptor(ContentBlock):
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
+class FrozenAttachmentMetadata(ContentBlock):
+    TYPE: ClassVar[str] = "frozenAttachmentMetadata"
+    kind: str
+    mime_type: str | None = None
+    attachment_id: str | None = None
+    path: str | None = None
+    filename: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        return _drop_none(
+            {
+                "type": self.TYPE,
+                "kind": self.kind,
+                "mimeType": self.mime_type,
+                "attachmentId": self.attachment_id,
+                "path": self.path,
+                "filename": self.filename,
+            }
+        )
+
+    @classmethod
+    def _from_dict_payload(cls, payload: Mapping[str, object]) -> Self:
+        return cls(
+            kind=_require_str(payload, "kind", context="FrozenAttachmentMetadata"),
+            mime_type=_optional_str(payload, "mimeType"),
+            attachment_id=_optional_str(payload, "attachmentId"),
+            path=_optional_str(payload, "path"),
+            filename=_optional_str(payload, "filename"),
+        )
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
 class ToolRequest(ContentBlock):
-    """Model-issued tool invocation request.
-
-    ``metadata`` carries opaque, provider-specific round-trip data (e.g. Vertex
-    Gemini's ``thoughtSignature``). It is omitted from JSON when None or empty.
-    """
-
     TYPE: ClassVar[str] = "toolRequest"
     id: str
     name: str
@@ -424,8 +402,6 @@ class ToolRequest(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ToolResponse(ContentBlock):
-    """Tool execution result as nested content blocks."""
-
     TYPE: ClassVar[str] = "toolResponse"
     id: str
     tool_name: str
@@ -453,8 +429,6 @@ class ToolResponse(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ToolConfirmationRequest(ContentBlock):
-    """Request for user confirmation before running a tool."""
-
     TYPE: ClassVar[str] = "toolConfirmationRequest"
     id: str
     tool_name: str
@@ -484,8 +458,6 @@ class ToolConfirmationRequest(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class FrontendToolRequest(ContentBlock):
-    """Tool request directed at frontend tooling."""
-
     TYPE: ClassVar[str] = "frontendToolRequest"
     id: str
     name: str
@@ -515,8 +487,6 @@ class FrontendToolRequest(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class Thinking(ContentBlock):
-    """Model reasoning text (opaque to most consumers)."""
-
     TYPE: ClassVar[str] = "thinking"
     thinking: str
     signature: str = ""
@@ -541,8 +511,6 @@ class Thinking(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class RedactedThinking(ContentBlock):
-    """Opaque redacted reasoning blob."""
-
     TYPE: ClassVar[str] = "redactedThinking"
     data: str
 
@@ -556,8 +524,6 @@ class RedactedThinking(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class SystemNotification(ContentBlock):
-    """System-originated notification block."""
-
     TYPE: ClassVar[str] = "systemNotification"
     notification_type: SystemNotificationType
     msg: str
@@ -584,8 +550,6 @@ class SystemNotification(ContentBlock):
 
 @dataclass(frozen=True, kw_only=True, slots=True)
 class ActionRequired(ContentBlock):
-    """User or UI must take action (sub-tagged by ``data.actionType``)."""
-
     TYPE: ClassVar[str] = "actionRequired"
     data: ActionRequiredData
 
@@ -605,6 +569,7 @@ _DISPATCH.update(
         "file": File,
         "attachmentRef": AttachmentRef,
         "attachmentDescriptor": AttachmentDescriptor,
+        "frozenAttachmentMetadata": FrozenAttachmentMetadata,
         "toolRequest": ToolRequest,
         "toolResponse": ToolResponse,
         "toolConfirmationRequest": ToolConfirmationRequest,
@@ -627,6 +592,7 @@ __all__ = [
     "ElicitationResponseAction",
     "File",
     "FrontendToolRequest",
+    "FrozenAttachmentMetadata",
     "IMAGE_TOKEN_ESTIMATE",
     "Image",
     "RedactedThinking",

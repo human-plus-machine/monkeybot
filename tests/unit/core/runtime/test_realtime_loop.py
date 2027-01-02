@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.runtime.realtime_loop``."""
-
 from __future__ import annotations
 
 from monkeybot.core.context import TurnContext
@@ -118,7 +116,6 @@ class TestRunRealtimeTurn:
         assert tool_results[0].tool_name == "read_file"
         assert len(executor.calls) == 1
         assert executor.calls[0].name == "read_file"
-        # user + assistant(with tool request) + tool response user message
         assert len(history.rows) == 3
         assert history.rows[1].role == "assistant"
         assert isinstance(history.rows[1].content[0], ToolRequest)
@@ -202,7 +199,6 @@ class TestRunRealtimeTurn:
         assert tool_results[0].is_error is True
 
     async def test_all_parse_error_batch_rejects_without_executing(self) -> None:
-        """Realtime rejects all-parse_error batches (no Done.truncated path)."""
         history = FakeHistory()
         executor = RecordingExecutor()
         ctx = _ctx()
@@ -400,10 +396,6 @@ class TestRunRealtimeTurn:
         assert "Ada" in (result.result or "")
 
     async def test_tool_confirm_always_routes_to_grants_persist(self) -> None:
-        """Mirrors the SSE-loop grant-routing test (test_loop.py): an
-        "always" approval on a grant_kind="command" confirm persists via
-        ctx.grants_persist, not approvals_persist, and records the grant on
-        ctx.turn_command_grants for the rest of the turn."""
         import asyncio
         import dataclasses
 
@@ -550,7 +542,6 @@ class TestRunRealtimeTurn:
 
         fut = bus.pending_responses.get("c1")
         assert fut is not None and not fut.done()
-        # Match ClientInterruptFrame: set cancelled, then abandon pending.
         cancel.set()
         bus.abandon_pending_cancel_all()
 
@@ -654,7 +645,6 @@ class TestRunRealtimeTurn:
         assert task.cancelled()
 
     async def test_tool_confirm_teardown_abandon_does_not_settle(self) -> None:
-        """Websocket close abandons pending keys without setting cancelled."""
         import asyncio
         import dataclasses
         from collections import deque
@@ -733,9 +723,7 @@ class TestRunRealtimeTurn:
         task = asyncio.create_task(_consume())
         await bus.confirm_event.wait()
         await asyncio.sleep(0.05)
-        # Earlier barge-in leaves cancelled set for the whole websocket session.
         cancel.set()
-        # _close_session clears the sticky flag before abandoning pending keys.
         cancel.clear()
         bus.abandon_pending_cancel_all()
         try:
@@ -743,3 +731,171 @@ class TestRunRealtimeTurn:
         except asyncio.CancelledError:
             pass
         assert not any(isinstance(b, ToolResponse) for m in history.rows for b in m.content)
+
+    async def test_parallel_safe_tools_execute_concurrently_and_preserve_order(self) -> None:
+        import asyncio
+        import dataclasses
+
+        entered = 0
+        both_started = asyncio.Event()
+        release_first = asyncio.Event()
+
+        class ConcurrentExecutor:
+            async def execute(self, *, call: ToolCall, ctx: TurnContext) -> ToolExecutionResult:
+                nonlocal entered
+                del ctx
+                entered += 1
+                if entered == 2:
+                    both_started.set()
+                await asyncio.wait_for(both_started.wait(), timeout=1.0)
+                if call.call_id == "c1":
+                    await asyncio.wait_for(release_first.wait(), timeout=1.0)
+                else:
+                    release_first.set()
+                return ToolExecutionResult.ok_text(f"res:{call.call_id}")
+
+        ctx = dataclasses.replace(
+            _ctx(),
+            tools=[ToolDef("read_file", "Read", {}, parallel_safe=True)],
+        )
+        history = FakeHistory()
+        tool_results: list[ToolResponse] = []
+        events = await _collect_events(
+            run_realtime_turn(
+                "read both",
+                "",
+                [
+                    RealtimeToolCall(call_id="c1", name="read_file", args={"path": "a"}),
+                    RealtimeToolCall(call_id="c2", name="read_file", args={"path": "b"}),
+                ],
+                ctx,
+                history=history,
+                tool_executor=ConcurrentExecutor(),
+                tool_results_out=tool_results,
+            )
+        )
+        result_events = [e for e in events if isinstance(e, ToolCallResult)]
+        assert [e.call_id for e in result_events] == ["c1", "c2"]
+        assert [e.result for e in result_events] == ["res:c1", "res:c2"]
+        assert [r.id for r in tool_results] == ["c1", "c2"]
+
+    async def test_parallel_safe_tools_respect_bounded_concurrency(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        import asyncio
+        import dataclasses
+
+        monkeypatch.setenv("MONKEYBOT_PARALLEL_TOOL_CONCURRENCY", "2")
+        in_flight = 0
+        peak = 0
+
+        class CountingExecutor:
+            async def execute(self, *, call: ToolCall, ctx: TurnContext) -> ToolExecutionResult:
+                nonlocal in_flight, peak
+                del ctx
+                in_flight += 1
+                peak = max(peak, in_flight)
+                try:
+                    await asyncio.sleep(0.02)
+                finally:
+                    in_flight -= 1
+                return ToolExecutionResult.ok_text(call.call_id)
+
+        ctx = dataclasses.replace(
+            _ctx(),
+            tools=[ToolDef("read_file", "Read", {}, parallel_safe=True)],
+        )
+        calls = [
+            RealtimeToolCall(call_id=f"c{i}", name="read_file", args={"i": i}) for i in range(6)
+        ]
+        tool_results: list[ToolResponse] = []
+        await _collect_events(
+            run_realtime_turn(
+                "read many",
+                "",
+                calls,
+                ctx,
+                history=FakeHistory(),
+                tool_executor=CountingExecutor(),
+                tool_results_out=tool_results,
+            )
+        )
+        assert peak == 2
+        assert [r.id for r in tool_results] == [f"c{i}" for i in range(6)]
+        assert all(not r.is_error for r in tool_results)
+
+    async def test_non_parallel_safe_tool_acts_as_serial_barrier(self) -> None:
+        import asyncio
+        import dataclasses
+
+        log: list[str] = []
+
+        class TracingExecutor:
+            async def execute(self, *, call: ToolCall, ctx: TurnContext) -> ToolExecutionResult:
+                del ctx
+                log.append(f"start:{call.call_id}")
+                await asyncio.sleep(0.01)
+                log.append(f"end:{call.call_id}")
+                return ToolExecutionResult.ok_text(call.call_id)
+
+        ctx = dataclasses.replace(
+            _ctx(),
+            tools=[
+                ToolDef("read_file", "Read", {}, parallel_safe=True),
+                ToolDef("write_file", "Write", {}, parallel_safe=False),
+            ],
+        )
+        await _collect_events(
+            run_realtime_turn(
+                "mixed",
+                "",
+                [
+                    RealtimeToolCall(call_id="r1", name="read_file", args={}),
+                    RealtimeToolCall(call_id="w1", name="write_file", args={}),
+                    RealtimeToolCall(call_id="r2", name="read_file", args={}),
+                ],
+                ctx,
+                history=FakeHistory(),
+                tool_executor=TracingExecutor(),
+            )
+        )
+        assert log == [
+            "start:r1",
+            "end:r1",
+            "start:w1",
+            "end:w1",
+            "start:r2",
+            "end:r2",
+        ]
+
+    async def test_task_calls_execute_in_parallel_chunk(self) -> None:
+        import asyncio
+
+        entered = 0
+        both_started = asyncio.Event()
+
+        class ParallelTaskExecutor:
+            async def execute(self, *, call: ToolCall, ctx: TurnContext) -> ToolExecutionResult:
+                nonlocal entered
+                del ctx
+                entered += 1
+                if entered == 2:
+                    both_started.set()
+                await asyncio.wait_for(both_started.wait(), timeout=1.0)
+                return ToolExecutionResult.ok_text(f"task:{call.call_id}")
+
+        tool_results: list[ToolResponse] = []
+        await _collect_events(
+            run_realtime_turn(
+                "delegate",
+                "",
+                [
+                    RealtimeToolCall(call_id="t1", name="task", args={"task": "a"}),
+                    RealtimeToolCall(call_id="t2", name="task", args={"task": "b"}),
+                ],
+                _ctx(),
+                history=FakeHistory(),
+                tool_executor=ParallelTaskExecutor(),
+                tool_results_out=tool_results,
+            )
+        )
+        assert [r.id for r in tool_results] == ["t1", "t2"]
+        assert all(not r.is_error for r in tool_results)

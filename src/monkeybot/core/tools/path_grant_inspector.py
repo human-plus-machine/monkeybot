@@ -1,16 +1,3 @@
-"""Out-of-workspace path policy for file tools and ``run_command``.
-
-Reads of a non-credential path under the user's home directory are allowed
-without a prompt. Writes, and any ``run_command`` path under home and outside
-the workspace, ask once for that folder (``grant_kind="path_write"``). Paths
-outside home, and credential / keychain / browser-profile paths, are denied
-regardless of approval.
-
-A workspace-relative path never reaches the ask: it can only resolve inside
-the workspace. ``WorkspaceFileService`` then enforces the same split at
-execution time (``allow_home_reads`` / ``extra_write_roots``).
-"""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -25,6 +12,7 @@ from monkeybot.core.tools.grant_store import (
 )
 from monkeybot.core.tools.inspector import Decision, InspectorToolCall, parse_run_command
 from monkeybot.core.tools.linked_roots import LinkedRootsStore, default_links_file
+from monkeybot.core.tools.path_args import FILE_PATH_ARGS, READ_PATH_ARGS
 from monkeybot.core.tools.terminal import _path_candidates, argv_values
 
 _CREDENTIAL_DENY = Decision(
@@ -61,23 +49,10 @@ _HOME_ROOT_DENY = Decision(
 
 
 def _resolve_user_path(raw: str) -> Path | None:
-    """``raw`` expanded (``~``/``~/...`` only) and resolved, or None when it names
-    another user's home (``~bob``) or cannot be resolved — callers deny those
-    rather than let them resolve against the gateway's cwd.
-    """
     try:
         return expand_user_tilde(raw).resolve()
     except (ValueError, RuntimeError, OSError):
         return None
-
-
-# Argument names ``CoreToolExecutor`` accepts for a path (its ``_str_arg(args,
-# "path", "file_path", "file")`` / ``("path", "root", "dir")`` / ``("root",
-# "path")`` calls). The inspector must screen every alias the executor might
-# read, or a model that spells the argument differently skips the prompt and
-# then hard-fails inside ``WorkspaceFileService`` with ``path_needs_grant``.
-_FILE_PATH_ARGS = ("path", "file_path", "file")
-_READ_PATH_ARGS = ("path", "file_path", "file", "root", "dir")
 
 
 def _home() -> Path | None:
@@ -135,8 +110,6 @@ def _run_command_paths(call: InspectorToolCall) -> list[str]:
 
 
 class PathGrantInspector:
-    """``ToolInspector`` for home-directory reads and folder write grants."""
-
     def __init__(
         self,
         *,
@@ -144,16 +117,18 @@ class PathGrantInspector:
         grants_path: Path | None = None,
         sandbox_active: Callable[[], bool] | None = None,
         links_file: Path | None = None,
+        home_dir: Path | None = None,
     ) -> None:
-        # ``sandbox_active`` is asked per call: the session's sandbox setting can
-        # change on a config reload. While it is on, ``run_command`` cannot see a
-        # granted host folder, so asking for one would only fail afterwards.
         self._sandbox_active = sandbox_active
         self._workspace_root = workspace_root.resolve()
+        self._home_dir = home_dir.resolve() if home_dir is not None else None
         self._grants_cache = GrantStoreCache(grants_path) if grants_path is not None else None
         self._links_store = LinkedRootsStore(
             links_file if links_file is not None else default_links_file()
         )
+
+    def _resolve_home(self) -> Path | None:
+        return self._home_dir if self._home_dir is not None else _home()
 
     def _write_granted(self, folder: Path, ctx: TurnContext) -> bool:
         names = list(ctx.turn_write_path_grants)
@@ -175,7 +150,7 @@ class PathGrantInspector:
             return _CREDENTIAL_DENY
         if self._in_linked_root(resolved):
             return Decision(kind="allow")
-        home = _home()
+        home = self._resolve_home()
         if home is None or not (resolved == home or is_within(resolved, home)):
             return _OUTSIDE_HOME_DENY
         folder = resolved if resolved.is_dir() else resolved.parent
@@ -214,21 +189,15 @@ class PathGrantInspector:
             return Decision(kind="allow")
         if is_credential_path(resolved):
             return _CREDENTIAL_DENY
-        home = _home()
+        home = self._resolve_home()
         if home is None or not (resolved == home or is_within(resolved, home)):
             return _OUTSIDE_HOME_DENY
         return Decision(kind="allow")
 
     def _relative_credential_arg(self, call: InspectorToolCall) -> bool:
-        """A bare/relative argv value (``.env``, ``repo/.ssh/id_rsa``) that resolves,
-        against a cwd outside the workspace, onto a credential path.
-
-        ``_path_candidates`` only inspects values that *look* like paths, so
-        ``cat .env`` with ``cwd="~/Projects"`` would otherwise sail through.
-        """
         raw_cwd = call.args.get("cwd")
         if not (isinstance(raw_cwd, str) and _looks_absolute_or_home(raw_cwd.strip())):
-            return False  # no cwd, or a workspace-relative one: workspace files are the agent's
+            return False
         cwd = _resolve_user_path(raw_cwd.strip())
         if cwd is None or self._in_workspace(cwd):
             return False
@@ -238,7 +207,7 @@ class PathGrantInspector:
             return False
         for value in argv_values(cmd, rest):
             if _looks_absolute_or_home(value):
-                continue  # screened below with the other absolute paths
+                continue
             resolved = (cwd / value).resolve()
             if not self._in_workspace(resolved) and is_credential_path(resolved):
                 return True
@@ -255,7 +224,7 @@ class PathGrantInspector:
 
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
         if call.name in PATH_GRANT_TOOLS:
-            raws = _string_args(call, _READ_PATH_ARGS)
+            raws = _string_args(call, READ_PATH_ARGS)
             if not raws:
                 return Decision(kind="allow")
             return self._first_decision([self._read_decision(raw) for raw in raws])
@@ -264,7 +233,7 @@ class PathGrantInspector:
             raws = (
                 _apply_patch_paths(call)
                 if call.name == "apply_patch"
-                else _string_args(call, _FILE_PATH_ARGS)
+                else _string_args(call, FILE_PATH_ARGS)
             )
             if not raws:
                 return Decision(kind="allow")
@@ -288,7 +257,7 @@ class PathGrantInspector:
                     if self._sandbox_active is not None and self._sandbox_active():
                         return _SANDBOX_PATH_DENY
                     continue
-                home = _home()
+                home = self._resolve_home()
                 if home is None or not (resolved == home or is_within(resolved, home)):
                     continue
                 if self._sandbox_active is not None and self._sandbox_active():

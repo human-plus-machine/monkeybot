@@ -1,5 +1,3 @@
-"""Tavily web search backend (requires TAVILY_API_KEY)."""
-
 from __future__ import annotations
 
 from monkeybot.web_search.protocol import SearchResult

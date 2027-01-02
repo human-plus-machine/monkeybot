@@ -1,10 +1,7 @@
-"""Shared text normalization for fuzzy match paths (patch + replace_in_file)."""
-
 from __future__ import annotations
 
 
 def normalize_unicode_punctuation(s: str) -> str:
-    """Map common smart quotes/dashes/nbsp to ASCII equivalents for matching."""
     return (
         s.replace("\u2018", "'")
         .replace("\u2019", "'")

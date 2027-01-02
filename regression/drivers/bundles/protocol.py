@@ -1,10 +1,3 @@
-"""Bundle contract for the loop driver.
-
-A bundle owns one slice of scenario setup. ``prepare`` runs before the turn,
-``register`` adds hooks, and ``close`` releases what that bundle opened.
-Per-run state lives on :class:`RunCtx`, never on the bundle.
-"""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -16,14 +9,11 @@ from monkeybot.core.hooks import HookManager
 from regression.schema.scenario import Scenario
 
 
-class LoopDriverError(RuntimeError):
-    """The loop driver cannot run this scenario as written."""
+class LoopDriverError(RuntimeError): ...
 
 
 @dataclass
 class RunCtx:
-    """Locals :func:`regression.drivers.loop._run` used to keep on the stack."""
-
     scenario: Scenario
     workdir: Path
     cfg: RuntimeConfig
@@ -42,6 +32,7 @@ class RunCtx:
     advertised: list[Any] | None = None
     catalog: tuple[str, ...] = ()
     executor: Any = None
+    executor_factory: Any = None
     backend: Any = None
     loop_store: Any = None
     todo_store: Any = None
@@ -64,22 +55,22 @@ class RunCtx:
     host_tools: list[Any] = field(default_factory=list)
     computer_inspector: Any = None
     approvals_persist: Any = None
-    huge_trash_root: Path | None = None
+    palace_search: Any = None
 
 
 class Bundle:
-    """One discovered unit. Subclasses set ``order`` and ``hooks``."""
-
     order: int = 0
     hooks: tuple[str, ...] = ()
-    # True registers after EvalHook, matching the previous verifier and task ledger.
-    after_eval: bool = False
 
     async def prepare(self, ctx: RunCtx) -> None:
         return None
 
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
         del manager, ctx
+        return None
+
+    async def after_turn(self, ctx: RunCtx) -> None:
+        del ctx
         return None
 
     async def close(self, ctx: RunCtx) -> None:

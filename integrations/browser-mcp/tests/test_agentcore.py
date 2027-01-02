@@ -1,9 +1,3 @@
-"""AgentCore backend tests: dispatch, session lifecycle, teardown on stop/shutdown.
-
-No real AWS/browser calls -- browser_session, AgentCoreAdmin, and
-playwright_helpers.connect/disconnect are all mocked.
-"""
-
 from __future__ import annotations
 
 import sys
@@ -43,9 +37,6 @@ def _reset_state(monkeypatch: pytest.MonkeyPatch):
     in_app_cdp._env_set_from_in_app_file = original_from_file
 
 
-# --- agentcore_backend_requested() ---
-
-
 def test_agentcore_not_requested_when_backend_unset() -> None:
     assert agentcore.agentcore_backend_requested() is False
 
@@ -77,9 +68,6 @@ def test_other_backend_value_not_requested(monkeypatch: pytest.MonkeyPatch) -> N
     assert agentcore.agentcore_backend_requested() is False
 
 
-# --- resolve_region() ---
-
-
 def test_resolve_region_defaults_to_us_east_1(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AWS_REGION", raising=False)
     monkeypatch.delenv("AWS_DEFAULT_REGION", raising=False)
@@ -98,9 +86,6 @@ def test_resolve_region_falls_back_to_aws_default_region(monkeypatch: pytest.Mon
     assert agentcore.resolve_region() == "us-west-2"
 
 
-# --- AgentCoreAdmin session lifecycle ---
-
-
 def _fake_browser_session_module():
     client = MagicMock()
     client.generate_ws_headers.return_value = ("wss://example/ws", {"Authorization": "sig"})
@@ -112,12 +97,6 @@ def _fake_browser_session_module():
 
 
 def _patched_browser_client(monkeypatch: pytest.MonkeyPatch, session_factory) -> None:
-    """Inject a fake bedrock_agentcore.tools.browser_client module tree.
-
-    bedrock-agentcore is an optional (agentcore-extra) dependency, not
-    installed in the base test environment, so patch() can't resolve its
-    dotted path -- fake the module hierarchy in sys.modules instead.
-    """
     tools_mod = ModuleType("bedrock_agentcore.tools")
     browser_client_mod = ModuleType("bedrock_agentcore.tools.browser_client")
     browser_client_mod.browser_session = session_factory
@@ -167,18 +146,15 @@ def test_stop_session_calls_exit_once(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_stop_session_idempotent_before_and_after_start(monkeypatch: pytest.MonkeyPatch) -> None:
     admin = agentcore.AgentCoreAdmin("us-east-1")
-    admin.stop_session()  # never started -- must not raise
+    admin.stop_session()
 
     session_factory, cm, _client = _fake_browser_session_module()
     _patched_browser_client(monkeypatch, session_factory)
     admin.ensure_session()
     admin.stop_session()
-    admin.stop_session()  # second call is a no-op
+    admin.stop_session()
 
     cm.__exit__.assert_called_once()
-
-
-# --- backend.browser_harness() dispatch ---
 
 
 def test_browser_harness_dispatches_to_agentcore(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -218,8 +194,6 @@ def test_browser_harness_reuses_bound_agentcore_session(monkeypatch: pytest.Monk
 def test_explicit_cdp_still_wins_with_backend_agentcore_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """BROWSER_BACKEND=agentcore is set, but an explicit BU_CDP_URL must still
-    route through the existing browser_harness path, not AgentCore."""
     monkeypatch.setenv("BROWSER_BACKEND", "agentcore")
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9222")
 
@@ -234,9 +208,6 @@ def test_explicit_cdp_still_wins_with_backend_agentcore_set(
 
     assert result == (helpers, admin)
     assert chat_context.shared().bound_cdp == "http://127.0.0.1:9222"
-
-
-# --- browser_stop / shutdown teardown ---
 
 
 def test_browser_stop_calls_stop_session_for_agentcore() -> None:
@@ -267,12 +238,6 @@ def test_browser_stop_does_not_call_stop_session_for_non_agentcore() -> None:
 
 
 def test_browser_stop_stops_leftover_daemon_when_never_bound_here() -> None:
-    """Fresh process, _bh never set: browser_stop must still best-effort stop
-
-    browser-harness's daemon, since an external/leftover daemon (e.g. a
-    still-billing Browser Use Cloud session from a prior process) may be
-    alive -- matching _browser_harness()'s own "Fresh process" comment.
-    """
     assert chat_context.shared().bh is None
     with patch("browser_harness.admin.restart_daemon") as mock_restart:
         result = server.browser_stop()
@@ -282,8 +247,6 @@ def test_browser_stop_stops_leftover_daemon_when_never_bound_here() -> None:
 
 
 def test_browser_stop_returns_error_payload_on_failure() -> None:
-    """A failing teardown surfaces {"ok": false, ...}, not a raw traceback --
-    matching the convention every other browser_* tool follows on failure."""
     fake_admin = MagicMock()
     fake_admin.stop_session.side_effect = RuntimeError("boom")
     chat_context.shared().bh = (MagicMock(), fake_admin)
@@ -318,23 +281,17 @@ def test_shutdown_swallows_agentcore_stop_errors() -> None:
     chat_context.shared().bh = (MagicMock(), fake_admin)
     chat_context.shared().bound_cdp = "agentcore"
 
-    server._stop_daemon_for_shutdown()  # must not raise
+    server._stop_daemon_for_shutdown()
 
     assert chat_context.shared().bh is None
     assert chat_context.shared().bound_cdp is None
 
 
 def test_shutdown_stops_leftover_daemon_when_never_bound_here() -> None:
-    """Same "fresh process, external daemon may be alive" safety net as
-
-    browser_stop applies to the atexit/SIGTERM hook too."""
     assert chat_context.shared().bh is None
     with patch("browser_harness.admin.restart_daemon") as mock_restart:
         server._stop_daemon_for_shutdown()
     mock_restart.assert_called_once()
-
-
-# --- AgentCore reconnect-on-stale-session hook ---
 
 
 def test_reconnect_agentcore_stops_and_restarts_session() -> None:

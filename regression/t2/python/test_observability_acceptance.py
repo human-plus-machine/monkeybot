@@ -1,5 +1,3 @@
-"""Phase 7 agent-automatable acceptance checks (observability AC-*)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -161,7 +159,6 @@ async def gateway_client_otel(
 @pytest.mark.t2
 @pytest.mark.asyncio
 async def test_ac_001_tracing_disabled_gateway_reply(gateway_client_disabled: AsyncClient) -> None:
-    """AC-001: agent works with MONKEYBOT_OTEL_ENABLED=false."""
     from monkeybot.gateway.sse.app import app
     from monkeybot.observability import is_observability_enabled
 
@@ -192,7 +189,6 @@ async def test_ac_001_tracing_disabled_gateway_reply(gateway_client_disabled: As
 async def test_ac_002_nested_spans_on_gateway_turn(
     gateway_client_otel: tuple[AsyncClient, InMemorySpanExporter],
 ) -> None:
-    """AC-002: run → turn → llm spans on one gateway message (in-memory export)."""
     client, exporter = gateway_client_otel
     from monkeybot.gateway.sse.app import app
 
@@ -225,7 +221,6 @@ async def test_ac_002_nested_spans_on_gateway_turn(
 async def test_ac_014_turn_complete_trace_id_in_sse(
     gateway_client_otel: tuple[AsyncClient, InMemorySpanExporter],
 ) -> None:
-    """AC-014: TurnComplete includes trace_id when tracing enabled."""
     client, _exporter = gateway_client_otel
     from monkeybot.gateway.sse.app import app
 
@@ -250,7 +245,6 @@ async def test_ac_014_turn_complete_trace_id_in_sse(
 
 @pytest.mark.t2
 def test_ac_013_runbook_documents_production_sampling() -> None:
-    """AC-013: production sampling env documented in runbook."""
     text = (Path(__file__).resolve().parents[3] / "docs" / "observability-runbook.md").read_text(
         encoding="utf-8"
     )

@@ -1,10 +1,3 @@
-"""WebSocket frame protocol for MonkeyBot realtime sessions.
-
-Frames are either binary audio chunks or JSON control messages. The gateway keeps
-client/gateway audio formats fixed per deployment; the provider may negotiate a
-different format internally, but the client contract is stable.
-"""
-
 from __future__ import annotations
 
 import json
@@ -16,38 +9,28 @@ from monkeybot.core.llm.realtime_provider import AudioFormat
 
 @dataclass(frozen=True)
 class ClientConnectFrame:
-    """First message from the client; requests a realtime session for the given id."""
-
     kind: Literal["connect"] = "connect"
     session_id: str = ""
 
 
 @dataclass(frozen=True)
 class ClientTextFrame:
-    """Text input from the client."""
-
     kind: Literal["text"] = "text"
     text: str = ""
 
 
 @dataclass(frozen=True)
 class ClientInterruptFrame:
-    """Client explicitly requests to interrupt the current assistant turn."""
-
     kind: Literal["interrupt"] = "interrupt"
 
 
 @dataclass(frozen=True)
 class ClientAudioStreamEndFrame:
-    """Client finished a push-to-talk utterance; provider should treat speech as complete."""
-
     kind: Literal["audio_stream_end"] = "audio_stream_end"
 
 
 @dataclass(frozen=True)
 class ClientCloseFrame:
-    """Client is closing the realtime session gracefully."""
-
     kind: Literal["close"] = "close"
     reason: str = "client_close"
 
@@ -197,7 +180,6 @@ def _frame_size_for(fmt: AudioFormat) -> int:
 
 
 def audio_duration_sec(chunk: bytes, fmt: AudioFormat) -> float:
-    """Duration in seconds for a PCM (or similar) audio chunk."""
     bytes_per_sample = 2 if fmt.encoding.startswith("pcm_s") else 1
     frame_size = bytes_per_sample * fmt.channels
     if frame_size == 0:
@@ -207,7 +189,6 @@ def audio_duration_sec(chunk: bytes, fmt: AudioFormat) -> float:
 
 
 def parse_client_frame(data: str | bytes) -> ClientFrame:
-    """Parse a client JSON control frame."""
     if isinstance(data, bytes):
         raise ProtocolError("Binary frames are audio chunks and must be handled before parsing")
     try:
@@ -243,7 +224,6 @@ def parse_client_frame(data: str | bytes) -> ClientFrame:
 
 
 def parse_server_frame(data: str) -> ServerFrame:
-    """Parse a server JSON control frame."""
     try:
         payload = json.loads(data)
     except json.JSONDecodeError as exc:
@@ -317,7 +297,6 @@ def parse_server_frame(data: str) -> ServerFrame:
 
 
 def encode_server_frame(frame: ServerFrame) -> str | bytes:
-    """Encode a server frame to JSON text or binary audio."""
     if isinstance(frame, ServerAudioFrame):
         return frame.chunk
     payload: dict[str, Any] = {"kind": frame.kind}
@@ -375,8 +354,7 @@ def encode_server_frame(frame: ServerFrame) -> str | bytes:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
 
-class ProtocolError(Exception):
-    """Malformed realtime frame."""
+class ProtocolError(Exception): ...
 
 
 __all__ = [

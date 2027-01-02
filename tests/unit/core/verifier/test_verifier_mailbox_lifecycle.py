@@ -1,5 +1,3 @@
-"""Request-scoped mailbox open/clear isolation (SSE and sequential Live)."""
-
 from __future__ import annotations
 
 from dataclasses import replace

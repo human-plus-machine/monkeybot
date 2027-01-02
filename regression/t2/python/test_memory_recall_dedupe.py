@@ -1,5 +1,3 @@
-"""T2-MEM-10: a drawer already in the wake-up block is not repeated by PRE_TURN recall."""
-
 from __future__ import annotations
 
 import pytest
@@ -42,7 +40,5 @@ async def test_turn_two_messages_show_the_fact_once() -> None:
     assert _FACT not in request.system
     assert _RECALL_HEADING not in seen
     assert _RECALL_HEADING not in request.system
-    # The original user row also contains the fact. The tail is the copy
-    # wake-up adds, and recall must not add another.
     tail = seen.split("## System context update", 1)[1]
     assert tail.count(_FACT) == 1

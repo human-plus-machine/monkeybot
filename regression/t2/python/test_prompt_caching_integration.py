@@ -1,5 +1,3 @@
-"""Phase 6 integration: provider-prompt-caching stories wired end-to-end."""
-
 from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
@@ -23,7 +21,6 @@ from testkit.provider import FakeProvider
 @pytest.mark.t2
 @pytest.mark.asyncio
 async def test_cache_split_and_cost_flow_through_loop_to_turn_complete() -> None:
-    """Stories 1+2: UsageEvent split fields → loop accumulation → priced cost_usd."""
     prov = FakeProvider(
         [
             [
@@ -69,7 +66,6 @@ async def test_cache_split_and_cost_flow_through_loop_to_turn_complete() -> None
 
 @pytest.mark.t2
 def test_get_provider_config_builds_openai_provider() -> None:
-    """get_provider_config resolves OpenAI provider without cache toggle."""
     mock_instance = MagicMock()
     with patch(
         "monkeybot.core.config.settings.OpenAIProvider",
@@ -92,7 +88,6 @@ def test_get_provider_config_builds_openai_provider() -> None:
 
 @pytest.mark.t2
 def test_prompt_stable_prefix_before_current_request() -> None:
-    """Story 1: compose_system_prompt keeps volatile task after harness."""
     ctx = _minimal_ctx()
     msgs = [
         Message(role="user", content=[Text(text="Do the thing")]),
@@ -120,7 +115,6 @@ def test_prompt_stable_prefix_before_current_request() -> None:
 @pytest.mark.t2
 @pytest.mark.asyncio
 async def test_gateway_usage_payload_includes_cache_and_cost() -> None:
-    """Stories 2+8: session usage JSON exposes cache split and cost_usd."""
     from monkeybot.gateway.sse.routes import create_app
     from monkeybot.gateway.sse.session_bus import SessionRegistry
     from testkit.gateway_ports import FakeLoopPort

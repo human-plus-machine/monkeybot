@@ -1,10 +1,3 @@
-"""One gateway scenario, in-process, with invariants 5 and 8 enabled.
-
-Invariant 6 (``sse_schema``) is skipped: ``tests/contracts/goldens/sse/schema.json``
-belongs to P2-02 and is not in the tree. Invariant 5 is ``no_sse_intervention``.
-Invariant 8 is ``turn_lock``.
-"""
-
 from __future__ import annotations
 
 import textwrap

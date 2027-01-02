@@ -99,12 +99,11 @@ Install the unified CLI (`monkeybot-cli` in `cli/`) plus harness extras for talk
 #   monkeybot[cli-realtime]   — audio talk (requires PortAudio)
 
 # Global CLI on PATH
-printf 'pillow>=13\n' > /tmp/monkeybot-overrides.txt
-uv tool install --overrides /tmp/monkeybot-overrides.txt monkeybot-cli
+uv tool install monkeybot-cli
 
 # Harness contributors only (editable checkout):
 #   uv sync --extra cli            # or cli-realtime
-#   cd cli && uv tool install --editable . --overrides src/monkeybot_cli/overrides.txt
+#   cd cli && uv tool install --editable .
 ```
 
 ---

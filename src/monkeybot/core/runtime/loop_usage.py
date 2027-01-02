@@ -1,5 +1,3 @@
-"""Usage accounting and provider prompt-token helpers for the agent turn loop."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -67,12 +65,6 @@ def reported_prompt_tokens(
     cache_read_tokens: int,
     cache_creation_tokens: int,
 ) -> int:
-    """Total prompt size from one usage report.
-
-    Gemini's prompt count already includes cached content. Anthropic, Bedrock,
-    and the OpenAI-compatible adapters report uncached input separately from
-    cache read and cache creation.
-    """
     if provider_name == "gemini":
         return input_tokens
     return input_tokens + cache_read_tokens + cache_creation_tokens
@@ -84,7 +76,6 @@ _THINKING_BUDGET_PROVIDERS = frozenset(
 
 
 def _resume_thinking_budget_value(cfg: RuntimeConfig | None) -> str:
-    """``compression.resume_thinking_budget`` from the pinned snapshot, else the store."""
     if cfg is None:
         cfg = get_config_store().current_or_none()
     if cfg is None:
@@ -100,7 +91,6 @@ def _stream_thinking_budget(
     resolved_messages: Sequence[Message],
     cfg: RuntimeConfig | None = None,
 ) -> int | None:
-    """Per-call thinking budget override; None keeps the provider default."""
     if provider.name not in _THINKING_BUDGET_PROVIDERS:
         return None
     raw = _resume_thinking_budget_value(cfg)
@@ -157,15 +147,6 @@ async def _prompt_input_tokens_for_history(
     epoch: ContextEpochTracker | None = None,
     media_memo: MediaMemo | None = None,
 ) -> int:
-    """Provider-accurate prompt size for history rows already persisted (e.g. post-assistant).
-
-    The count is the wire shape: the stable prefix (baseline plus skills) plus
-    the live tail. When ``epoch`` is supplied that shape comes from a
-    non-mutating :meth:`ContextEpochTracker.peek`; otherwise a fresh tracker is
-    peeked, which is the shape of the first call of a user message. Notes in
-    ``extra_system_text`` are counted in the tail, where the request sends them.
-    The live tracker is never mutated by a budget recount.
-    """
     stable, live_parts, stable_parts = _stable_text_and_live_parts(
         ctx, chat_messages, attachment_catalog=attachment_catalog
     )

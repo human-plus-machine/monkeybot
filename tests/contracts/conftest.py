@@ -1,5 +1,3 @@
-"""Mark contract tests as tier 1 and print catalog coverage after the pairing run."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -38,11 +36,6 @@ def pytest_terminal_summary(
     ]
 )
 async def open_backend(request: pytest.FixtureRequest, tmp_path: Path):
-    """Parametrized opener: sqlite always, Postgres and Firestore when configured.
-
-    Yields an async callable ``open_backend(agent_scope=...)`` that shares one
-    database across scopes. Backends it opened are closed after the test.
-    """
     import os
     import uuid
     from typing import Any

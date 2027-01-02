@@ -1,20 +1,3 @@
-"""Codex-style ``apply_patch`` parse + derive + fail-closed apply.
-
-Format (OpenCode / Codex envelope)::
-
-    *** Begin Patch
-    *** Add File: path
-    +line
-    *** Update File: path
-    *** Move to: new_path   # optional
-    @@ context
-     keep
-    -old
-    +new
-    *** Delete File: path
-    *** End Patch
-"""
-
 from __future__ import annotations
 
 import logging
@@ -43,8 +26,6 @@ END_MARKER = "*** End Patch"
 
 
 class PatchError(Exception):
-    """Patch parse or apply validation failure (fail-closed; no disk writes yet)."""
-
     def __init__(
         self,
         message: str,
@@ -99,7 +80,6 @@ def _strip_heredoc(input_text: str) -> str:
 def _parse_header(
     lines: list[str], start_idx: int
 ) -> tuple[Literal["add", "delete", "update"], str, str | None, int] | None:
-    """Return (kind, file_path, move_path, next_idx) or None."""
     line = lines[start_idx]
     if line.startswith("*** Add File:"):
         path = line[len("*** Add File:") :].strip()
@@ -141,44 +121,83 @@ def _bad_hunk_line(path: str, line: str) -> PatchError:
     )
 
 
+def _normalize_update_hunk_lines(
+    lines: list[str], start_idx: int, path: str
+) -> tuple[list[str], int]:
+    raw_lines: list[str] = []
+    i = start_idx
+    while i < len(lines):
+        line = lines[i]
+        if line == _EOF_MARKER:
+            raw_lines.append(line)
+            i += 1
+            continue
+        if line.startswith("***"):
+            break
+        raw_lines.append(line)
+        i += 1
+
+    normalized: list[str] = []
+    in_chunk = False
+    trailing_blanks = 0
+
+    for line in raw_lines:
+        if line.startswith("@@"):
+            if in_chunk and trailing_blanks:
+                del normalized[-trailing_blanks:]
+            trailing_blanks = 0
+            normalized.append(line)
+            in_chunk = True
+            continue
+        if line == _EOF_MARKER:
+            trailing_blanks = 0
+            normalized.append(line)
+            in_chunk = False
+            continue
+        if not in_chunk:
+            if not line.strip():
+                continue
+            if line[0] in " -+":
+                normalized.append("@@")
+                in_chunk = True
+            else:
+                raise _bad_hunk_line(path, line)
+        if line == "":
+            normalized.append(" ")
+            trailing_blanks += 1
+            continue
+        trailing_blanks = 0
+        if line[0] not in " -+":
+            raise _bad_hunk_line(path, line)
+        normalized.append(line)
+
+    if in_chunk and trailing_blanks:
+        del normalized[-trailing_blanks:]
+
+    return normalized, i
+
+
 def _parse_update_chunks(
     lines: list[str], start_idx: int, path: str = ""
 ) -> tuple[list[UpdateChunk], int]:
+    normalized, next_idx = _normalize_update_hunk_lines(lines, start_idx, path)
     chunks: list[UpdateChunk] = []
-    i = start_idx
-    while i < len(lines) and not lines[i].startswith("***"):
-        header = lines[i]
-        if header.startswith("@@"):
-            context_line = header[2:].strip()
-            i += 1
-        elif not header.strip():
-            i += 1
-            continue
-        elif header[0] in " -+":
-            # Codex lets the first chunk omit its ``@@`` header.
-            context_line = ""
-        else:
+    i = 0
+    while i < len(normalized):
+        header = normalized[i]
+        if not header.startswith("@@"):
             raise _bad_hunk_line(path, header)
+        context_line = header[2:].strip()
+        i += 1
         old_lines: list[str] = []
         new_lines: list[str] = []
         is_eof = False
-        trailing_blank = 0
-        while i < len(lines) and not lines[i].startswith("@@"):
-            change = lines[i]
+        while i < len(normalized) and not normalized[i].startswith("@@"):
+            change = normalized[i]
             if change == _EOF_MARKER:
                 is_eof = True
                 i += 1
                 break
-            if change.startswith("***"):
-                break
-            if change == "":
-                # Models often drop the leading space of a blank context line.
-                old_lines.append("")
-                new_lines.append("")
-                trailing_blank += 1
-                i += 1
-                continue
-            trailing_blank = 0
             if change.startswith(" "):
                 content = change[1:]
                 old_lines.append(content)
@@ -190,11 +209,6 @@ def _parse_update_chunks(
             else:
                 raise _bad_hunk_line(path, change)
             i += 1
-        if trailing_blank and not is_eof:
-            # Blank lines closing a chunk are separators, not content; before
-            # ``*** End of File`` they are the file's own trailing blank lines.
-            del old_lines[-trailing_blank:]
-            del new_lines[-trailing_blank:]
         chunks.append(
             UpdateChunk(
                 old_lines=tuple(old_lines),
@@ -203,11 +217,10 @@ def _parse_update_chunks(
                 is_end_of_file=is_eof,
             )
         )
-    return chunks, i
+    return chunks, next_idx
 
 
 def parse_patch(patch_text: str) -> list[Hunk]:
-    """Parse a Codex-style patch into hunks. Raises :class:`PatchError` on invalid input."""
     cleaned = _strip_heredoc(patch_text.strip())
     lines = cleaned.split("\n")
     try:
@@ -291,7 +304,6 @@ def seek_sequence(
     *,
     eof: bool = False,
 ) -> int:
-    """Find ``pattern`` in ``lines`` with exact → rstrip → trim → unicode-normalize passes."""
     if not pattern:
         return -1
     for compare in _COMPARATORS:
@@ -302,7 +314,6 @@ def seek_sequence(
 
 
 def _match_starts(lines: list[str], pattern: list[str], start_index: int) -> list[int]:
-    """Every start index of ``pattern`` at the strictest comparison level that matches."""
     for compare in _COMPARATORS:
         starts = [
             i
@@ -326,7 +337,6 @@ def _ambiguous_hunk(file_path: str, starts: list[int]) -> PatchError:
 
 
 def _context_targets(lines: list[str], chunk: UpdateChunk, header_starts: list[int]) -> set[int]:
-    """Where ``chunk`` would land under each matching ``@@`` header line."""
     if not chunk.old_lines:
         return {start + 1 for start in header_starts}
     pattern = list(chunk.old_lines)
@@ -345,7 +355,6 @@ def derive_new_contents(
     chunks: tuple[UpdateChunk, ...] | list[UpdateChunk],
     original_text: str,
 ) -> str:
-    """Apply update chunks to ``original_text``; raise :class:`PatchError` if a chunk cannot match."""
     original_lines = original_text.split("\n")
     if original_lines and original_lines[-1] == "":
         original_lines = original_lines[:-1]
@@ -371,8 +380,6 @@ def derive_new_contents(
             context_matched = True
 
         if not chunk.old_lines:
-            # Pure insertion: place after the @@ context anchor when present;
-            # otherwise append at EOF (Codex-style "insert at end").
             if context_matched:
                 insertion_idx = line_index
             else:
@@ -422,7 +429,6 @@ class _PlannedOp:
     path: str
     content: str | None = None
     move_path: str | None = None
-    # Prior file body for rollback after a mid-apply failure.
     old_content: str | None = None
 
 
@@ -431,9 +437,7 @@ def _plan_ops(workspace: WorkspaceFileService, hunks: list[Hunk]) -> list[_Plann
         raise PatchError("patch rejected: empty patch (no hunks)", code="empty_patch")
 
     planned: list[_PlannedOp] = []
-    # Destinations claimed by earlier add/move ops in this patch (canonical repo-rel).
     reserved_dests: set[str] = set()
-    # Paths removed by earlier delete/move ops (may be re-added later).
     removed_paths: set[str] = set()
 
     def _canon(path: str) -> tuple[str, Path]:
@@ -520,11 +524,6 @@ def _op_paths(op: _PlannedOp) -> list[str]:
 def _rollback_ops(
     workspace: WorkspaceFileService, done: list[_PlannedOp]
 ) -> tuple[list[str], list[str]]:
-    """Best-effort undo of successfully applied ops (reverse order).
-
-    Returns ``(reverted_paths, dirty_paths)``. Dirty means rollback failed for
-    that op — the workspace may still reflect the partial apply.
-    """
     reverted: list[str] = []
     dirty: list[str] = []
     for op in reversed(done):
@@ -574,7 +573,6 @@ def _rollback_ops(
 
 
 def _with_snippet(entry: dict[str, object], op: _PlannedOp) -> dict[str, object]:
-    """Add ``line`` + numbered ``snippet`` of the first changed region to an update/move entry."""
     if op.content is None or op.old_content is None:
         return entry
     first, last = changed_line_range(op.old_content, op.content)
@@ -603,7 +601,6 @@ def _apply_ops(
             elif op.action == "move":
                 if op.content is None or op.move_path is None:
                     raise PatchError("move op missing content or move_path", code="internal")
-                # Record after the dest write so rollback can remove it if delete fails.
                 workspace.write_file(op.move_path, op.content)
                 done.append(op)
                 workspace.delete_file(op.path)
@@ -650,7 +647,6 @@ def plan_and_apply_patch(
     workspace: WorkspaceFileService,
     hunks: list[Hunk],
 ) -> dict[str, object]:
-    """Validate all hunks, then apply; roll back on mid-apply failure."""
     planned = _plan_ops(workspace, hunks)
     try:
         files = _apply_ops(workspace, planned)

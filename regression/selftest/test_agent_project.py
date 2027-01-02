@@ -1,5 +1,3 @@
-"""Self-checks for the live-eval agent project (regression/t4/agent) and the judge config."""
-
 from __future__ import annotations
 
 import json
@@ -52,13 +50,13 @@ def test_the_agent_project_points_back_at_this_checkout() -> None:
 )
 def test_the_agent_mcp_config_reaches_the_fixture_server(name: str, autoconnect: bool) -> None:
     raw = json.loads((CONFIGS / name).read_text(encoding="utf-8"))
-    env = {"MONKEYBOT_AGENT_ROOT": str(AGENT), "MONKEYBOT_PYTHON": "python"}
+    env = {"REPO_ROOT": str(REPO), "MONKEYBOT_PYTHON": "python"}
     server = interpolate_env_vars(raw, env)["mcpServers"]["fixture"]
     assert server["enabled"] is True
     assert server["autoConnect"] is autoconnect
     assert server["command"] == "python"
     (arg,) = server["args"]
-    assert arg.endswith("/../../fixtures/mcp/fixture_mcp_server.py")
+    assert arg.endswith("/regression/fixtures/mcp/fixture_mcp_server.py")
     assert Path(arg).resolve() == FIXTURE_SERVER
 
 

@@ -9,6 +9,7 @@ hooks:
 config:
   env:
     MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    MONKEYBOT_SUBAGENT_TAPE: echo
     AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
 messages:
 - Ask the child to echo.
@@ -17,7 +18,7 @@ script:
     call_id: c1
     name: task
     args:
-      task: echo
+      task: echo envelope
   - type: done
 - - type: text
     text: The child finished.

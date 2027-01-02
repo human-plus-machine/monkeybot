@@ -1,5 +1,3 @@
-"""CI-style grep gates: banned legacy placeholder / sanitizer symbols in src."""
-
 from __future__ import annotations
 
 import os

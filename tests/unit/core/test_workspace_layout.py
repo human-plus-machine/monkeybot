@@ -1,5 +1,3 @@
-"""Tests for portable workspace root resolution from monkeybot.yaml."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -34,7 +32,6 @@ def test_resolve_prefers_yaml_workspace_root(
     _write_config(tmp_path, workspace_root="./custom-ws")
     monkeypatch.chdir(tmp_path)
     _clear_agent_root_overrides(monkeypatch)
-    # Env must not win over yaml.
     monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(tmp_path / "env-ws"))
     monkeypatch.setenv("WORKSPACE_ROOT", str(tmp_path / "legacy-ws"))
     assert resolve_agent_workspace_root() == ws.resolve()
@@ -45,7 +42,7 @@ def test_resolve_ignores_env_workspace_overrides(
 ) -> None:
     nested = tmp_path / "workspace"
     nested.mkdir()
-    _write_config(tmp_path)  # no paths.workspace_root → default workspace/
+    _write_config(tmp_path)
     monkeypatch.chdir(tmp_path)
     _clear_agent_root_overrides(monkeypatch)
     monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(tmp_path / "env-ws"))

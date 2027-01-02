@@ -1,12 +1,3 @@
-"""Request-scoped snapshot of one thread's history.
-
-A turn reloads the whole thread several times. This wrapper keeps the rows from
-the first full load and serves later loads from that snapshot after a ``last_row``
-probe. The probe is there because a voice call can append to the same thread
-without the turn lock. A store with no ``last_row`` is passed through unchanged,
-so the snapshot is never served unverified.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -27,27 +18,15 @@ logger = logging.getLogger(__name__)
 
 
 def _normalize(message: Message) -> Message:
-    """The row a store would hand back after writing ``message``.
-
-    The stored ``row_id`` is assigned on insert, and blocks come back through
-    ``from_dict``. Doing both before the write makes the snapshot equal a fresh
-    load, including the id.
-    """
     blocks = [ContentBlock.from_dict(block.to_dict()) for block in message.content]
     return Message(role=message.role, content=blocks, row_id=message.row_id or new_row_id())
 
 
 def _copy_rows(rows: list[Message]) -> list[Message]:
-    """A list the caller can mutate without changing the snapshot."""
     return [replace(row, content=list(row.content)) for row in rows]
 
 
 def _same_newest(message: Message, stored: str) -> bool:
-    """True when ``stored`` is the JSON of ``message`` content.
-
-    Parsed rather than compared as text: a backend may re-serialise the JSON
-    and still return the same row.
-    """
     try:
         parsed = json.loads(stored)
     except (json.JSONDecodeError, TypeError, ValueError):
@@ -56,19 +35,14 @@ def _same_newest(message: Message, stored: str) -> bool:
 
 
 class RequestHistory:
-    """``HistoryStore`` for one thread for the duration of one request.
-
-    Writes go to the inner store and then to the snapshot. A write that raises
-    or is cancelled drops the snapshot, and the next load reads the store.
-    """
-
     def __init__(self, inner: HistoryStore, thread_id: str) -> None:
         self._inner = inner
         self._thread_id = thread_id
         self._rows: list[Message] | None = None
-        self._lock = asyncio.Lock()
-        # A snapshot served without a probe can miss a voice-call append and
-        # then be written back by compaction, deleting that append.
+        self._version: int | None = None
+        lock_fn = getattr(inner, "thread_write_lock", None)
+        self._lock: asyncio.Lock = lock_fn(thread_id) if callable(lock_fn) else asyncio.Lock()
+        self._has_version = callable(getattr(inner, "thread_version", None))
         self._can_probe = callable(getattr(inner, "last_row", None))
         if callable(getattr(inner, "append_with_outbox", None)):
             self.append_with_outbox = self._append_with_outbox
@@ -78,13 +52,31 @@ class RequestHistory:
         return cls(inner, thread_id)
 
     def _tracks(self, thread_id: str) -> bool:
-        return self._can_probe and thread_id == self._thread_id
+        return (self._has_version or self._can_probe) and thread_id == self._thread_id
+
+    def _current_version(self) -> int:
+        return int(cast(Any, self._inner).thread_version(self._thread_id))
 
     def _drop(self) -> None:
         self._rows = None
+        self._version = None
 
     async def _is_current(self) -> bool:
         assert self._rows is not None
+        if self._has_version:
+            current_ver = self._current_version()
+            current = self._version is not None and current_ver == self._version
+            if not current:
+                logger.warning(
+                    "request history snapshot stale %s",
+                    kv(
+                        thread_id=self._thread_id,
+                        snapshot_rows=len(self._rows),
+                        snapshot_version=self._version,
+                        store_version=current_ver,
+                    ),
+                )
+            return current
         probed = await self._inner.last_row(self._thread_id)
         rows = self._rows
         if probed is None:
@@ -105,8 +97,10 @@ class RequestHistory:
         return current
 
     async def _fill(self) -> list[Message]:
+        ver = self._current_version() if self._has_version else None
         rows = await self._inner.load(self._thread_id)
         self._rows = rows
+        self._version = ver
         return _copy_rows(rows)
 
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
@@ -134,6 +128,31 @@ class RequestHistory:
         if remember is not None:
             remember()
 
+    async def _append_tracked(
+        self,
+        thread_id: str,
+        normalized: Message,
+        write: Callable[[], Awaitable[None]],
+    ) -> None:
+        before = self._current_version() if self._has_version else None
+
+        def remember() -> None:
+            if not self._has_version:
+                if self._rows is not None:
+                    self._rows.append(normalized)
+                return
+            assert before is not None
+            after = self._current_version()
+            if after == before:
+                return
+            if after == before + 1 and self._rows is not None and self._version == before:
+                self._rows.append(normalized)
+                self._version = after
+            else:
+                self._drop()
+
+        await self._commit(thread_id, write, remember)
+
     async def append(
         self,
         thread_id: str,
@@ -153,19 +172,12 @@ class RequestHistory:
                 )
                 return
             normalized = _normalize(message)
-
-            def remember() -> None:
-                # No snapshot yet: the next load reads the store, which already
-                # includes this row. Extending here would keep a partial thread.
-                if self._rows is not None:
-                    self._rows.append(normalized)
-
-            await self._commit(
+            await self._append_tracked(
                 thread_id,
+                normalized,
                 lambda: self._inner.append(
                     thread_id, normalized, turn_id=turn_id, message_id=message_id
                 ),
-                remember,
             )
 
     async def _append_with_outbox(
@@ -193,13 +205,9 @@ class RequestHistory:
                 )
                 return
             normalized = _normalize(message)
-
-            def remember() -> None:
-                if self._rows is not None:
-                    self._rows.append(normalized)
-
-            await self._commit(
+            await self._append_tracked(
                 thread_id,
+                normalized,
                 lambda: store.append_with_outbox(
                     thread_id,
                     normalized,
@@ -207,7 +215,6 @@ class RequestHistory:
                     message_id=message_id,
                     outbox=outbox,
                 ),
-                remember,
             )
 
     async def reset(self, thread_id: str, messages: list[Message]) -> None:
@@ -223,6 +230,7 @@ class RequestHistory:
 
             def remember() -> None:
                 self._rows = normalized
+                self._version = self._current_version() if self._has_version else None
 
             await self._commit(
                 thread_id,
@@ -238,11 +246,6 @@ class RequestHistory:
         reason: str,
         summary_row_id: str | None,
     ) -> int:
-        """Pass an archiving rewrite through, and keep the snapshot in step.
-
-        A store without the method is rewritten with ``reset``. The dropped
-        rows are not kept, and the warning says so.
-        """
         archive = getattr(self._inner, "reset_archiving", None)
         async with self._lock:
             if not self._tracks(thread_id):
@@ -280,6 +283,7 @@ class RequestHistory:
                 self._drop()
                 raise
             self._rows = normalized
+            self._version = self._current_version() if self._has_version else None
             return archived
 
     async def load_archive(self, thread_id: str) -> list[ArchivedRow]:
@@ -290,7 +294,6 @@ class RequestHistory:
 
     async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int:
         async with self._lock:
-            # Drop before the delete. A partial delete must not leave the old rows.
             if thread_id == self._thread_id:
                 self._drop()
             return await self._inner.delete_rows(thread_id, row_ids)

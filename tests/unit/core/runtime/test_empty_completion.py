@@ -1,5 +1,3 @@
-"""Empty-completion guard: no text and no tools → bounded recovery."""
-
 from __future__ import annotations
 
 import pytest
@@ -22,7 +20,6 @@ from testkit.provider import FakeProvider
 
 @pytest.mark.asyncio
 async def test_run_retries_thinking_only_empty_completion() -> None:
-    """Thinking-only first turn must recover with a harness note, then answer."""
     prov = FakeProvider(
         [
             [
@@ -47,8 +44,6 @@ async def test_run_retries_thinking_only_empty_completion() -> None:
 
     assert prov.stream_calls == 2
     assert isinstance(events[-1], TurnComplete)
-    # A successful recovery must not surface an Error: the user never sees a
-    # failure for a retry the harness resolved on its own.
     errors = [e for e in events if isinstance(e, Error)]
     assert len(errors) == 0
     retries = [
@@ -58,7 +53,6 @@ async def test_run_retries_thinking_only_empty_completion() -> None:
     ]
     assert [e.detail for e in retries] == ["retry"]
 
-    # Recovery note is on the second call's tail, not in the system text.
     second_msgs = prov.stream_messages[1]
     system_text = "".join(
         b.text for m in second_msgs if m.role == "system" for b in m.content if hasattr(b, "text")
@@ -84,7 +78,6 @@ async def test_run_retries_thinking_only_empty_completion() -> None:
 
 @pytest.mark.asyncio
 async def test_run_empty_completion_exhausted_emits_error() -> None:
-    """Two recovery attempts, then exhausted Error on the third empty turn."""
     prov = FakeProvider(
         [
             [ThinkingDelta(text="still thinking"), Done()],
@@ -106,8 +99,6 @@ async def test_run_empty_completion_exhausted_emits_error() -> None:
 
     assert prov.stream_calls == 3
     assert isinstance(events[-1], TurnComplete)
-    # Only the final, truly-exhausted attempt surfaces an Error; the two
-    # recovery retries in between are silent (logged, not user-facing).
     error_texts = [e.error for e in events if isinstance(e, Error)]
     assert error_texts == [_EMPTY_COMPLETION_EXHAUSTED_ERROR]
     details = [
@@ -120,7 +111,6 @@ async def test_run_empty_completion_exhausted_emits_error() -> None:
 
 @pytest.mark.asyncio
 async def test_run_empty_after_tools_recovers_without_error() -> None:
-    """Post-tool empty turns retry with a recovery note but stay silent (no Error) once recovered."""
     from monkeybot.core.llm.provider import ToolCall
 
     prov = FakeProvider(
@@ -162,7 +152,6 @@ async def test_run_empty_after_tools_recovers_without_error() -> None:
 
 @pytest.mark.asyncio
 async def test_run_empty_after_tools_exhausts_capped_retries() -> None:
-    """Post-tool empty retries once, then Error — not the full turn budget."""
     from monkeybot.core.llm.provider import ToolCall
 
     prov = FakeProvider(
@@ -188,7 +177,6 @@ async def test_run_empty_after_tools_exhausts_capped_retries() -> None:
     ):
         events.append(e)
 
-    # tool turn + 1 post-tool empty retry + exhausted empty = 3 streams
     assert prov.stream_calls == 3
     assert isinstance(events[-1], TurnComplete)
     error_texts = [e.error for e in events if isinstance(e, Error)]

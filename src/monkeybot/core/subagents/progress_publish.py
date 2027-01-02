@@ -1,10 +1,3 @@
-"""Nested subagent progress publishing helpers (Story 2).
-
-Safe publish isolates parent SSE failures from the ``task`` tool. AssistantDelta
-coalescing bounds parent-bus traffic (≤66ms or ≤512 chars, flush on boundaries
-and on child ``request_id`` changes).
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,12 +23,10 @@ logger = logging.getLogger(__name__)
 ASSISTANT_DELTA_COALESCE_MS = 66
 ASSISTANT_DELTA_COALESCE_CHARS = 512
 NESTED_TOOL_RESULT_SNIPPET = 600
-# First failure always logs; then every Nth thereafter (avoids silent blackout).
 PUBLISH_WARN_EVERY = 25
 
 
 def _sse_enabled() -> bool:
-    """Return False when nested SSE progress is explicitly disabled."""
     raw = os.environ.get("MONKEYBOT_SUBAGENT_SSE", "1").strip().lower()
     return raw not in {"0", "false", "no"}
 
@@ -47,7 +38,6 @@ async def safe_publish(
     fail_count: list[int],
     run_id: str,
 ) -> None:
-    """No-op if publisher is None. Catch all exceptions; warn on 1st and every Nth."""
     if publisher is None or not _sse_enabled():
         return
     try:
@@ -65,8 +55,6 @@ async def safe_publish(
 
 
 class AssistantDeltaCoalescer:
-    """Buffer AssistantDelta for ≤66ms or ≤512 chars; flush on boundaries / close."""
-
     def __init__(
         self,
         *,
@@ -88,11 +76,9 @@ class AssistantDeltaCoalescer:
         self._timer: asyncio.Task[None] | None = None
 
     async def handle(self, inner: AgentEvent) -> None:
-        """Forward allowlisted events; coalesce AssistantDelta; truncate ToolCallResult.result."""
         if not is_subagent_forwardable(inner):
             return
         if isinstance(inner, AssistantDelta):
-            # Flush before mixing deltas from a new child request/turn into the buffer.
             if self._buffer and inner.request_id != self._delta_request_id:
                 await self.flush()
             if not self._buffer:
@@ -147,7 +133,6 @@ class AssistantDeltaCoalescer:
             self._timer = asyncio.create_task(_timed())
 
     async def flush(self) -> None:
-        """Publish buffered delta if any; cancel pending timer."""
         timer = self._timer
         self._timer = None
         if timer is not None and not timer.done():
@@ -179,5 +164,4 @@ class AssistantDeltaCoalescer:
             )
 
     async def aclose(self) -> None:
-        """Flush remaining buffer (call at drain end)."""
         await self.flush()

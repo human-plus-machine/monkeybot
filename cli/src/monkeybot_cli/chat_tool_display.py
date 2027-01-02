@@ -1,5 +1,3 @@
-"""Tool activity display helpers for ``monkeybot chat``."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -17,7 +15,6 @@ from monkeybot.core.tools.tool_hint import (
     truncate_subagent_hint,
 )
 
-# Re-export shared helpers so existing CLI imports keep working.
 __all__ = [
     "DETAIL_MAX",
     "TITLE_HINT_MAX",
@@ -82,7 +79,6 @@ _LANG_BY_SUFFIX: dict[str, str] = {
 
 
 def tool_display(tool: str, label: str, args: dict[str, object]) -> str:
-    """Plain-path activity line: ``run_command — echo hi``."""
     hint = resolve_tool_hint(tool, label, args)
     if tool == "task":
         base = task_subagent_label(args)
@@ -163,7 +159,6 @@ def _format_search_result(result: str, max_chars: int) -> str:
         if line.startswith("http://") or line.startswith("https://"):
             lines.append(f"- <{line}>")
         elif "://" in line and " " in line:
-            # "Title https://..." style
             parts = line.rsplit(None, 1)
             if len(parts) == 2 and parts[1].startswith("http"):
                 lines.append(f"- [{parts[0]}]({parts[1]})")
@@ -198,7 +193,6 @@ def format_tool_expand_body(
     error: object = None,
     max_chars: int = DETAIL_MAX,
 ) -> str:
-    """Human-readable expand body as markdown (not raw JSON dump)."""
     key = _tool_key(tool)
     parts: list[str] = []
     primary = resolve_tool_hint(tool, tool, args)

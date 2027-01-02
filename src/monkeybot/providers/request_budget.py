@@ -1,5 +1,3 @@
-"""Shared provider request-size budgets for multimodal messages."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -7,6 +5,7 @@ import json
 import logging
 from collections.abc import Sequence
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import Message
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.loop_yield import LoopYield
@@ -14,8 +13,6 @@ from monkeybot.core.types.content_blocks import ContentBlock, File, Image, Text,
 from monkeybot.core.types.interfaces import LLMError
 from monkeybot.core.types.types_tools import ToolDef
 
-# Conservative transport defaults for providers that do not expose a model-specific
-# request limit. MODEL_MAX_REQUEST_BYTES remains the authoritative override.
 _DEFAULT_MAX_REQUEST_BYTES = 8 * 1024 * 1024
 _PROVIDER_DEFAULT_MAX_REQUEST_BYTES = {
     "openai": 32 * 1024 * 1024,
@@ -24,14 +21,11 @@ _PROVIDER_DEFAULT_MAX_REQUEST_BYTES = {
     "bedrock": 25 * 1024 * 1024,
     "gemini": 20 * 1024 * 1024,
 }
-# Covers top-level provider fields that are added after the neutral message/tool
-# representation is converted to a provider-specific request.
 _REQUEST_OVERHEAD_BYTES = 4096
 _log = logging.getLogger(__name__)
 
 
-class RequestByteBudgetError(LLMError):
-    """A provider request remains oversized after all media is removed."""
+class RequestByteBudgetError(LLMError): ...
 
 
 def configured_request_byte_budget(
@@ -39,13 +33,6 @@ def configured_request_byte_budget(
     *,
     provider: str | None = None,
 ) -> int:
-    """Read the generic model request budget.
-
-    Falls back to *default* when set, otherwise to *provider*'s transport limit
-    (``_DEFAULT_MAX_REQUEST_BYTES`` for providers without a known one).
-    """
-    from monkeybot.core.config.snapshot import current_env
-
     if default is None:
         default = _PROVIDER_DEFAULT_MAX_REQUEST_BYTES.get(
             provider or "", _DEFAULT_MAX_REQUEST_BYTES
@@ -86,10 +73,7 @@ def _media_stub(block: Image | File) -> Text:
     return Text(text=f"[media omitted to fit the provider request size. {recovery}]")
 
 
-# Byte lengths of compact JSON envelopes:
-# '{"type":"text","text":}' -> 23
 _TEXT_BLOCK_OVERHEAD_BYTES = 23
-# '{"messages":[],"tools":[]}' -> 26, minus 4 for the two empty '[]' placeholders.
 _EMPTY_REQUEST_OVERHEAD_BYTES = _REQUEST_OVERHEAD_BYTES + 22
 _MESSAGE_ENVELOPE_OVERHEAD: dict[str, int] = {
     "user": len(b'{"role":"user","content":[]}'),
@@ -104,8 +88,6 @@ def _block_bytes(block: ContentBlock, *, count_file_data: bool = True) -> int:
             json.dumps(block.text, ensure_ascii=False).encode("utf-8")
         )
     if isinstance(block, (Image, File)):
-        # Base64 is ASCII without JSON escapes; serialize only the small envelope
-        # without touching block.data.
         payload: dict[str, object] = {
             "type": block.TYPE,
             "mimeType": block.mime_type,
@@ -148,8 +130,6 @@ def _message_bytes(message: Message, *, count_file_data: bool) -> int:
     envelope = _MESSAGE_ENVELOPE_OVERHEAD.get(message.role)
     if envelope is None:
         envelope = _json_bytes({"role": message.role, "content": []})
-    # Metadata is deliberately included even though some provider converters
-    # omit it: this estimate is a conservative pre-conversion guard.
     content_size = _json_list_bytes(
         [_block_bytes(block, count_file_data=count_file_data) for block in message.content]
     )
@@ -183,13 +163,6 @@ async def request_bytes_sliced(
     *,
     count_file_data: bool = True,
 ) -> int:
-    """Same number as :func:`_request_bytes`, handing the loop back between messages.
-
-    Measuring serializes every block. At a full window that holds the loop for
-    the whole pass. The caller passes the result to
-    :func:`trim_message_media_for_byte_budget` as ``known_bytes`` so the trim
-    does not measure again.
-    """
     pace = LoopYield()
     message_sizes: list[int] = []
     for message in messages:
@@ -209,23 +182,6 @@ def trim_message_media_for_byte_budget(
     trim_files: bool = True,
     known_bytes: int | None = None,
 ) -> list[Message]:
-    """Stub oldest media until a conservative provider-neutral request estimate fits.
-
-    *max_bytes* defaults to the configured ``MODEL_MAX_REQUEST_BYTES`` budget.
-
-    With *raise_if_oversized* (the default) an estimate still over the cap once
-    every media block is stubbed raises ``RequestByteBudgetError``, so send paths
-    fail closed instead of shipping a request the transport will reject. Token
-    counting passes False: an over-cap text-only history is exactly what the
-    caller is measuring to decide whether to compact, so it must not raise.
-
-    OpenAI-compatible callers pass ``trim_files=False`` because their converter
-    replaces files with bounded extracted text before constructing the request.
-
-    *known_bytes*, when set, is that estimate already measured (see
-    :func:`request_bytes_sliced`) with the same ``count_file_data`` as
-    *trim_files*. The trim then skips its own measuring pass.
-    """
     if max_bytes is None:
         max_bytes = configured_request_byte_budget(provider=provider)
     if known_bytes is None:

@@ -1,5 +1,3 @@
-"""CLI coverage for `monkeybot trace list` and `digest`."""
-
 from __future__ import annotations
 
 import json

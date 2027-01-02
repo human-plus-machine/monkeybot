@@ -1,5 +1,3 @@
-"""Assert-based self-check for regression/t4/diff.py (no server, no network)."""
-
 from __future__ import annotations
 
 from regression.t4.diff import diff_runs
@@ -31,7 +29,7 @@ def test_regression_pinpoints_turn() -> None:
     assert regression
     assert "status passed -> failed" in report
     assert "required_tools" in report
-    assert "read the file" in report  # the exact prompt behind the slip
+    assert "read the file" in report
     assert "-The heading is Browser." in report and "+I could not find that file." in report
 
 
@@ -46,7 +44,7 @@ def test_no_diff_is_quiet_and_passes() -> None:
 def test_score_noise_ignored() -> None:
     old = _record("a", "passed", "same")
     new = _record("b", "passed", "same")
-    new.scenarios[0].quality_scores["turn_relevancy"] = 0.87  # within 0.05 of 0.9
+    new.scenarios[0].quality_scores["turn_relevancy"] = 0.87
     _, regression = diff_runs(old, new)
     assert not regression
 

@@ -1,10 +1,3 @@
-"""Tests for the hard security boundary in ``computer/safety.py``.
-
-These are the tests that matter most in this feature: everything here proves
-that a broken or missing ``permissions.yaml`` cannot turn into an unsafe
-filesystem/URL/app action, because none of these checks depend on it.
-"""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -119,9 +112,6 @@ class TestResolveUserPath:
     def test_rejects_workspace_root_without_app_home(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A CLI-scaffolded agent has no MONKEYBOT_APP_HOME to fall back on,
-        but its workspace_root can still sit under $HOME — computer_move
-        must not be able to relocate a file straight into (or out of) it."""
         workspace = home / "my-agent" / "workspace"
         workspace.mkdir(parents=True)
         monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(workspace))
@@ -259,7 +249,6 @@ class TestResolveUserPath:
     def test_rejects_own_agent_config_dir(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """The agent must not be able to move/read its own permissions.yaml / approvals.json."""
         config_dir = home / "agent" / "monkeybot_config"
         config_dir.mkdir(parents=True)
         (config_dir / "permissions.yaml").write_text("default: allow\nrules: []\n")
@@ -320,7 +309,7 @@ class TestExecSurfaceAndAppGuards:
     def test_allows_ordinary_document(self, home: Path) -> None:
         target = home / "report.pdf"
         target.write_text("x")
-        safety.check_not_exec_surface(target)  # does not raise
+        safety.check_not_exec_surface(target)
 
     def test_refuses_executable_bit(self, home: Path) -> None:
         target = home / "script_no_suffix"
@@ -339,7 +328,7 @@ class TestExecSurfaceAndAppGuards:
         assert exc.value.kind == "policy"
 
     def test_allows_ordinary_app_name(self) -> None:
-        safety.check_app_name_allowed("Notes")  # does not raise
+        safety.check_app_name_allowed("Notes")
 
 
 class TestValidateUrl:
@@ -409,7 +398,7 @@ class TestCheckTrashable:
         target = home / "Downloads" / "file.txt"
         target.parent.mkdir()
         target.write_text("x")
-        safety.check_trashable(target)  # does not raise
+        safety.check_trashable(target)
 
     def test_refuses_too_many_items(self, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         big_dir = home / "Downloads" / "big"
@@ -462,8 +451,6 @@ class TestRunArgv:
 
 
 class TestOpenHelpersUseSafeArgv:
-    """Verify argv shape without ever invoking the real ``open``/``pbcopy``/``pbpaste``."""
-
     def test_open_path_argv(self, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         target = home / "Downloads"
         target.mkdir()
@@ -560,3 +547,30 @@ class TestPathPolicySnapshot:
         monkeypatch.setenv("MONKEYBOT_WORKSPACE_ROOT", str(ws))
         after = safety.build_path_policy_snapshot()
         assert after.is_path_denied(target) is True
+
+    def test_denied_dir_matched_by_device_inode_identity(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os
+
+        ssh_dir = (home / ".ssh").resolve()
+        ssh_dir.mkdir()
+        key_file = ssh_dir / "id_rsa"
+        key_file.write_text("secret")
+
+        alias_root = Path("/Volumes/Boot/Users/me/alias_creds")
+        alias_key = alias_root / "id_rsa"
+        real_stat = os.stat
+        ssh_stat = real_stat(ssh_dir)
+
+        def fake_stat(p: object, *args: object, **kwargs: object) -> os.stat_result:
+            if str(p) == str(alias_root):
+                return ssh_stat
+            return real_stat(p, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(safety.os, "stat", fake_stat)
+        snap = safety.build_path_policy_snapshot()
+        assert snap.is_credential_path(alias_key) is True
+        assert safety.is_credential_path(alias_key) is True
+        with pytest.raises(safety.ComputerToolError):
+            safety._check_denied_dirs(alias_key, home_root=home)

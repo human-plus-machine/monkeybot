@@ -1,5 +1,3 @@
-"""T1-CTX-01 and T1-CTX-02. Stable harness prefix and volatile tail goldens."""
-
 from __future__ import annotations
 
 import json
@@ -74,9 +72,6 @@ class _Variant:
     emission: str
 
 
-# Six fixed contexts. Memory, sandbox, the task tool, the MCP catalog, and
-# emission style each change the stable prefix. Terse+task also includes the
-# agent-to-agent emission block; terse alone does not.
 _VARIANTS = (
     _Variant("default", memory=True, sandbox=False, task=False, mcp=(), emission=""),
     _Variant("memory_off", memory=False, sandbox=False, task=False, mcp=(), emission=""),
@@ -129,7 +124,6 @@ def _commit(path: Path, text: str, *, update: bool) -> None:
 def test_compose_stable_baseline_matches_golden(
     variant: _Variant, request: pytest.FixtureRequest
 ) -> None:
-    """compose_stable_baseline for one fixed TurnContext equals its committed golden."""
     text = compose_stable_baseline(_context(variant))
     if not text.endswith("\n"):
         text += "\n"
@@ -146,7 +140,6 @@ async def test_compose_volatile_tail_parts_matches_golden(
     monkeypatch: pytest.MonkeyPatch,
     request: pytest.FixtureRequest,
 ) -> None:
-    """compose_volatile_tail_parts for a fixed date, memory, skills, and todos."""
     monkeypatch.setattr("monkeybot.core.prompts.prompt.date", _FixedDate)
     store = TodoListStore("session-contract", workspace_root=tmp_path, mirror_to_disk=False)
     added = await store.add("ship the contract")

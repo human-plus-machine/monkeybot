@@ -1,9 +1,3 @@
-"""Apply the monkeybot SQLite schema the same way startup does.
-
-The statements live in ``sqlite.SCHEMA_DDLS``, including
-``conversation_history_archive``.
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -11,7 +5,6 @@ import asyncio
 import os
 import sqlite3
 import sys
-import threading
 
 from monkeybot.core.persistence.sqlite import apply_schema, open_connection, sqlite_path_from_db_url
 
@@ -22,41 +15,15 @@ def _url_for(path: str) -> str:
     return f"sqlite:///{path}"
 
 
-def _apply(url: str) -> None:
-    async def _run() -> None:
-        conn = await open_connection(url)
-        try:
-            await apply_schema(conn)
-        finally:
-            await conn.close()
-
-    def _worker() -> None:
-        asyncio.run(_run())
-
-    # The contract test calls main() from a running loop. asyncio.run cannot
-    # start on that thread, and apply_schema is the one schema path.
+async def _apply_async(url: str) -> None:
+    conn = await open_connection(url)
     try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        _worker()
-        return
-
-    errors: list[BaseException] = []
-
-    def _threaded() -> None:
-        try:
-            _worker()
-        except BaseException as exc:
-            errors.append(exc)
-
-    thread = threading.Thread(target=_threaded)
-    thread.start()
-    thread.join()
-    if errors:
-        raise errors[0]
+        await apply_schema(conn)
+    finally:
+        await conn.close()
 
 
-def main(argv: list[str] | None = None) -> int:
+async def apply_schema_cli_async(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Create monkeybot SQLite schema.")
     parser.add_argument(
         "--db",
@@ -69,7 +36,7 @@ def main(argv: list[str] | None = None) -> int:
             url = _url_for(ns.db)
         else:
             url = _url_for(sqlite_path_from_db_url(os.environ.get("DB_URL")))
-        _apply(url)
+        await _apply_async(url)
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -80,6 +47,10 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 1
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    return asyncio.run(apply_schema_cli_async(argv))
 
 
 if __name__ == "__main__":

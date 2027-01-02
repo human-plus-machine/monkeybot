@@ -1,18 +1,7 @@
-"""One OpenSandbox container shared by every turn of a gateway session.
-
-The per-turn :class:`SandboxExecutor` checks the command policy and then asks
-this object for the container. Creating the container is single-flight, so a
-pre-warm and the first command cannot start two. A failed create is not
-remembered. The container is killed when the session closes, when its spec
-changes, or after ``ttl_seconds`` with no command and no running job.
-
-A private executor (voice, Lambda, a subagent worker) builds its own session
-and closes it at turn end. The SSE gateway keeps one on the session bus.
-"""
-
 from __future__ import annotations
 
 import asyncio
+import os
 import logging
 import re
 import time
@@ -23,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from monkeybot.core.tools.background_jobs import BackgroundJob, append_log
-from monkeybot.core.tools.sandbox_executor import SandboxConfig, _volume_name
+from monkeybot.core.tools.sandbox_config import SandboxConfig, _volume_name
 from monkeybot.core.tools.terminal import build_skill_runtime_env
 
 logger = logging.getLogger(__name__)
@@ -35,8 +24,6 @@ JobsRunning = Callable[[], bool]
 
 @dataclass(frozen=True)
 class SandboxSpec:
-    """What a recreate must agree on. TTL and job caps are not part of it."""
-
     image: str
     server_url: str
     shared_filesystem: bool
@@ -65,8 +52,6 @@ class SandboxSpec:
 
 
 class SandboxSession:
-    """The container, its renew loop, and its idle reaper."""
-
     def __init__(
         self,
         config: SandboxConfig,
@@ -101,8 +86,6 @@ class SandboxSession:
         self._reap_task: asyncio.Task[None] | None = None
         self._renew_task: asyncio.Task[None] | None = None
         self._prewarm_task: asyncio.Task[None] | None = None
-        # Set when this session is a client of a container another process owns.
-        # ``aclose`` drops the client and does not kill the container.
         self._attach_id = attach_id or None
 
     @property
@@ -115,7 +98,6 @@ class SandboxSession:
 
     @property
     def used(self) -> bool:
-        """True after a command has run. Pre-warm reads this and never sets it."""
         return self._used
 
     @property
@@ -136,12 +118,10 @@ class SandboxSession:
 
     @property
     def attached(self) -> bool:
-        """True when this session connected to someone else's container."""
         return self._attach_id is not None
 
     @property
     def sandbox_id(self) -> str | None:
-        """Id of the live container, or the id this session was asked to attach to."""
         if self._sandbox is not None:
             ident = getattr(self._sandbox, "id", None)
             if ident:
@@ -153,18 +133,15 @@ class SandboxSession:
         return self._renew_task
 
     def bind_jobs(self, running: JobsRunning) -> None:
-        """Report whether any job that should keep the container alive is running."""
         self._jobs_running = running
 
     def replace_spec(self, spec: SandboxSpec) -> None:
-        """Ask the next ``ensure`` to recreate when ``spec`` differs."""
         self._desired = spec
 
     def note_prewarm_task(self, task: asyncio.Task[None]) -> None:
         self._prewarm_task = task
 
     def command_view(self) -> tuple[bool, bool, bool]:
-        """``(reused, prewarmed, first)`` for the container about to run a command."""
         matching = self._sandbox is not None and self._applied == self._desired
         return matching, self._created_by_prewarm and matching, not self._commanded
 
@@ -176,13 +153,15 @@ class SandboxSession:
         self._used = True
         self._last_activity = self._clock()
 
-    async def ensure(self, *, prewarm: bool = False) -> tuple[Any, bool, bool, bool]:
-        """Return ``(container, reused, prewarmed, first_command)``.
-
-        The three flags are decided under the same lock as creation, so two
-        commands cannot both observe a cold container.
-        """
+    async def ensure(
+        self,
+        *,
+        prewarm: bool = False,
+        started: asyncio.Event | None = None,
+    ) -> tuple[Any, bool, bool, bool]:
         async with self._lock:
+            if started is not None:
+                started.set()
             if self._closed:
                 raise RuntimeError("sandbox session is closed")
             if self._sandbox is not None and self._applied != self._desired:
@@ -198,20 +177,20 @@ class SandboxSession:
             return self._sandbox, reused, prewarmed, first
 
     async def release(self) -> None:
-        """Destroy the container and keep the session. ``used`` stays set."""
         self._cancel_reap()
         async with self._lock:
             await self._kill_unlocked()
 
-    async def prewarm(self) -> None:
-        """Start the container ahead of the model call. Failures are logged."""
+    async def prewarm(self, *, started: asyncio.Event | None = None) -> None:
         try:
-            await self.ensure(prewarm=True)
+            await self.ensure(prewarm=True, started=started)
         except Exception:
             logger.warning("sandbox prewarm failed", exc_info=True)
+        finally:
+            if started is not None:
+                started.set()
 
     def poke_renew(self) -> None:
-        """Extend the container while background jobs are running."""
         if self._renew_task is not None and not self._renew_task.done():
             return
         self._renew_task = asyncio.create_task(self._renew_while_jobs(), name="sandbox-renew")
@@ -251,11 +230,6 @@ class SandboxSession:
         await sandbox.commands.interrupt(remote_id)
 
     async def aclose(self) -> None:
-        """Kill the container once. A second call does nothing.
-
-        An attached session drops its client and leaves the container running.
-        The parent session is the one that kills it.
-        """
         if self._closed and self._sandbox is None:
             return
         self._closed = True
@@ -320,7 +294,6 @@ class SandboxSession:
                     volumes=volumes,
                 )
         except Exception:
-            # A failed create must not stick. The next ensure tries again.
             self._sandbox = None
             raise
         self._sandbox = sandbox
@@ -425,7 +398,6 @@ class SandboxSession:
             task.cancel()
 
     async def _reap_when_idle(self) -> None:
-        """Kill the container after a quiet TTL. A running job keeps it."""
         try:
             while not self._closed and self._sandbox is not None:
                 await self._sleep(self._config.ttl_seconds)
@@ -453,11 +425,6 @@ class SandboxSession:
             task.cancel()
 
     async def _renew_while_jobs(self) -> None:
-        """Extend the worker while any bound job is still running.
-
-        Renews once immediately, then every ``renew_interval_seconds``. An
-        interval of 0 renews once and returns. Failures are logged.
-        """
         try:
             await self._renew_once()
             interval = self._config.renew_interval_seconds
@@ -474,17 +441,53 @@ class SandboxSession:
         except asyncio.CancelledError:
             return
 
+    async def _effective_renew_ttl(self, sandbox: Any) -> int:
+        cap = getattr(self, "_max_renew_ttl_cap", None)
+        if cap is None:
+            env_cap = os.environ.get("SANDBOX_MAX_RENEW_TTL_SECONDS", "").strip()
+            if env_cap.isdigit() and int(env_cap) > 0:
+                cap = int(env_cap)
+        if cap is None:
+            get_info = getattr(sandbox, "get_info", None)
+            if callable(get_info):
+                try:
+                    info = await get_info()
+                    meta_cap = getattr(info, "max_sandbox_timeout_seconds", None)
+                    if isinstance(meta_cap, (int, float)) and meta_cap > 0:
+                        cap = int(meta_cap)
+                except Exception:
+                    pass
+        if cap is not None and cap > 0:
+            self._max_renew_ttl_cap = cap
+            return min(self._config.ttl_seconds, cap)
+        return self._config.ttl_seconds
+
     async def _renew_once(self) -> None:
         sandbox = self._sandbox
         if sandbox is None:
             return
+        ttl = await self._effective_renew_ttl(sandbox)
         try:
-            await sandbox.renew(timedelta(seconds=self._config.ttl_seconds))
+            await sandbox.renew(timedelta(seconds=ttl))
             logger.info(
                 "sandbox renewed while background jobs run",
-                extra={"ttl_seconds": self._config.ttl_seconds},
+                extra={"ttl_seconds": ttl},
             )
-        except Exception:
+        except Exception as exc:
+            status_code = getattr(exc, "status_code", None)
+            text = str(exc).lower()
+            if (status_code in (400, 422) or "max" in text or "timeout" in text) and ttl > 60:
+                clamped = max(60, ttl // 2)
+                self._max_renew_ttl_cap = clamped
+                try:
+                    await sandbox.renew(timedelta(seconds=clamped))
+                    logger.info(
+                        "sandbox renewed with clamped ttl",
+                        extra={"ttl_seconds": clamped, "requested_ttl_seconds": ttl},
+                    )
+                    return
+                except Exception:
+                    pass
             logger.warning("sandbox renew failed while background jobs run", exc_info=True)
 
     async def _kill_unlocked(self) -> None:

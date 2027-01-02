@@ -1,5 +1,3 @@
-"""Shared provider utilities (cost estimation, Anthropic message shaping)."""
-
 from __future__ import annotations
 
 import inspect
@@ -54,7 +52,6 @@ def safe_parse_tool_args(
     tool_name: str,
     provider: str,
 ) -> tuple[dict[str, object], str | None]:
-    """Parse streamed tool arguments; return ``({}, error)`` when JSON is invalid."""
     text = (raw or "").strip()
     if not text:
         return {}, None
@@ -110,10 +107,6 @@ async def count_anthropic_input_tokens(
     return int(resp.input_tokens)
 
 
-# Sampling/thinking kwargs a request may carry that a not-yet-catalogued model
-# can reject with HTTP 400. Model-specific cases are gated ahead of time via
-# ``model_capabilities.supports_param``; this is the fallback for a model that
-# table doesn't know about yet (e.g. released after this code was written).
 _STRIPPABLE_PARAMS = ("temperature", "thinking", "output_config")
 
 
@@ -121,11 +114,6 @@ def suppress_thinking_for_auxiliary_call(
     messages: Sequence[Message],
     tools: Sequence[ToolDef],
 ) -> bool:
-    """True when this call is a known auxiliary job that must not use extended thinking.
-
-    Context curation and history summarization use ``tools=()`` and a fixed 2-message
-    shape. Extended thinking on those calls can stall the stream past the curator timeout.
-    """
     if tools:
         return False
     if len(messages) != 2 or messages[0].role != "system":
@@ -134,7 +122,6 @@ def suppress_thinking_for_auxiliary_call(
     markers = (
         "You narrow context for another assistant",
         "You compress prior agent conversation turns",
-        # Opening of ``history_compaction._COMPACTION_SUMMARY_SYSTEM``.
         "Output exactly the Markdown structure shown inside <template>",
     )
     return any(marker in sys_txt for marker in markers)
@@ -148,18 +135,6 @@ def anthropic_sampling_kwargs(
     reasoning_effort: str | None,
     provider: str = "",
 ) -> dict[str, Any]:
-    """Sampling fields for an Anthropic Messages request.
-
-    A set ``reasoning_effort`` uses adaptive thinking plus ``output_config.effort``
-    and omits temperature and ``budget_tokens``. ``off`` / ``none`` / ``disabled``
-    send neither. Otherwise temperature and a manual thinking budget are sent only
-    when the model is known to accept them. When ``provider`` already rejected
-    the effort fields for this model, the temperature path is used instead so
-    the configured temperature is not lost too.
-
-    Claude 5 and later think by default and return an empty thinking block unless
-    ``display`` is ``summarized``. That summary is what the chat can show.
-    """
     effort = normalize_reasoning_effort(reasoning_effort) or ""
     explicitly_off = effort == REASONING_EFFORT_NONE
     visible_thinking = {"type": "adaptive", "display": "summarized"}
@@ -185,8 +160,6 @@ def anthropic_sampling_kwargs(
             "type": "enabled",
             "budget_tokens": thinking_budget,
         }
-        # Anthropic requires temperature=1 when extended thinking is enabled —
-        # but only send it to models that accept a temperature at all.
         if supports_param(model, "temperature"):
             kwargs["temperature"] = 1
     elif (
@@ -205,12 +178,6 @@ _UNEXPECTED_KWARG = re.compile(r"unexpected keyword argument '([^']+)'")
 
 
 def _kwargs_accepted_by(fn: Callable[..., Any], kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Return ``kwargs`` filtered to names ``fn`` actually declares.
-
-    Used to drop sampling params Anthropic SDK 1.0 removed from
-    ``messages.stream()`` (``temperature``, ``top_p``, ``top_k``) before the
-    call, so we never raise ``TypeError: unexpected keyword argument``.
-    """
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
@@ -222,12 +189,6 @@ def _kwargs_accepted_by(fn: Callable[..., Any], kwargs: dict[str, Any]) -> dict[
 
 
 def _strip_rejected_params(kwargs: dict[str, Any], exc: Exception) -> list[str]:
-    """Drop kwargs blamed by ``exc``; return what was dropped.
-
-    Handles SDK ``TypeError: unexpected keyword argument '…'`` (Anthropic 1.0
-    removed sampling kwargs from the callable) and HTTP 400 field-path errors
-    for ``_STRIPPABLE_PARAMS``.
-    """
     if isinstance(exc, TypeError):
         match = _UNEXPECTED_KWARG.search(str(exc))
         if match:
@@ -258,7 +219,6 @@ async def iter_stream_with_param_retry(
     n_tools: int | None = None,
     retry_message: str,
 ) -> AsyncIterator[ProviderEvent]:
-    """Run ``stream_once``; if it fails before any event, strip a blamed param and retry."""
     last_exc: Exception | None = None
     for _attempt in range(max_attempts):
         started = False
@@ -309,25 +269,12 @@ async def iter_anthropic_sdk_stream(
     n_tools: int | None = None,
     fallback_temperature: float | None = None,
 ) -> AsyncIterator[ProviderEvent]:
-    """Stream an Anthropic ``messages.stream`` call, yielding provider events.
-
-    If the request 400s before any content was streamed and the error blames a
-    sampling/thinking param present in ``stream_kwargs``, retries with that
-    param dropped — a safety net for models not yet in ``model_capabilities``
-    (see that module's docstring). Retries until no further param can be
-    dropped, since the API blames one field at a time and a request can carry
-    several rejected params at once. No retry once content has started:
-    dropping a param mid-stream would risk duplicated output for a caller that
-    already received deltas.
-    """
-    kwargs = dict(stream_kwargs)  # never mutate the caller's dict
+    kwargs = dict(stream_kwargs)
     model = str(kwargs.get("model") or "")
     omit_known_rejected(provider, model, kwargs)
 
     def strip_rejected(kw: dict[str, Any], exc: Exception) -> list[str]:
         dropped = _strip_rejected_params(kw, exc)
-        # The effort path omits temperature. Once both effort fields are gone,
-        # send the configured ``fallback_temperature`` so this retry keeps it.
         if (
             fallback_temperature is not None
             and {"thinking", "output_config"} & set(dropped)
@@ -443,7 +390,6 @@ async def _stream_anthropic_once(
 
 
 def _anthropic_tool_result_content(result: list[ContentBlock]) -> list[dict[str, Any]]:
-    """Map ``ToolResponse.result`` blocks to Anthropic ``tool_result`` content list."""
     out: list[dict[str, Any]] = []
     for block in result:
         if isinstance(block, Text):
@@ -528,19 +474,10 @@ def _anthropic_assistant_block(block: ContentBlock) -> dict[str, Any]:
     raise ValueError(f"unsupported assistant content block for Anthropic: {type(block).__name__}")
 
 
-# Volatile section headings emitted by ``compose_system_prompt``
-# (``core.prompts.prompt``), the live tail (``core.context.epoch``), and the
-# send-time notes (``_send_tail``). Shared from the
-# import-free ``core.prompts.headings`` leaf: importing the composing modules
-# here would cycle (``core.context`` -> ``core.config.settings`` -> provider
-# classes in this package), which is why these literals were once duplicated by
-# hand — and drifted. Markers are title-line only, so editing the prose under a
-# heading cannot move the split point.
 _VOLATILE_SYSTEM_MARKERS = VOLATILE_SECTION_MARKERS
 
 
 def split_system_prompt_for_cache(system: str) -> tuple[str, str]:
-    """Split composed system text into stable (cacheable) prefix and volatile tail."""
     split_at = len(system)
     for marker in _VOLATILE_SYSTEM_MARKERS:
         idx = system.find(marker)
@@ -554,11 +491,6 @@ def split_system_prompt_for_cache(system: str) -> tuple[str, str]:
 def anthropic_cache_control(
     cache_retention: Literal["none", "short", "long"],
 ) -> dict[str, Any] | None:
-    """Build an Anthropic ``cache_control`` object, or ``None`` when caching is disabled.
-
-    ``short`` uses the default 5-minute ephemeral TTL. ``long`` sets ``ttl: "1h"``
-    (extended cache; no beta header required on current Anthropic APIs).
-    """
     if cache_retention == "none":
         return None
     if cache_retention == "long":
@@ -571,23 +503,6 @@ def build_cached_system_blocks(
     *,
     cache_retention: Literal["none", "short", "long"] = "short",
 ) -> list[dict[str, Any]]:
-    """Return Anthropic system blocks with cache_control only on the stable prefix.
-
-    Volatile tail sections (current date, memory, skills, current request) are sent in a second
-    uncached block so explicit caching hits across curation turns.
-
-    When ``cache_retention`` is ``none``, no ``cache_control`` markers are applied.
-
-    Args:
-        system: Non-empty system prompt text. Callers MUST guard empty strings
-            and pass anthropic.NOT_GIVEN instead (see provider stream methods).
-        cache_retention: ``none`` disables markers; ``short`` is 5-minute ephemeral;
-            ``long`` is 1-hour ephemeral (``ttl: "1h"``).
-
-    Returns:
-        One or two text blocks; the stable prefix carries ``cache_control`` unless
-        retention is ``none``.
-    """
     stable, volatile = split_system_prompt_for_cache(system)
     control = anthropic_cache_control(cache_retention)
     if control is None:
@@ -612,19 +527,6 @@ def mark_last_tool_cached(
     *,
     cache_retention: Literal["none", "short", "long"] = "short",
 ) -> list[dict[str, Any]]:
-    """Return a copy of ``tools`` with ``cache_control`` on the LAST tool.
-
-    Needed when system is empty (no system breakpoint). No-ops when ``tools`` is
-    empty or ``cache_retention`` is ``none``.
-
-    Args:
-        tools: Anthropic tool dicts (output of a provider ``_convert_tools``).
-        cache_retention: When ``none``, returns tools unchanged (no markers).
-
-    Returns:
-        A new list; only the last element gains a ``cache_control`` key. Input
-        list and its dicts are not mutated (shallow-copy the last dict).
-    """
     control = anthropic_cache_control(cache_retention)
     if not tools or control is None:
         return tools
@@ -633,7 +535,6 @@ def mark_last_tool_cached(
 
 
 def _block_is_context_tail(block: object) -> bool:
-    """True for a text block that is the live context tail (string form included)."""
     if isinstance(block, str):
         return is_system_context_update(block)
     if not isinstance(block, dict):
@@ -652,12 +553,6 @@ def _mark_message_before_tail(
     *,
     control: dict[str, Any],
 ) -> dict[str, Any] | None:
-    """Copy ``message`` with ``cache_control`` on the last block that is not a tail.
-
-    Returns ``None`` when the message holds only a tail, so the caller can skip it
-    and mark an earlier message instead. A string content body (Anthropic's
-    single-text shortcut) is treated as one block.
-    """
     content = message.get("content")
     if isinstance(content, str):
         if _block_is_context_tail(content):
@@ -688,18 +583,6 @@ def mark_conversation_cache_breakpoints(
     cache_retention: Literal["none", "short", "long"] = "short",
     max_breakpoints: int = 2,
 ) -> list[dict[str, Any]]:
-    """Return messages with rolling ``cache_control`` breakpoints on the conversation prefix.
-
-    Marks the last content block that is not a context tail, walking backward, and
-    keeps a breakpoint on the previous eligible message so the turn that *writes*
-    a new cache entry can still *read* the prior prefix. A message that holds only
-    the tail is skipped: the marker must not sit on text the next call will not
-    resend. Anthropic allows at most 4 breakpoints per request; callers should
-    budget system/tools markers accordingly.
-
-    Does not mutate caller-owned dicts. When ``cache_retention`` is ``none`` or
-    ``max_breakpoints`` < 1, returns a shallow copy of ``messages`` unchanged.
-    """
     if not messages or cache_retention == "none" or max_breakpoints < 1:
         return list(messages)
     control = anthropic_cache_control(cache_retention)
@@ -728,11 +611,6 @@ def prepare_anthropic_cached_payload(
     not_given: Any,
     conversation_breakpoints: int = 2,
 ) -> tuple[Any, list[dict[str, Any]], Any]:
-    """Build ``(system_param, messages, tools_param)`` for Anthropic ``messages.stream``.
-
-    Shared by Claude / Bedrock / Vertex Claude so marker placement stays identical.
-    Budget: 1 system + 1 tools + ``conversation_breakpoints`` (default 2) ≤ 4.
-    """
     converted_messages = mark_conversation_cache_breakpoints(
         build_anthropic_messages(messages),
         cache_retention=cache_retention,
@@ -751,7 +629,6 @@ def prepare_anthropic_cached_payload(
 
 
 def build_anthropic_messages(messages: Sequence[Message]) -> list[dict[str, Any]]:
-    """Convert harness messages to Anthropic ``messages`` API shape (no string parsing)."""
     out: list[dict[str, Any]] = []
     for m in messages:
         role = getattr(m, "role", None)
@@ -774,7 +651,6 @@ def build_anthropic_messages(messages: Sequence[Message]) -> list[dict[str, Any]
             )
             continue
 
-        # assistant
         if len(blocks) == 1 and isinstance(blocks[0], Text):
             out.append({"role": "assistant", "content": blocks[0].text})
             continue
@@ -787,41 +663,25 @@ def build_anthropic_messages(messages: Sequence[Message]) -> list[dict[str, Any]
     return out
 
 
-# Default chars/token for Bedrock/Vertex estimate fallback. ``// 4`` under-counted
-# JSON-heavy tool payloads enough that compaction fired ~60 turns late in a
-# measured 164-turn Bedrock session; 3 is a conservative baseline before feedback.
 _ESTIMATE_CHARS_PER_TOKEN = 3.0
-# Multiplier learned from preflight estimate vs provider-reported prompt size.
 _estimate_correction: float = 1.0
 
 
 def note_anthropic_token_estimate_observation(*, estimated: int, actual: int) -> None:
-    """Feed back last-turn estimate vs actual so future estimates track real size.
-
-    ``actual`` should be total prompt tokens (uncached input + cache read + cache
-    creation). Uses a light EMA so a single outlier cannot swing the scale.
-    """
     global _estimate_correction
     if estimated < 1 or actual < 1:
         return
     ratio = actual / estimated
-    # Clamp so a broken count cannot zero or explode the scale.
     ratio = max(0.5, min(ratio, 4.0))
     _estimate_correction = (0.7 * _estimate_correction) + (0.3 * ratio)
 
 
 def reset_anthropic_token_estimate_correction() -> None:
-    """Test helper: restore the estimate correction factor to 1.0."""
     global _estimate_correction
     _estimate_correction = 1.0
 
 
 def _without_image_payloads(value: object) -> tuple[object, int]:
-    """Drop image bytes and return how many images were found.
-
-    A provider bills an image by its pixels. The base64 must not enter the
-    character estimate, including when the image sits inside a tool result.
-    """
     if isinstance(value, dict):
         if value.get("type") == "image":
             return {"type": "image"}, 1
@@ -849,11 +709,6 @@ def estimate_anthropic_input_tokens(
     messages: Sequence[dict[str, Any]],
     tools: Sequence[dict[str, Any]] | None,
 ) -> int:
-    """Rough prompt token estimate when provider ``count_tokens`` is unavailable (e.g. Bedrock).
-
-    Each image adds ``IMAGE_TOKEN_ESTIMATE`` after the character estimate. The
-    learned correction applies to the text part only.
-    """
     image_count = 0
     parts: list[str] = [system]
     for msg in messages:

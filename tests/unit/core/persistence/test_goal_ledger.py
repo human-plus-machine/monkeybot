@@ -1,5 +1,3 @@
-"""Goal ledger classification, lifecycle, steer tap, and settlement-latency tests."""
-
 from __future__ import annotations
 
 import asyncio
@@ -811,5 +809,36 @@ async def test_refresh_failure_does_not_kill_worker() -> None:
         view = ledger.resolved_intent("t1")
         assert view is not None
         assert view.active_goal is not None
+    finally:
+        ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_register_with_settle_awaits_classification() -> None:
+    from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
+
+    store = InMemoryGoalLedgerStore()
+    classifier = ScriptedClassifier(
+        [Classification(intent=Intent.NEW_GOAL, relates_to=None, constraints=())]
+    )
+    ledger = GoalLedger(store, classifier)
+    manager = HookManager()
+    ledger.register(manager, priority=20, settle=True)
+    try:
+        await manager.fire(
+            HookPayload(
+                event=HookEvent.USER_MESSAGE,
+                thread_id="t-settle",
+                request_id="req-1",
+                ctx=None,
+                user_message="Build the widget",
+                user_row_id="row-1",
+            )
+        )
+        view = ledger.resolved_intent("t-settle")
+        assert view is not None
+        assert view.pending_classification is False
+        assert view.active_goal is not None
+        assert view.active_goal.verbatim == "Build the widget"
     finally:
         ledger.close()

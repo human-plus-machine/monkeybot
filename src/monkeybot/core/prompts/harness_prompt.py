@@ -1,15 +1,6 @@
-"""Runtime-owned harness prompt fragment.
-
-The agent loop appends :func:`harness_fixed_context` after the operator-authored
-base prompt (AGENT.md) so tool/MCP protocol text lives in code, not in the bot file.
-
-Tool names, parameters, and when-to-use guidance live in the JSON ``tools`` payload
-(``ToolDef.to_model_schema()``). This fragment is protocol + paths only — not a
-second catalog of the same tools.
-"""
-
 from __future__ import annotations
 
+from monkeybot.core.config.store import env_value_or_current
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -106,10 +97,6 @@ def _memory_paths_line(*, memory_on: bool, memory_storage_uri: str) -> str:
     )
 
 
-# Always-on terse-emission guidance (Levers 1-2 of the honey writing style).
-# Trimmed to rules + safety carve-outs; no examples (volume is cost). Lives in
-# the stable harness prefix so it caches, and never overrides the evidence or
-# no-repeat rules above. Opt-in via ``emission_style`` (env MONKEYBOT_EMISSION_STYLE).
 _EMISSION_STYLE_BLOCK = """
 ### Emission style (terse)
 
@@ -127,8 +114,6 @@ Never cut (brevity must not break correctness):
 When editing code, keep function bodies — signatures alone are not enough to edit correctly.
 """
 
-# Lever 3: dense agent-to-agent handoffs. Only meaningful when the `task` tool
-# is active, so the caller gates this on ``include_task_tool``.
 _EMISSION_AGENT_TO_AGENT_BLOCK = """
 ### Subagent handoffs (dense)
 
@@ -141,15 +126,11 @@ When the reader is a subagent or orchestrator (`task` results, not user-facing a
 
 
 def emission_style_terse_from_env(cfg: RuntimeConfig | None = None) -> bool:
-    """True when ``MONKEYBOT_EMISSION_STYLE`` opts into the terse emission block."""
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     raw = env_value_or_current(cfg, "MONKEYBOT_EMISSION_STYLE", "").strip().lower()
     return raw in {"terse", "true", "1", "on", "yes"}
 
 
 def _emission_section(*, emission_style: bool, include_task_tool: bool) -> str:
-    """Stable-prefix emission guidance; empty unless terse style is opted in."""
     if not emission_style:
         return ""
     section = _EMISSION_STYLE_BLOCK
@@ -191,27 +172,6 @@ def harness_fixed_context(
     post_edit_diagnostics: bool = False,
     swarm_prompt_block: str | None = None,
 ) -> str:
-    """Runtime-owned protocol, paths, MCP naming, and strict tool-call rules.
-
-    Tool catalogs belong in the JSON ``tools`` payload, not this markdown.
-    ``workspace_root`` and ``memory_storage_uri`` are injected once at
-    context-build time so the model always uses correct paths in shell commands.
-    ``run_command_opensandbox`` should match whether ``run_command`` is routed through
-    OpenSandbox (same signal as ``SandboxConfig.from_env().enabled``).
-    ``subagent_personas`` lists configured named subagent types for the parent orchestrator.
-    ``emission_style`` opts in the terse emission-guidance block (env
-    ``MONKEYBOT_EMISSION_STYLE``); the dense agent-to-agent sub-block is also gated
-    on ``include_task_tool`` so it only appears when the ``task`` tool is active.
-    ``memory_on`` selects the memory-storage path line (URI vs disabled).
-    ``catalog_mcp_servers`` lists catalogued servers available via ``enable_mcp`` but not
-    connected until the model activates them. When the catalog is empty, this block does
-    not mention ``enable_mcp`` (the tool is also omitted from the JSON tool list).
-    The model must use this list (and the ``enable_mcp`` tool schema); it must not
-    read control-plane config files.
-    The editing & verification protocol is part of the fixed harness body.
-    ``include_enable_loops`` keeps the line that tells the model to call ``enable_loops``.
-    Pass false when that tool is not in the list sent to the model.
-    """
     exec_note = (
         _RUN_COMMAND_EXEC_NOTE_SANDBOX if run_command_opensandbox else _RUN_COMMAND_EXEC_NOTE_HOST
     )

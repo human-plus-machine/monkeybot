@@ -1,5 +1,3 @@
-"""JSON tool payloads and observe-mode constants."""
-
 from __future__ import annotations
 
 import json

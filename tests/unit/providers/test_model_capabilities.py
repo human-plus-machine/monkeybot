@@ -1,11 +1,14 @@
-"""model_capabilities.supports_param: prefix lookup, defaults, precedence."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace
 
 from monkeybot.core.llm.provider import supports_output_cap_override
-from monkeybot.providers.model_capabilities import max_output_tokens, supports_param
+from monkeybot.providers.model_capabilities import (
+    max_output_tokens,
+    supports_param,
+    supports_realtime,
+    supports_vision,
+)
 
 
 def test_unknown_model_supports_everything() -> None:
@@ -36,7 +39,6 @@ def test_bedrock_namespaced_ids_match() -> None:
     assert supports_param("anthropic.claude-sonnet-5-20260101-v1:0", "temperature") is False
     assert supports_param("us.anthropic.claude-sonnet-5-20260101-v1:0", "temperature") is False
     assert supports_param("eu.anthropic.claude-opus-4-7-20260101-v1:0", "thinking") is False
-    # Older Bedrock models keep their knobs.
     assert supports_param("us.anthropic.claude-sonnet-4-20250514-v1:0", "temperature") is True
 
 
@@ -73,3 +75,22 @@ def test_xai_grok_rejects_temperature() -> None:
     assert supports_param("xai.grok-4.6", "temperature") is False
     assert supports_param("bedrock/us.xai.grok-4.6", "temperature") is False
     assert supports_param("us.amazon.nova-pro-v1:0", "temperature") is True
+
+
+def test_supports_realtime_capability() -> None:
+    assert supports_realtime("google_vertexai") is True
+    assert supports_realtime("google_genai") is True
+    assert supports_realtime("openai") is False
+    assert supports_realtime("anthropic") is False
+
+
+def test_supports_vision_capability() -> None:
+    assert supports_vision("gpt-4o") is True
+    assert supports_vision("deepseek/deepseek-r1:free") is False
+    assert supports_vision("accounts/fireworks/models/deepseek-v3") is False
+    assert supports_vision("meta-llama/llama-3.3-70b-instruct") is False
+    assert supports_vision("meta-llama/llama-3.2-11b-vision-instruct") is True
+    assert supports_vision("qwen/qwen2.5-vl-72b-instruct") is True
+    assert supports_vision("qwen/qwen2.5-coder-32b-instruct") is False
+    assert supports_vision("mistralai/pixtral-large-2411") is True
+    assert supports_vision("some-future-multimodal-model") is True

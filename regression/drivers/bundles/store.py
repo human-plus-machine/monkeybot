@@ -1,16 +1,3 @@
-"""History row ids and turn_usage rows for scripted loop scenarios.
-
-``Message.from_dict`` drops ``row_id``. Scenarios that name preserved ids
-carry them in the YAML; this bundle stamps those ids onto the loaded
-messages before the driver builds history.
-
-The loop, not the gateway, is what this driver runs. When a scenario
-asserts ``store.usage``, each ``TurnComplete`` is recorded the way the
-gateway records one: ``usage_from_totals`` of that event's ``usage``.
-The snapshot count is the number of ``turn_usage`` rows whose columns
-match those events, in order.
-"""
-
 from __future__ import annotations
 
 from dataclasses import replace
@@ -110,7 +97,6 @@ async def _matching_usage_rows(store: Any, completes: list[TurnComplete]) -> int
 
 
 async def apply_turn_usage(ctx: RunCtx, events: list[Any], view: RunView) -> None:
-    """Record one ``turn_usage`` row per ``TurnComplete`` and set the snapshot count."""
     backend = ctx.usage_backend
     if backend is None:
         return

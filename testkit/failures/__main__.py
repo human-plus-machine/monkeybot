@@ -1,5 +1,3 @@
-"""Triage CLI: python -m testkit.failures."""
-
 from __future__ import annotations
 
 import argparse
@@ -109,7 +107,6 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def render_prompt(record: dict[str, Any]) -> str:
-    """Fix brief, including the catalog Expect text for the case id."""
     path = record.get("path") or ""
     frame = top_in_repo_frame(str(record.get("traceback") or ""))
     related: list[str] = []

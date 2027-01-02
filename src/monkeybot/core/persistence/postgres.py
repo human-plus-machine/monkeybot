@@ -1,5 +1,3 @@
-"""PostgreSQL storage backend (requires ``pip install 'monkeybot[postgres]'``)."""
-
 from __future__ import annotations
 
 import builtins
@@ -35,7 +33,7 @@ from monkeybot.core.memory.outbox import (
     is_permanent_error,
 )
 from monkeybot.core.persistence.archive import archived_row, kept_row_ids, unmatched_indexes
-from monkeybot.core.persistence.backends import ArchivedRow
+from monkeybot.core.persistence.backends import ArchivedRow, _ThreadMutationTracker
 from monkeybot.core.persistence.branches import (
     BRANCH_COLUMNS,
     ROOT_BRANCH_ID,
@@ -50,7 +48,13 @@ from monkeybot.core.persistence.durable_runs import (
     _tuple_to_run_row,
 )
 from monkeybot.core.persistence.errors import AmbiguousCommitError
-from monkeybot.core.persistence.row_ids import loaded_row_id, row_id_for_insert, split_row_ids
+from monkeybot.core.persistence.row_ids import (
+    ensure_unique_row_ids,
+    loaded_row_id,
+    new_row_id,
+    row_id_for_insert,
+    split_row_ids,
+)
 from monkeybot.core.persistence.row_meta import (
     RowMeta,
     carry_created_at,
@@ -132,9 +136,6 @@ _SCHEMA_DDLS: tuple[str, ...] = (
     "ALTER TABLE turn_usage ADD COLUMN IF NOT EXISTS provider TEXT NOT NULL DEFAULT ''",
     "ALTER TABLE subagent_runs ADD COLUMN IF NOT EXISTS worker_id TEXT",
     "ALTER TABLE subagent_runs ADD COLUMN IF NOT EXISTS claimed_at BIGINT",
-    # IF NOT EXISTS (not a separate check-then-add) so concurrent startups from
-    # multiple agents against a freshly-upgraded, shared DB_URL can't race each
-    # other into a duplicate-column error.
     "ALTER TABLE conversation_history ADD COLUMN IF NOT EXISTS agent_scope TEXT NOT NULL DEFAULT ''",
     """CREATE INDEX IF NOT EXISTS idx_history_scope_thread
     ON conversation_history(agent_scope, thread_id, created_at DESC, id DESC)""",
@@ -194,6 +195,13 @@ _SCHEMA_DDLS: tuple[str, ...] = (
     request_id TEXT,
     claimed_at_ms BIGINT
 )""",
+    """CREATE TABLE IF NOT EXISTS session_tool_flags (
+    session_id TEXT NOT NULL,
+    flag_key TEXT NOT NULL,
+    flag_value BOOLEAN NOT NULL,
+    updated_at_ms BIGINT NOT NULL,
+    PRIMARY KEY (session_id, flag_key)
+)""",
     """CREATE TABLE IF NOT EXISTS session_branches (
     agent_scope TEXT NOT NULL DEFAULT '',
     session_id TEXT NOT NULL,
@@ -233,14 +241,6 @@ _SCHEMA_DDLS: tuple[str, ...] = (
 
 
 async def _upgrade_legacy_session_branches(conn: Any) -> None:
-    """Reshape a pre-row-id ``session_branches`` table in place.
-
-    The first branch schema stored ``fork_row_index`` / ``fork_fingerprint``,
-    an INTEGER ``is_active`` and ``PRIMARY KEY (session_id, branch_id)``.
-    Branches forked at a known position lose their parent link, since that
-    position is not a row id. The advisory lock and re-check keep two
-    gateways from reshaping the same table.
-    """
     async with conn.transaction():
         await conn.execute("SELECT pg_advisory_xact_lock(hashtext('session_branches_upgrade'))")
         legacy = await conn.fetchval(
@@ -356,15 +356,6 @@ async def _apply_schema(pool: asyncpg.Pool) -> None:
 
 
 async def _warn_if_legacy_unscoped_history(pool: asyncpg.Pool) -> None:
-    """Log once if pre-migration (``agent_scope = ''``) rows remain.
-
-    Unreachable via ``list_threads``/``load``/``reset`` until an operator
-    runs, per thread_id (see ``docs/migrations/agent-scope-namespacing.md``
-    for why there's no automatic backfill)::
-
-        UPDATE conversation_history SET agent_scope = '<agent-id>'
-        WHERE thread_id = '<thread-id>' AND agent_scope = '';
-    """
     async with pool.acquire() as conn:
         exists = await conn.fetchval(
             "SELECT EXISTS(SELECT 1 FROM conversation_history WHERE agent_scope = '')"
@@ -379,18 +370,31 @@ async def _warn_if_legacy_unscoped_history(pool: asyncpg.Pool) -> None:
         )
 
 
-class PostgresHistoryStore:
-    """asyncpg-backed conversation history store, scoped to ``agent_scope``.
-
-    ``agent_scope`` isolates threads when one DB_URL is shared across gateways
-    for different agent roots — without it, ``list_threads`` would surface
-    another agent's newest transcript. Defaults to ``''`` (unscoped) for
-    in-process/test callers; production gateways pass the resolved agent root.
-    """
-
+class PostgresHistoryStore(_ThreadMutationTracker):
     def __init__(self, pool: asyncpg.Pool, agent_scope: str = "") -> None:
+        super().__init__()
         self._pool = pool
         self._agent_scope = agent_scope
+
+    async def _unique_row_id(
+        self,
+        conn: asyncpg.Connection,
+        thread_id: str,
+        message: Message,
+    ) -> str:
+        if not message.row_id:
+            return new_row_id()
+        taken = await conn.fetchval(
+            """
+            SELECT 1 FROM conversation_history
+            WHERE thread_id = $1 AND agent_scope = $2 AND row_id = $3
+            LIMIT 1
+            """,
+            thread_id,
+            self._agent_scope,
+            message.row_id,
+        )
+        return new_row_id() if taken is not None else message.row_id
 
     async def _insert_message(
         self,
@@ -402,19 +406,17 @@ class PostgresHistoryStore:
         message_id: str | None = None,
         created_at: int | None = None,
         strict: bool = False,
-    ) -> None:
+    ) -> bool:
         role = message.role
         if role not in _VALID_ROLES:
             raise ValueError(f"invalid role: {role!r}")
-        # A rewrite re-inserts ids it just deleted. Skipping the dedupe check
-        # lets a unique collision abort the transaction instead of dropping the row.
         if message_id and not strict:
             existing = await conn.fetchval(
                 "SELECT 1 FROM conversation_history WHERE message_id = $1 LIMIT 1",
                 message_id,
             )
             if existing is not None:
-                return
+                return False
         payload = json.dumps(
             [b.to_dict() for b in message.content],
             separators=(",", ":"),
@@ -422,6 +424,11 @@ class PostgresHistoryStore:
         )
         if created_at is None:
             created_at = int(time.time() * 1000)
+        row_id = (
+            row_id_for_insert(message)
+            if strict
+            else await self._unique_row_id(conn, thread_id, message)
+        )
         await conn.execute(
             """
             INSERT INTO conversation_history(
@@ -436,8 +443,9 @@ class PostgresHistoryStore:
             self._agent_scope,
             turn_id,
             message_id,
-            row_id_for_insert(message),
+            row_id,
         )
+        return True
 
     async def append(
         self,
@@ -448,9 +456,11 @@ class PostgresHistoryStore:
         message_id: str | None = None,
     ) -> None:
         async with self._pool.acquire() as conn:
-            await self._insert_message(
+            inserted = await self._insert_message(
                 conn, thread_id, message, turn_id=turn_id, message_id=message_id
             )
+        if inserted:
+            self._bump_thread_version(thread_id)
 
     async def append_with_outbox(
         self,
@@ -461,15 +471,16 @@ class PostgresHistoryStore:
         message_id: str,
         outbox: dict[str, Any],
     ) -> None:
-        """Insert history and a pending memory outbox row in one transaction."""
         try:
             async with self._pool.acquire() as conn, conn.transaction():
-                await self._insert_message(
+                inserted = await self._insert_message(
                     conn, thread_id, message, turn_id=turn_id, message_id=message_id
                 )
                 await _insert_outbox_pending(conn, **outbox)
         except (TimeoutError, OSError, ConnectionError, asyncpg.InterfaceError) as extra:
             raise AmbiguousCommitError(str(extra)) from extra
+        if inserted:
+            self._bump_thread_version(thread_id)
 
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]:
         async with self._pool.acquire() as conn:
@@ -499,8 +510,6 @@ class PostgresHistoryStore:
                     limit,
                 )
                 rows_chrono = list(reversed(rows))
-        # Decoding holds the GIL. Yield between rows so a long thread does not
-        # stall every other session for the whole load.
         pace = LoopYield()
         out: list[Message] = []
         for row in rows_chrono:
@@ -541,11 +550,6 @@ class PostgresHistoryStore:
             )
 
     async def reset(self, thread_id: str, messages: list[Message]) -> None:
-        """Replace thread history atomically (single transaction).
-
-        A row whose ``row_id`` is already stored keeps that row's ``created_at``,
-        ``turn_id``, and ``message_id``.
-        """
         now_ms = int(time.time() * 1000)
         async with self._pool.acquire() as conn, conn.transaction():
             deleted = await conn.fetch(
@@ -570,12 +574,13 @@ class PostgresHistoryStore:
                 for row in deleted
             ]
             matched = match_stored(messages, stored)
+            unique_messages = ensure_unique_row_ids(messages)
             stamps = carry_created_at(
                 [stored[index][1].created_at if index is not None else None for index in matched],
                 now_ms=now_ms,
                 step=0,
             )
-            for message, index, created_at in zip(messages, matched, stamps, strict=True):
+            for message, index, created_at in zip(unique_messages, matched, stamps, strict=True):
                 meta = stored[index][1] if index is not None else None
                 await self._insert_message(
                     conn,
@@ -586,6 +591,7 @@ class PostgresHistoryStore:
                     created_at=created_at,
                     strict=True,
                 )
+        self._bump_thread_version(thread_id)
 
     async def reset_archiving(
         self,
@@ -595,11 +601,6 @@ class PostgresHistoryStore:
         reason: str,
         summary_row_id: str | None,
     ) -> int:
-        """Replace the thread and keep every dropped row in the archive.
-
-        The copy and the rewrite commit together. A failure leaves both tables
-        as they were.
-        """
         archive_id = uuid.uuid4().hex
         now_ms = int(time.time() * 1000)
         async with self._pool.acquire() as conn, conn.transaction():
@@ -657,6 +658,7 @@ class PostgresHistoryStore:
                     self._agent_scope,
                 )
             matched = match_stored(messages, stored)
+            unique_messages = ensure_unique_row_ids(messages)
             stamps = carry_created_at(
                 [stored[index][1].created_at if index is not None else None for index in matched],
                 now_ms=now_ms,
@@ -667,7 +669,7 @@ class PostgresHistoryStore:
                 thread_id,
                 self._agent_scope,
             )
-            for message, index, created_at in zip(messages, matched, stamps, strict=True):
+            for message, index, created_at in zip(unique_messages, matched, stamps, strict=True):
                 meta = stored[index][1] if index is not None else None
                 await self._insert_message(
                     conn,
@@ -678,10 +680,10 @@ class PostgresHistoryStore:
                     created_at=created_at,
                     strict=True,
                 )
+        self._bump_thread_version(thread_id)
         return len(dropped)
 
     async def load_archive(self, thread_id: str) -> list[ArchivedRow]:
-        """Archived rows for this scope and thread, oldest rewrite first."""
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 """
@@ -719,7 +721,6 @@ class PostgresHistoryStore:
         return out
 
     async def delete_archive(self, thread_id: str) -> int:
-        """Delete this scope's archived rows for ``thread_id``."""
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 """
@@ -733,7 +734,6 @@ class PostgresHistoryStore:
         return len(rows)
 
     async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int:
-        """Delete the rows whose loaded ``row_id`` is in ``row_ids`` in one statement."""
         stored, legacy_keys = split_row_ids(row_ids)
         legacy_ids = [int(key) for key in legacy_keys if key.isdigit()]
         if not stored and not legacy_ids:
@@ -754,10 +754,11 @@ class PostgresHistoryStore:
                 stored,
                 legacy_ids,
             )
+        if rows:
+            self._bump_thread_version(thread_id)
         return len(rows)
 
     async def last_row(self, thread_id: str) -> tuple[int, str] | None:
-        """Message count and the newest row's content JSON, without loading the thread."""
         async with self._pool.acquire() as conn:
             row = await conn.fetchrow(
                 """
@@ -781,13 +782,6 @@ class PostgresHistoryStore:
         return int(row["message_count"]), str(row["last_content"] or "")
 
     async def list_threads(self, limit: int = 50) -> list[ChatThreadSummary]:
-        """Return recent threads, newest first, excluding hidden threads.
-
-        A subagent transcript (``SUBAGENT_THREAD_ID_PREFIX``) or conversation
-        branch (``BRANCH_THREAD_ID_PREFIX``) that finishes after its parent's
-        last turn would otherwise outrank the parent as "newest," making
-        ``--continue`` resume the wrong transcript.
-        """
         cap = max(1, min(limit, 200))
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
@@ -831,8 +825,6 @@ class PostgresHistoryStore:
 
 
 class PostgresUsageStore:
-    """asyncpg-backed usage store."""
-
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
@@ -975,7 +967,6 @@ class PostgresUsageStore:
         *,
         bucket: UsageGranularity = "day",
     ) -> UsageBreakdown:
-        """Aggregate usage by model, UTC day, and (time bucket × model)."""
         clauses: list[str] = []
         params: list[object] = []
         if since_ms is not None:
@@ -1063,8 +1054,6 @@ def _pg_usage_series(row: asyncpg.Record) -> UsageSeriesPoint:
 
 
 class PostgresRunStore:
-    """asyncpg-backed subagent run lifecycle store."""
-
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
@@ -1272,7 +1261,6 @@ class PostgresRunStore:
 
 
 def _asyncpg_affected_rows(status: object) -> int:
-    """Parse affected-row count from an asyncpg command tag (``UPDATE 1``)."""
     try:
         return int(str(status).split()[-1])
     except (IndexError, ValueError):
@@ -1280,8 +1268,6 @@ def _asyncpg_affected_rows(status: object) -> int:
 
 
 class PostgresScheduledLoopStore:
-    """Postgres persistence for scheduled agent loops."""
-
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
@@ -1668,8 +1654,6 @@ class PostgresScheduledLoopStore:
 
 
 class PostgresSessionTurnLockStore:
-    """Postgres-backed exclusive turn lock per session."""
-
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
@@ -1794,8 +1778,6 @@ async def _insert_outbox_pending(
 
 
 class PostgresOutboxStore:
-    """Postgres-backed memory outbox (same table shape as SQLite)."""
-
     def __init__(self, pool: asyncpg.Pool) -> None:
         self._pool = pool
 
@@ -1946,10 +1928,7 @@ class PostgresOutboxStore:
                     """,
                     row_ids,
                 )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def mark_retry(
         self,
@@ -1991,10 +1970,7 @@ class PostgresOutboxStore:
                     next_at,
                     row_id,
                 )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def release_processing(self, *, lease_owner: str) -> int:
         async with self._pool.acquire() as conn:
@@ -2006,10 +1982,7 @@ class PostgresOutboxStore:
                 """,
                 lease_owner,
             )
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def gc_committed(self, *, days: int = 7) -> int:
         cutoff = (datetime.now(UTC) - timedelta(days=days)).isoformat(timespec="seconds")
@@ -2021,11 +1994,7 @@ class PostgresOutboxStore:
                 """,
                 cutoff,
             )
-        # asyncpg returns "UPDATE N"
-        try:
-            return int(str(result).split()[-1])
-        except (ValueError, IndexError):
-            return 0
+        return _asyncpg_affected_rows(result)
 
     async def pending_depth(self, *, agent_id: str | None = None) -> tuple[int, float]:
         async with self._pool.acquire() as conn:
@@ -2072,6 +2041,11 @@ class PostgresOutboxStore:
                 )
         return int(val or 0)
 
+    async def total_count(self) -> int:
+        async with self._pool.acquire() as conn:
+            val = await conn.fetchval("SELECT COUNT(*) FROM memory_outbox")
+        return int(val or 0)
+
     async def close(self) -> None:
         return
 
@@ -2080,8 +2054,6 @@ _BRANCH_SELECT = f"SELECT {', '.join(BRANCH_COLUMNS)} FROM session_branches"
 
 
 class PostgresBranchStore:
-    """Postgres-backed branch lineage."""
-
     def __init__(self, pool: asyncpg.Pool, agent_scope: str = "") -> None:
         self._pool = pool
         self._agent_scope = agent_scope
@@ -2215,9 +2187,42 @@ class PostgresBranchStore:
         return [record_from_mapping(row) for row in rows]
 
 
-class PostgresStorageBackend:
-    """Postgres-backed storage backend using an asyncpg connection pool."""
+class PostgresSessionFlagsStore:
+    def __init__(self, pool: asyncpg.Pool) -> None:
+        self._pool = pool
 
+    async def get_flag(self, session_id: str, key: str) -> bool:
+        async with self._pool.acquire() as conn:
+            val = await conn.fetchval(
+                "SELECT flag_value FROM session_tool_flags WHERE session_id = $1 AND flag_key = $2",
+                session_id,
+                key,
+            )
+        return bool(val) if val is not None else False
+
+    async def set_flag(self, session_id: str, key: str, value: bool) -> None:
+        now_ms = int(time.time() * 1000)
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO session_tool_flags (session_id, flag_key, flag_value, updated_at_ms)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (session_id, flag_key)
+                DO UPDATE SET flag_value = EXCLUDED.flag_value, updated_at_ms = EXCLUDED.updated_at_ms""",
+                session_id,
+                key,
+                value,
+                now_ms,
+            )
+
+    async def delete_session(self, session_id: str) -> None:
+        async with self._pool.acquire() as conn:
+            await conn.execute(
+                "DELETE FROM session_tool_flags WHERE session_id = $1",
+                session_id,
+            )
+
+
+class PostgresStorageBackend:
     shares_outbox = True
 
     def __init__(self, db_url: str, agent_scope: str = "") -> None:
@@ -2229,6 +2234,7 @@ class PostgresStorageBackend:
         self._runs_store: PostgresRunStore | None = None
         self._scheduled_loops_store: PostgresScheduledLoopStore | None = None
         self._session_turn_lock_store: PostgresSessionTurnLockStore | None = None
+        self._session_flags_store: PostgresSessionFlagsStore | None = None
         self._branch_store: PostgresBranchStore | None = None
         self._outbox_store: PostgresOutboxStore | None = None
 
@@ -2245,6 +2251,7 @@ class PostgresStorageBackend:
         self._runs_store = PostgresRunStore(self._pool)
         self._scheduled_loops_store = PostgresScheduledLoopStore(self._pool)
         self._session_turn_lock_store = PostgresSessionTurnLockStore(self._pool)
+        self._session_flags_store = PostgresSessionFlagsStore(self._pool)
         self._branch_store = PostgresBranchStore(self._pool, self._agent_scope)
         self._outbox_store = PostgresOutboxStore(self._pool)
 
@@ -2257,6 +2264,7 @@ class PostgresStorageBackend:
             self._runs_store = None
             self._scheduled_loops_store = None
             self._session_turn_lock_store = None
+            self._session_flags_store = None
             self._branch_store = None
             self._outbox_store = None
 
@@ -2290,6 +2298,11 @@ class PostgresStorageBackend:
         if self._session_turn_lock_store is None:
             raise RuntimeError("PostgresStorageBackend.open() has not been called")
         return self._session_turn_lock_store
+
+    def session_flags(self) -> PostgresSessionFlagsStore:
+        if self._session_flags_store is None:
+            raise RuntimeError("PostgresStorageBackend.open() has not been called")
+        return self._session_flags_store
 
     def branches(self) -> PostgresBranchStore:
         if self._branch_store is None:

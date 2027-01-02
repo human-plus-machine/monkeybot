@@ -1,17 +1,3 @@
-"""T3-SUB-01: a recorded child NDJSON tape through the parent parser.
-
-``regression/t3/subagents/child_tape.ndjson`` is the stdout of a fake child worker, taken
-from a local run. The fake child builds real ``AgentEvent`` values and prints each one through
-the same two calls the real worker uses (``_event_for_ndjson_pipe`` then ``event_to_json``),
-so the tape includes the pipe redaction of a large ``SystemPromptSnapshot``. No model runs.
-
-Replay starts a stand-in child that prints the committed bytes, and runs the real
-``spawn_subagent`` on it: ``progress.jsonl`` must be those bytes, the parsed events must be the
-recorded ones, and ``output.json`` must be the final event. ``--update-golden`` re-records the
-tape (refused when ``CI`` is set); without it, a fresh run of the fake child must equal the
-committed tape.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -113,7 +99,6 @@ async def _run_parent(script: Path, scratch: Path) -> list[object]:
 
 
 def _record(tmp_path: Path) -> str:
-    """Run the fake child as a process and keep its stdout, as the parent would see it."""
     script = tmp_path / "fake_child.py"
     script.write_text(_FAKE_CHILD, encoding="utf-8")
     done = subprocess.run(

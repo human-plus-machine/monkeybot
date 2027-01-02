@@ -1,12 +1,9 @@
-"""Navigate to a URL."""
-
 from __future__ import annotations
 
 from typing import Any
 
-from browser_mcp import actions, backend, tab_ops, tabs
-from browser_mcp.app import mcp, _public_tool, observe_mode
-from browser_mcp import results
+from browser_mcp import actions, app, backend, results, tab_ops, tabs
+from browser_mcp.app import observe_mode
 from browser_mcp.observe import observe_after
 from browser_mcp.tools.playbook import _playbook_hints
 
@@ -20,8 +17,7 @@ def _goto_observation(
     return results.json_text(results.with_observation(payload, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_goto(
     url: str, new_tab: bool = False, observe: str | None = None, tab: str | None = None
 ) -> str:

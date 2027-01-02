@@ -23,7 +23,7 @@ for path in "$@"; do
 done
 
 if ((${#test_files[@]} > 0)); then
-  uv run --no-sync pytest "${test_files[@]}" -q --tb=line --no-header -o addopts= -p no:rerunfailures && exit 0
+  uv run --no-sync pytest "${test_files[@]}" -q --tb=line --no-header -o addopts= -p pytester -p regression.plugin -p no:deepeval -p no:rerunfailures && exit 0
   code=$?
   [[ $code -eq 5 ]] && exit 0
   exit "$code"

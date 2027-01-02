@@ -1,5 +1,3 @@
-"""Per-tool output shaping budgets (command_allowlist.yaml ``tool_output`` section)."""
-
 from __future__ import annotations
 
 import re
@@ -11,6 +9,10 @@ from typing import Any, Literal
 
 import yaml
 
+from monkeybot.core.config.cache_registry import (
+    invalidate_config_caches,
+    register_config_cache_invalidator,
+)
 from monkeybot.core.config.snapshot import current_env
 from monkeybot.core.tools.inspector import CommandTierConfigError
 
@@ -21,8 +23,6 @@ _MIN_OUTPUT_LINES = 5
 
 @dataclass(frozen=True)
 class ToolOutputBudget:
-    """Operator-configured caps and shaper hints for one tool name."""
-
     content_type: ContentTypeHint | None = None
     max_output_lines: int | None = None
     max_array_items: int | None = None
@@ -30,7 +30,6 @@ class ToolOutputBudget:
     collapse_repeated: bool = False
 
 
-# Sensible defaults when YAML omits ``tool_output`` entries.
 _MCP_DEFAULT_TOOL_BUDGET = ToolOutputBudget(
     content_type="auto",
     max_output_lines=120,
@@ -135,7 +134,6 @@ def _parse_tool_output_entry(path: Path, tool_name: str, raw: Any) -> ToolOutput
 
 
 def parse_tool_output_section(path: Path, data: dict[str, Any]) -> dict[str, ToolOutputBudget]:
-    """Parse optional ``tool_output`` mapping from command allowlist YAML."""
     raw = data.get("tool_output")
     if raw is None:
         return dict(_BUILTIN_TOOL_BUDGETS)
@@ -176,7 +174,6 @@ def parse_tool_output_section(path: Path, data: dict[str, Any]) -> dict[str, Too
 
 
 def load_tool_output_policies(path: Path | None = None) -> dict[str, ToolOutputBudget]:
-    """Load merged built-in + YAML per-tool output budgets."""
     resolved = _resolve_policy_path(path)
     if resolved is None:
         return dict(_BUILTIN_TOOL_BUDGETS)
@@ -193,12 +190,13 @@ def load_tool_output_policies(path: Path | None = None) -> dict[str, ToolOutputB
 
 @lru_cache(maxsize=1)
 def cached_tool_output_policies() -> dict[str, ToolOutputBudget]:
-    """Process-wide cache of tool output policies (invalidated only on restart)."""
     return load_tool_output_policies()
 
 
+register_config_cache_invalidator(cached_tool_output_policies.cache_clear)
+
+
 def register_mcp_tool_names(names: Iterable[str]) -> None:
-    """Record prefixed MCP tool names for output-budget resolution (updated on MCP connect)."""
     global _known_mcp_tools
     added = frozenset(n for n in names if n)
     if not added:
@@ -207,7 +205,6 @@ def register_mcp_tool_names(names: Iterable[str]) -> None:
 
 
 def unregister_mcp_server_tools(server_name: str) -> None:
-    """Drop every ``server__*`` tool registered for ``server_name`` (MCP disconnect)."""
     global _known_mcp_tools
     if not server_name:
         return
@@ -216,13 +213,11 @@ def unregister_mcp_server_tools(server_name: str) -> None:
 
 
 def reset_mcp_tool_registry_for_tests() -> None:
-    """Clear the MCP tool registry (tests only)."""
     global _known_mcp_tools
     _known_mcp_tools = frozenset()
 
 
 def resolve_tool_budget(tool_name: str) -> ToolOutputBudget | None:
-    """Return configured budget for ``tool_name``, or MCP default for registered MCP tools."""
     merged = cached_tool_output_policies()
     if tool_name in merged:
         return merged[tool_name]
@@ -234,7 +229,6 @@ def resolve_tool_budget(tool_name: str) -> ToolOutputBudget | None:
 def validate_tool_output_budgets(
     policies: dict[str, ToolOutputBudget],
 ) -> list[str]:
-    """Return human-readable warnings for implausibly tight operator caps."""
     warnings: list[str] = []
     for name, budget in policies.items():
         if budget.max_output_lines is not None and budget.max_output_lines < _MIN_OUTPUT_LINES:
@@ -253,21 +247,6 @@ def validate_tool_output_budgets(
 def reset_tool_output_policy_cache_for_tests() -> None:
     cached_tool_output_policies.cache_clear()
     reset_mcp_tool_registry_for_tests()
-
-
-def invalidate_config_caches() -> None:
-    """Drop process-wide caches derived from YAML / context-window config.
-
-    Called from gateway config reload. Does not clear the MCP tool-name registry
-    — that tracks live connections, not file contents.
-    """
-    cached_tool_output_policies.cache_clear()
-    # Function-local: core_tool_executor → spill_inventory → tool_shapers → this module.
-    from monkeybot.core.tools.core_tool_executor import workspace_settings_from_config
-    from monkeybot.core.tools.spill_inventory import spill_budgets_from_window
-
-    workspace_settings_from_config.cache_clear()
-    spill_budgets_from_window.cache_clear()
 
 
 __all__ = [

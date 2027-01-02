@@ -1,5 +1,3 @@
-"""Path tokens, script compilation, and the scripted providers."""
-
 from __future__ import annotations
 
 import json
@@ -21,7 +19,6 @@ from monkeybot.core.types.content_blocks import (
 from regression.drivers.bundles.protocol import LoopDriverError
 from regression.drivers.support.paths import (
     _GRANT_ROOT_TOKEN,
-    _JUDGE_SYSTEM_PREFIX,
     _REPO,
     _REPO_ROOT_TOKEN,
     _RESULT_FIELD_TOKENS,
@@ -30,11 +27,9 @@ from regression.drivers.support.paths import (
 from regression.schema.events import HangEvent, RaiseEvent, to_provider_event
 from regression.schema.scenario import Scenario
 from testkit.provider import ScriptedProvider
-from testkit.verifier import ScriptedJudge
 
 
 def _expand_tokens(text: str, tokens: Mapping[str, str]) -> str:
-    """Replace scenario path tokens. Unknown tokens are left as written."""
     for token, value in tokens.items():
         if token in text:
             text = text.replace(token, value)
@@ -56,11 +51,6 @@ def _repo_tokens() -> dict[str, str]:
 
 
 def _expand_repo_root(text: str) -> str:
-    """Replace ``{repo_root}`` with this checkout.
-
-    T2 MCP configs name ``regression/fixtures/mcp/fixture_mcp_server.py`` once, and
-    scripted tool arguments can use the same token when they rewrite ``mcp.json``.
-    """
     return _expand_tokens(text, _repo_tokens())
 
 
@@ -93,7 +83,6 @@ def _session_groups(
     workspace: Path | None,
     tokens: Mapping[str, str],
 ) -> list[list[str]]:
-    """One group per session. A ``messages`` scenario is a single group."""
     if scenario.sessions is None:
         return [messages]
     groups: list[list[str]] = []
@@ -119,11 +108,6 @@ def _render_result_field(raw: object) -> str | None:
 
 
 def _prior_result_fields(messages: Sequence[Any]) -> dict[str, str]:
-    """Latest ``job_id`` and ``cursor`` from tool-result JSON in ``messages``.
-
-    Those messages are the conversation the provider is about to answer. The
-    values are not read from the executor's job table.
-    """
     keys = {key for _, key in _RESULT_FIELD_TOKENS}
     found: dict[str, str] = {}
     for message in messages:
@@ -186,8 +170,6 @@ def _bind_prior_tool_fields(event: ToolCall, messages: Sequence[Any]) -> ToolCal
 
 
 class _ResultTokenProvider(ScriptedProvider):
-    """Scripted provider that fills ``{job_id}`` and ``{cursor}`` at stream time."""
-
     def __init__(self, turns: Sequence[Sequence[Any]], *, name: str = "fake") -> None:
         super().__init__(turns, name=name)
         self.stream_thinking_budgets: list[int | None] = []
@@ -217,62 +199,7 @@ class _ResultTokenProvider(ScriptedProvider):
             yield event
 
 
-class _JudgeScriptProvider(_ResultTokenProvider):
-    """Agent script, except judge prompts, which read ``ScriptedJudge``.
-
-    ``ProviderJudge`` calls the provider bound for the session. That object is
-    the agent. Judge completions stay on ``ScriptedJudge`` so they do not
-    consume the agent script.
-    """
-
-    def __init__(
-        self,
-        turns: Sequence[Sequence[Any]],
-        judge: ScriptedJudge,
-        *,
-        name: str = "fake",
-    ) -> None:
-        super().__init__(turns, name=name)
-        self._judge = judge
-
-    async def stream(
-        self,
-        messages: Sequence[Any],
-        tools: Sequence[Any],
-        *,
-        model: str,
-        thinking_budget: int | None = None,
-        hints: Any = None,
-        vertex_google_search: bool = False,
-    ) -> Any:
-        if _is_judge_request(messages):
-            async for event in self._judge.stream(
-                messages,
-                tools,
-                model=model,
-                thinking_budget=thinking_budget,
-            ):
-                yield event
-            return
-        async for event in super().stream(
-            messages,
-            tools,
-            model=model,
-            thinking_budget=thinking_budget,
-            hints=hints,
-            vertex_google_search=vertex_google_search,
-        ):
-            yield event
-
-
 def _message_text(message: object) -> str:
-    """Text the provider-request matcher can see, including tool blocks.
-
-    Adjacent ``Text`` blocks stay concatenated. Tool requests add their id,
-    name, and metadata. Tool responses add their id, name, and result text.
-    An image, file, or attachment ref is named without its bytes, so a
-    scenario can tell a resolved preview from a ref that was not resolved.
-    """
     content = getattr(message, "content", ())
     parts: list[str] = []
     for block in content:
@@ -305,15 +232,6 @@ def _tool_block_text(block: object) -> str:
         base = f"toolResponse {block.id} {block.tool_name}"
         return f"{base} {inner}".rstrip()
     return ""
-
-
-def _is_judge_request(messages: Sequence[Any]) -> bool:
-    if not messages:
-        return False
-    first = messages[0]
-    if getattr(first, "role", None) != "system":
-        return False
-    return _message_text(first).lstrip().startswith(_JUDGE_SYSTEM_PREFIX)
 
 
 def _script_turns(

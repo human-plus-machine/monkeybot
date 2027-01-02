@@ -1,5 +1,3 @@
-"""Tests for phase 5.3 outbound-to-provider secret/canary scanning."""
-
 from __future__ import annotations
 
 import json
@@ -50,11 +48,7 @@ class _FakeResponse:
         return self._raw
 
 
-# --- extract_scan_units / redact_units (pure) ------------------------------
-
-
 def test_extract_scan_units_skips_plain_user_text() -> None:
-    """A real user-authored Text block is never a scan unit."""
     messages = [Message(role="user", content=[Text(text="my password is hunter2")])]
     assert extract_scan_units(messages) == []
 
@@ -66,7 +60,6 @@ def test_extract_scan_units_finds_assistant_text() -> None:
 
 
 def test_extract_scan_units_finds_tool_response_text_not_sibling_user_text() -> None:
-    """A user-role message can carry a ToolResponse; only that block is a unit."""
     messages = [
         Message(
             role="user",
@@ -87,8 +80,6 @@ def test_extract_scan_units_ignores_empty_tool_request_args() -> None:
 
 
 def test_extract_scan_units_finds_tool_request_args() -> None:
-    """A blocked tool call's ToolRequest still carries the secret in `args` —
-    it must be scanned too, not just the assistant text around it."""
     messages = [
         Message(
             role="assistant",
@@ -160,7 +151,6 @@ def test_redact_units_replaces_only_tool_response_result_not_other_content() -> 
 
 
 def test_redact_units_redacts_tool_request_args_keeping_id_and_name() -> None:
-    """`id`/`name` survive redaction so a sibling ToolResponse still correlates."""
     messages = [
         Message(
             role="assistant",
@@ -179,8 +169,6 @@ def test_redact_units_redacts_tool_request_args_keeping_id_and_name() -> None:
 
 
 def test_redact_units_swaps_thinking_for_redacted_thinking() -> None:
-    """Replacing thinking text in place would break Anthropic's signature;
-    RedactedThinking is the wire type that path already knows how to send."""
     messages = [
         Message(
             role="assistant",
@@ -216,9 +204,6 @@ def test_redact_units_leaves_unflagged_messages_untouched() -> None:
 def test_redact_units_no_hits_returns_messages_list_copy() -> None:
     messages = [Message(role="assistant", content=[Text(text="clean")])]
     assert redact_units(messages, extract_scan_units(messages), set()) == messages
-
-
-# --- scan_and_redact (pure, given a fake scanner) --------------------------
 
 
 class _FakeScanner:
@@ -267,9 +252,6 @@ def test_scan_and_redact_no_hits_returns_original() -> None:
     assert outcome.hit_message_indices == frozenset()
 
 
-# --- SecretScanner (HTTP mocked, mirrors login.py's test style) ------------
-
-
 def test_scanner_no_op_without_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "monkeybot.core.context.secret_egress._BRIDGE_URL_FILE", tmp_path / "missing"
@@ -310,7 +292,6 @@ def test_scanner_caches_clean_texts_across_calls(
     def fake_open(req: Request, timeout: object = None) -> _FakeResponse:
         call_count["n"] += 1
         body = json.loads(req.data.decode("utf-8"))
-        # Only ever asked about "dirty" after the first call.
         assert body["texts"] == (["clean", "dirty"] if call_count["n"] == 1 else ["dirty"])
         return _FakeResponse({"hits": [{"index": body["texts"].index("dirty"), "kind": "secret"}]})
 
@@ -325,9 +306,6 @@ def test_scanner_caches_clean_texts_across_calls(
 def test_scanner_clean_cache_expires_after_ttl(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A digest cached clean is re-scanned once the TTL elapses — e.g. a
-    password saved mid-session must eventually be caught even if its exact
-    text was scanned clean earlier in the same process lifetime."""
     _publish_bridge(tmp_path, monkeypatch)
     call_count = {"n": 0}
 
@@ -343,7 +321,7 @@ def test_scanner_clean_cache_expires_after_ttl(
     scanner.scan(["clean"])
     assert call_count["n"] == 1
 
-    clock["t"] += 1.0  # well within the TTL
+    clock["t"] += 1.0
     scanner.scan(["clean"])
     assert call_count["n"] == 1
 
@@ -367,8 +345,6 @@ def test_scanner_does_not_cache_a_failed_batch(
     scanner = SecretScanner()
     assert scanner.scan(["maybe-secret"]) == []
 
-    # Not cached as clean after the failure, so a later working request
-    # re-checks it rather than skipping it as already-confirmed-safe.
     captured: dict[str, object] = {}
 
     def fake_open(req: Request, timeout: object = None) -> _FakeResponse:
@@ -394,8 +370,6 @@ def test_scanner_batches_by_json_body_size(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr("monkeybot.core.context.secret_egress._LOOPBACK_OPENER.open", fake_open)
 
     scanner = SecretScanner()
-    # One item's JSON body equals the cap; two items exceed it — so this
-    # still forces one item per batch, without tripping the oversized path.
     scanner.scan(["aaaaaa", "bbbbbb", "cccccc"])
     assert len(calls) == 3
     assert [c[0] for c in calls] == ["aaaaaa", "bbbbbb", "cccccc"]
@@ -404,8 +378,6 @@ def test_scanner_batches_by_json_body_size(tmp_path: Path, monkeypatch: pytest.M
 def test_scanner_fails_closed_on_text_too_large_to_scan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A text whose JSON body does not fit even its own batch is redacted
-    without a round trip, rather than silently passed through unscanned."""
     _publish_bridge(tmp_path, monkeypatch)
     short_body = len(json.dumps({"texts": ["short"]}).encode("utf-8"))
     monkeypatch.setattr("monkeybot.core.context.secret_egress._SCAN_MAX_BATCH_BYTES", short_body)
@@ -431,8 +403,6 @@ def test_scanner_fails_closed_on_text_too_large_to_scan(
 def test_scanner_fails_closed_when_json_escaping_exceeds_cap(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Raw UTF-8 can fit the cap while the JSON-escaped body does not
-    (quotes become \\\"). Fail closed without a round trip."""
     _publish_bridge(tmp_path, monkeypatch)
     quoted = '"' * 20
     assert len(quoted.encode("utf-8")) == 20
@@ -456,8 +426,6 @@ def test_scanner_fails_closed_when_json_escaping_exceeds_cap(
 def test_scanner_timeout_opens_breaker_until_cooldown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A hung bridge is paid once. The next scan in the window is not sent
-    and is not remembered as clean. After the window, the text is scanned again."""
     _publish_bridge(tmp_path, monkeypatch)
     calls = {"n": 0}
 
@@ -497,7 +465,6 @@ def test_scanner_timeout_opens_breaker_until_cooldown(
 def test_scanner_new_bridge_token_ignores_open_breaker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A restarted Spaces app publishes a new token, so the next scan is sent."""
     _publish_bridge(tmp_path, monkeypatch)
     calls = {"n": 0}
 
@@ -518,7 +485,6 @@ def test_scanner_new_bridge_token_ignores_open_breaker(
 def test_scanner_http_500_does_not_open_breaker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An HTTP status means the bridge answered, so the next scan still asks it."""
     _publish_bridge(tmp_path, monkeypatch)
     calls = {"n": 0}
 
@@ -537,7 +503,6 @@ def test_scanner_http_500_does_not_open_breaker(
 def test_scanner_timeout_skips_remaining_batches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The first timed-out batch opens the breaker. The rest of that scan is not sent."""
     _publish_bridge(tmp_path, monkeypatch)
     one_item = len(json.dumps({"texts": ["aaaaaa"]}).encode("utf-8"))
     monkeypatch.setattr("monkeybot.core.context.secret_egress._SCAN_MAX_BATCH_BYTES", one_item)
@@ -556,8 +521,6 @@ def test_scanner_timeout_skips_remaining_batches(
 def test_argument_scan_and_outbound_tool_request_share_one_request(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The tool-argument scan and the later provider scan serialize args the same way,
-    so the clean-text cache makes the second one free."""
     _publish_bridge(tmp_path, monkeypatch)
     calls = {"n": 0}
     args = {"command": "echo hi"}
@@ -583,8 +546,6 @@ def test_argument_scan_and_outbound_tool_request_share_one_request(
 
 
 def test_scanner_fails_closed_on_http_413(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A 413 from the bridge (body over the cap despite chunking) redacts
-    the batch instead of treating the error as 'unresolved' / fail-open."""
     _publish_bridge(tmp_path, monkeypatch)
 
     def fail_413(req: Request, timeout: object = None) -> None:
@@ -595,7 +556,6 @@ def test_scanner_fails_closed_on_http_413(tmp_path: Path, monkeypatch: pytest.Mo
     scanner = SecretScanner()
     assert scanner.scan(["maybe-secret"]) == [Hit(index=0, kind="secret")]
 
-    # Not cached as clean — a later working request re-checks it.
     captured: dict[str, object] = {}
 
     def fake_open(req: Request, timeout: object = None) -> _FakeResponse:

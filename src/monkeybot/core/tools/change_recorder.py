@@ -1,12 +1,3 @@
-"""Before/after snapshots of workspace writes, for review and undo.
-
-``write_file``, ``replace_in_file``, and ``apply_patch`` overwrite the file
-before the client hears about it, and their results do not include the
-previous body. This recorder reads the pre-image, lets the tool run, then
-stores both sides (content-addressed, size-capped) under
-``.monkeybot/changes/{session}/`` so the app can show a diff and restore.
-"""
-
 from __future__ import annotations
 
 import difflib
@@ -41,8 +32,6 @@ FileAction = Literal["create", "modify", "delete", "move"]
 
 
 class ChangeRevertError(Exception):
-    """Undo refused. ``code`` is ``conflict`` or ``too_large``; ``paths`` names the files."""
-
     def __init__(self, code: str, paths: list[str]) -> None:
         self.code = code
         self.paths = paths
@@ -51,8 +40,6 @@ class ChangeRevertError(Exception):
 
 @dataclass(frozen=True)
 class Preimage:
-    """One path captured before a write tool runs."""
-
     path: str
     before_sha: str | None
     before: bytes | None
@@ -64,8 +51,6 @@ class Preimage:
 
 @dataclass(frozen=True)
 class FileChangeRecord:
-    """One recorded file mutation. Bodies live in blobs, not on this object."""
-
     change_id: str
     request_id: str
     call_id: str
@@ -146,7 +131,6 @@ def _is_text(data: bytes) -> bool:
 
 
 def _fingerprint(path: Path) -> tuple[str | None, bytes | None, bool, bool]:
-    """Return ``(sha, bytes or None, is_text, too_large)``. Absent file is all empty."""
     if not path.is_file():
         return None, None, True, False
     size = path.stat().st_size
@@ -177,11 +161,6 @@ def _canon(workspace: WorkspaceFileService, rel: str) -> tuple[str, Path] | None
     except WorkspaceError:
         return None
     rel = workspace.repo_rel(fp)
-    # Undo is workspace-scoped: a write into a granted home folder has no
-    # repo-relative key (``repo_rel`` reports its absolute path), and
-    # ``ChangeStore`` can neither verify nor restore anything outside its root.
-    # Recording it would surface an Undo that conflicts, or — forced — claims
-    # success without touching the file.
     if Path(rel).is_absolute() or rel.startswith("\\"):
         return None
     return rel, fp
@@ -192,7 +171,6 @@ def capture_preimages(
     tool: str,
     args: dict[str, Any],
 ) -> list[Preimage]:
-    """Read every file a write tool is about to touch. Failures yield no snapshot."""
     try:
         return _capture_preimages(workspace, tool, args)
     except Exception:
@@ -316,8 +294,6 @@ def _capture_preimages(
 
 
 class ChangeStore:
-    """Blob store + append-only log for one workspace."""
-
     def __init__(
         self,
         workspace_root: Path,
@@ -367,8 +343,6 @@ class ChangeStore:
             logger.warning("skipping change record for unsafe session id")
             return ()
         records: list[FileChangeRecord] = []
-        # Defence in depth for callers that bypass ``_canon``: never log a
-        # path (or move source) outside the workspace.
         preimages = [
             pre
             for pre in preimages
@@ -427,12 +401,70 @@ class ChangeStore:
             self._enforce_cap(session_id)
         return tuple(records)
 
+    def _migration_marker(self) -> Path:
+        return self._base() / ".scoped_v1"
+
+    def prune_legacy_out_of_workspace(self) -> int:
+        base = self._base()
+        if not base.is_dir():
+            return 0
+        marker = self._migration_marker()
+        if marker.is_file():
+            return 0
+        pruned = 0
+        for session_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+            log_path = session_dir / "log.jsonl"
+            if not log_path.is_file():
+                continue
+            kept_lines: list[str] = []
+            archived_lines: list[str] = []
+            for raw_line in log_path.read_text(encoding="utf-8").splitlines():
+                if not raw_line.strip():
+                    continue
+                try:
+                    entry = json.loads(raw_line)
+                except json.JSONDecodeError:
+                    kept_lines.append(raw_line)
+                    continue
+                if not isinstance(entry, dict):
+                    kept_lines.append(raw_line)
+                    continue
+                path_val = entry.get("path")
+                from_val = entry.get("from_path")
+                is_legacy_abs = (
+                    isinstance(path_val, str)
+                    and (path_val.startswith(("/", "\\")) or Path(path_val).is_absolute())
+                ) or (
+                    isinstance(from_val, str)
+                    and (from_val.startswith(("/", "\\")) or Path(from_val).is_absolute())
+                )
+                if is_legacy_abs:
+                    archived_lines.append(raw_line)
+                else:
+                    kept_lines.append(raw_line)
+            if archived_lines:
+                archive_path = session_dir / "legacy_out_of_workspace.jsonl"
+                with archive_path.open("a", encoding="utf-8") as handle:
+                    for line in archived_lines:
+                        handle.write(line + "\n")
+                tmp_path = log_path.with_suffix(".jsonl.tmp")
+                tmp_path.write_text(
+                    ("\n".join(kept_lines) + "\n") if kept_lines else "",
+                    encoding="utf-8",
+                )
+                tmp_path.replace(log_path)
+                pruned += len(archived_lines)
+        marker.write_text("v1\n", encoding="utf-8")
+        return pruned
+
     def list_changes(self, session_id: str) -> list[dict[str, object]]:
         try:
             _safe_session(session_id)
         except ValueError:
             return []
         with _lock_for(self.root):
+            if not self._migration_marker().is_file():
+                self.prune_legacy_out_of_workspace()
             entries: list[dict[str, object]] = []
             for name in self._session_names(session_id):
                 reverted = self._reverted_ids(name)
@@ -443,6 +475,9 @@ class ChangeStore:
         return entries
 
     def content(self, session_id: str, change_id: str) -> dict[str, object] | None:
+        with _lock_for(self.root):
+            if not self._migration_marker().is_file():
+                self.prune_legacy_out_of_workspace()
         entry = self._find(session_id, change_id)
         if entry is None:
             return None
@@ -471,12 +506,9 @@ class ChangeStore:
         request_id: str | None = None,
         force: bool = False,
     ) -> list[str]:
-        """Restore each path to the earliest pre-image in the selection.
-
-        Raises :class:`ChangeRevertError` when the file no longer matches the
-        recorded result (unless ``force``) or a snapshot was too large to keep.
-        """
         with _lock_for(self.root):
+            if not self._migration_marker().is_file():
+                self.prune_legacy_out_of_workspace()
             entries = self._read_log(session_id)
             already = self._reverted_ids(session_id)
             selected = _select(
@@ -643,8 +675,6 @@ class ChangeStore:
     def _restore(self, session_id: str, path: str, earliest: dict[str, object]) -> None:
         current = _within(self.root, path, self._links_store)
         if current is None:
-            # Fail closed: never mark a change reverted that we did not restore
-            # (a pre-fix log can hold absolute out-of-workspace paths).
             raise ChangeRevertError("conflict", [path])
         action = earliest.get("action")
         before_sha = earliest.get("before_sha")
@@ -669,8 +699,6 @@ class ChangeStore:
         data = blob.read_bytes()
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.exists():
-            # Write in place so permissions/inodes stay intact and cross-device
-            # linked folders never hit EXDEV.
             target.write_bytes(data)
         else:
             tmp = target.with_suffix(target.suffix + ".change_tmp")
@@ -699,7 +727,6 @@ def _resolve_existing(root: Path, rel: str) -> Path:
 
 
 def _within(root: Path, rel: str, links_store: LinkedRootsStore | None = None) -> Path | None:
-    """``rel`` resolved under ``root`` (or a registered linked root), or None if it escapes."""
     if not rel or "\x00" in rel or rel.startswith(("/", "\\")):
         return None
     parts = [p for p in rel.replace("\\", "/").split("/") if p and p != "."]
@@ -778,7 +805,6 @@ def _include_later(
     selected: list[dict[str, object]],
     reverted: set[str],
 ) -> list[dict[str, object]]:
-    """Keep later edits of a selected path in the undo, so they cannot reapply it."""
     if not selected:
         return []
     selected_ids = {
@@ -812,7 +838,6 @@ def _include_later(
 
 
 def _chain_groups(entries: list[dict[str, object]]) -> dict[str, list[dict[str, object]]]:
-    """Group a selection by where each file ended up. A move continues its source."""
     chains: dict[str, list[dict[str, object]]] = {}
     at: dict[str, str] = {}
     for entry in entries:
@@ -843,8 +868,6 @@ def _tree_size(path: Path) -> int:
 
 
 class UndoNoteHook:
-    """Injects queued undo notes into the next turn so the model hears about them."""
-
     def register(self, manager: object) -> None:
         from monkeybot.core.hooks import HookEvent, HookManager  # noqa: PLC0415
 

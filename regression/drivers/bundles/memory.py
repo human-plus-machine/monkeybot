@@ -1,11 +1,3 @@
-"""Outbox drain, row count, in-memory search, and shared-outbox boot.
-
-The turn loop wakes the writer on POST_TURN and never fires SESSION_END, so a
-later user message would recall before the flush. This hook awaits the drain
-during settlement. Search against an ``InMemoryPalace`` cannot go through the
-``mempalace`` CLI; the real executor still owns every other command.
-"""
-
 from __future__ import annotations
 
 import json
@@ -13,13 +5,11 @@ import os
 from typing import Any
 
 from monkeybot.core.context import TurnContext
-from monkeybot.core.hooks import HookEvent, HookManager
-from monkeybot.core.llm.provider import ToolCall
+from monkeybot.core.hooks import HookManager
 from monkeybot.core.memory.ids import conversation_wing
 from monkeybot.core.memory.ingest import workspace_id_from_env
 from monkeybot.core.memory.palace import CONVERSATION_ROOM
 from monkeybot.core.memory.subsystem import MemoryConfigurationError, MemorySubsystem
-from monkeybot.core.tools.types import ToolExecutionResult
 from regression.drivers.bundles.protocol import Bundle, RunCtx
 from regression.drivers.support.executor import _ObservedExecutor
 from testkit.palace import InMemoryPalace
@@ -28,11 +18,6 @@ _SHARED_SCHEMES = ("postgresql://", "postgres://", "firestore://")
 
 
 class _SharedOutbox:
-    """Stands in for Postgres or Firestore. ``shares_outbox`` is the boot check.
-
-    ``ensure_ready`` raises before it opens the outbox when the palace is ephemeral.
-    """
-
     shares_outbox = True
 
     def outbox(self) -> Any:
@@ -51,32 +36,11 @@ def _shared_db_url(ctx: RunCtx) -> str | None:
     return None
 
 
-def _is_mempalace_search(call: ToolCall) -> bool:
-    if call.name != "run_command":
-        return False
-    argv = call.args.get("argv")
-    if not isinstance(argv, list) or len(argv) < 2:
-        return False
-    return str(argv[0]) == "mempalace" and str(argv[1]) == "search"
-
-
-class _PalaceSearchExecutor(_ObservedExecutor):
-    """Answer ``mempalace search`` from the in-memory palace. Delegate the rest."""
-
-    def __init__(self, observed: _ObservedExecutor, memory: Any) -> None:
-        super().__init__(observed._inner)
-        self._memory = memory
-
-    async def execute(self, *, call: ToolCall, ctx: TurnContext) -> ToolExecutionResult:
-        if not _is_mempalace_search(call):
-            return await super().execute(call=call, ctx=ctx)
-        self.calls.append(call)
-        argv = call.args.get("argv")
-        query = ""
-        if isinstance(argv, list):
-            query = " ".join(str(part) for part in argv[2:]).strip().lower()
+def _make_palace_search(memory: Any) -> Any:
+    async def _search(argv: list[str], ctx: TurnContext) -> tuple[str | None, str | None] | None:
+        query = " ".join(str(part) for part in argv[2:]).strip().lower()
         wing = conversation_wing(workspace_id_from_env())
-        drawers = await self._memory.recall(
+        drawers = await memory.recall(
             wing=wing,
             room=CONVERSATION_ROOM,
             thread_id=ctx.thread_id,
@@ -88,23 +52,9 @@ class _PalaceSearchExecutor(_ObservedExecutor):
             {"ok": True, "stdout": stdout, "stderr": "", "exit_code": 0},
             separators=(",", ":"),
         )
-        return ToolExecutionResult.ok_text(payload)
+        return (payload, None)
 
-
-async def _outbox_rows(memory: Any) -> int:
-    store = getattr(memory, "_outbox", None)
-    conn = getattr(store, "_conn", None)
-    if conn is None:
-        return 0
-    try:
-        cursor = await conn.execute("SELECT COUNT(*) FROM memory_outbox")
-        row = await cursor.fetchone()
-        await cursor.close()
-    except Exception:
-        return 0
-    if row is None:
-        return 0
-    return int(row[0])
+    return _search
 
 
 class _MemoryBundle(Bundle):
@@ -118,36 +68,35 @@ class _MemoryBundle(Bundle):
         memory = ctx.hook_memory
         executor = ctx.executor
         palace = getattr(memory, "_palace", None)
-        if (
-            memory is None
-            or not isinstance(executor, _ObservedExecutor)
-            or not isinstance(palace, InMemoryPalace)
-        ):
+        if memory is None or not isinstance(palace, InMemoryPalace):
             return
-        ctx.executor = _PalaceSearchExecutor(executor, memory)
+        search_fn = _make_palace_search(memory)
+        ctx.palace_search = search_fn
+        inner = executor._inner if isinstance(executor, _ObservedExecutor) else executor
+        setter = getattr(inner, "set_palace_search", None)
+        if callable(setter):
+            setter(search_fn)
 
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
+        del manager, ctx
+        return None
+
+    async def after_turn(self, ctx: RunCtx) -> None:
         memory = ctx.hook_memory
         if memory is None or ctx.boot_error is not None:
             return
-
-        async def _drain(payload: object) -> None:
-            del payload
-            try:
-                await memory.drain_writer(timeout_s=5.0)
-            except Exception:
-                ctx.outbox_count = 0
-                return
-            ctx.outbox_count = await _outbox_rows(memory)
-
-        manager.register(HookEvent.POST_TURN, _drain)
+        try:
+            await memory.drain_writer(timeout_s=5.0)
+        except Exception:
+            ctx.outbox_count = 0
+            return
+        ctx.outbox_count = await memory.total_outbox_count()
 
     async def close(self, ctx: RunCtx) -> None:
         del ctx
 
 
 async def _reject_shared_ephemeral(ctx: RunCtx) -> None:
-    """Postgres/Firestore plus a temp palace raises at boot, before the turn."""
     url = _shared_db_url(ctx)
     if url is None or ctx.hook_memory is None:
         return

@@ -1,5 +1,3 @@
-"""Textual TUI for ``monkeybot chat``."""
-
 from __future__ import annotations
 
 import contextlib
@@ -90,7 +88,6 @@ _APPROVAL_MODE_EXPLANATIONS: dict[str, str] = {
 
 
 def cycle_approval_mode(mode: str) -> str:
-    """Return the next approval mode in the cycle, wrapping around."""
     try:
         idx = _APPROVAL_MODES.index(mode)
     except ValueError:
@@ -118,7 +115,6 @@ _SLASH_SPECS: tuple[tuple[str, str], ...] = (
 
 
 def gateway_host_label(base: str) -> str:
-    """Short host:port label from a gateway base URL."""
     parsed = urlparse(base)
     host = parsed.hostname or parsed.netloc or base
     if parsed.port:
@@ -135,7 +131,6 @@ def format_topbar(
     gateway: str,
     width: int = 120,
 ) -> str:
-    """Build top-bar text; prefer agent + short session id when truncating."""
     short = (session_id or "")[:8]
     parts = [agent_name, f"{provider}/{model}"]
     if short:
@@ -152,7 +147,6 @@ def format_topbar(
 
 
 def parse_slash_command(line: str) -> tuple[str, str] | None:
-    """Return ``(name, arg)`` for a leading slash command, else ``None``."""
     text = line.strip()
     if not text.startswith("/"):
         return None
@@ -199,8 +193,6 @@ def append_history(agent_root: Path, line: str) -> None:
 
 
 class ChatApp(App[int]):
-    """Claude Code–style single-column chat TUI."""
-
     CSS = """
     Screen {
         layout: vertical;
@@ -524,49 +516,38 @@ class ChatApp(App[int]):
         return self._auto_scroll
 
     def _set_transcript_follow(self, enabled: bool) -> None:
-        """Enable/disable sticky bottom follow via Textual scroll anchoring."""
         self._auto_scroll = enabled
         with contextlib.suppress(NoMatches):
             transcript = self._transcript()
             if enabled:
-                # anchor() scrolls to end with immediate=True (no deferred yank race).
                 transcript.anchor(True)
             else:
                 transcript.release_anchor()
 
     def _scroll_to_latest(self) -> None:
-        """Stick to the bottom if follow is still enabled (re-checks at call time)."""
         if not self._auto_scroll:
             return
         with contextlib.suppress(NoMatches):
             transcript = self._transcript()
-            # If the user has released the anchor, never call scroll_end/anchor —
-            # Textual's scroll_end clears _anchor_released and yanks back to bottom.
             if transcript._anchor_released:
                 self._auto_scroll = False
                 self._refresh_jump_button()
                 return
-            # immediate=True avoids nesting an unconditional call_after_refresh.
             transcript.scroll_end(animate=False, immediate=True)
 
     def _follow_scroll(self) -> None:
         if not self._auto_scroll:
             return
-        # Defer one frame so on_mount sizing / markdown layout are reflected in
-        # max_scroll_y; the callback re-checks _auto_scroll before scrolling.
         self.call_after_refresh(self._scroll_to_latest)
 
     def _on_transcript_scroll(self) -> None:
-        """Enable auto-scroll at the bottom; pause it when the user scrolls up."""
         transcript = self._transcript()
         at_end = transcript.is_vertical_scroll_end
         self._auto_scroll = at_end
         if at_end:
-            # Re-engage compositor stickiness when the user returns to the bottom.
             if transcript.is_anchored and transcript._anchor_released:
                 transcript._anchor_released = False
         else:
-            # Ensure growth / follow cannot fight the user while reading history.
             if transcript.is_anchored and not transcript._anchor_released:
                 transcript.release_anchor()
         self._refresh_jump_button()
@@ -577,17 +558,14 @@ class ChatApp(App[int]):
             btn.display = (not self._auto_scroll) and self._transcript().max_scroll_y > 0
 
     def action_jump_bottom(self) -> None:
-        """Scroll to the latest turn and re-enable sticky auto-scroll."""
         self._set_transcript_follow(True)
         self._refresh_jump_button()
 
     def action_transcript_page_up(self) -> None:
-        """Page the transcript up (composer keeps focus)."""
         with contextlib.suppress(NoMatches):
             self._transcript().action_page_up()
 
     def action_transcript_page_down(self) -> None:
-        """Page the transcript down (composer keeps focus)."""
         with contextlib.suppress(NoMatches):
             self._transcript().action_page_down()
 
@@ -633,7 +611,6 @@ class ChatApp(App[int]):
         return "…"
 
     def _trim_old_turns(self) -> None:
-        # Maintain a local counter — Textual remove() is deferred so DOM counts lag.
         while self._turn_count >= _MAX_MOUNTED_TURNS:
             transcript = self._transcript()
             earlier: EarlierTurns | None = None
@@ -668,7 +645,6 @@ class ChatApp(App[int]):
             earlier.absorb(digest)
 
     def _mark_activity_lead(self, widget: object) -> None:
-        """First row of a thought/tool/search stack gets the gap above it."""
         if not isinstance(widget, (ThinkingTrace, ToolCallBlock, GroundingBlock)):
             return
         prev = None
@@ -740,7 +716,6 @@ class ChatApp(App[int]):
             self._thinking_trace = None
 
     def _seal_thinking_trace(self) -> None:
-        """Finish the current thinking block and start fresh on the next delta."""
         self._finish_thinking_trace(clear=True)
 
     def _mount_user(self, body: str) -> None:
@@ -846,7 +821,6 @@ class ChatApp(App[int]):
         palette.display = True
 
     def slash_submit_text(self, text: str) -> str | None:
-        """If the slash palette is open, return the highlighted command."""
         with contextlib.suppress(NoMatches):
             palette = self._palette()
             if not palette.display or palette.option_count == 0:
@@ -898,11 +872,6 @@ class ChatApp(App[int]):
         self._palette_mode = "file"
 
     def complete_at_from_palette(self) -> tuple[str, tuple[int, int]] | None:
-        """If the @ file palette is open, splice the selected path over the token.
-
-        Returns ``(new_text, cursor_location)`` so the caller never needs to reach
-        into app-private state to know where the cursor should land.
-        """
         if self._palette_mode != "file":
             return None
         with contextlib.suppress(NoMatches):
@@ -935,14 +904,6 @@ class ChatApp(App[int]):
         self.call_from_thread(self._refresh_file_palette)
 
     def _refresh_file_palette(self) -> None:
-        """Re-run palette matching once a background file-index load completes.
-
-        Without this, typing ``@`` while the index is still loading leaves the
-        picker empty (no matches yet, so the palette hides itself) until the
-        user makes another edit. This re-checks the cursor position directly
-        rather than trusting ``_palette_mode``, since a still-loading index
-        means the palette was never shown as "file" mode in the first place.
-        """
         with contextlib.suppress(NoMatches):
             composer = self.query_one("#prompt", Composer)
             row, col = composer.cursor_location
@@ -964,8 +925,6 @@ class ChatApp(App[int]):
     async def on_mount(self) -> None:
         self.query_one("#prompt", Composer).focus()
         self._hide_slash_palette()
-        # Native Textual anchoring keeps the transcript at the bottom as content
-        # grows, until the user scrolls away (see _on_transcript_scroll).
         self._set_transcript_follow(True)
         self._connect_session()
         self._load_file_index()
@@ -1087,7 +1046,6 @@ class ChatApp(App[int]):
     def _ev_tool_started(self, p: dict) -> None:
         self._close_assistant()
         self._clear_thinking()
-        # Next thinking phase (e.g. after tools) should open a new block.
         self._seal_thinking_trace()
         raw_args = p.get("args")
         args = dict(raw_args) if isinstance(raw_args, dict) else {}
@@ -1264,19 +1222,12 @@ class ChatApp(App[int]):
     def _ev_stream_ended(self, _p: dict) -> None:
         self._exit_code = 1 if self._controller.stream_error else self._exit_code
 
-    def _ev_thinking_trace(self, _p: dict) -> None:
-        # thinking_block_* owns the collapsed row. This legacy event would
-        # print the trace inline.
-        return
-
     def _ev_thinking_block_delta(self, p: dict) -> None:
         text = str(p.get("text") or "")
         if not text:
             return
         self._clear_thinking()
         if self._thinking_trace is not None and self._thinking_trace.is_attached:
-            # Provider may reopen thinking after text started; append to the same
-            # block above the reply instead of mounting a stray card below it.
             if self._thinking_trace.has_class("-done"):
                 self._thinking_trace.reopen()
         else:
@@ -1287,7 +1238,6 @@ class ChatApp(App[int]):
         self._follow_scroll()
 
     def _ev_thinking_block_complete(self, _p: dict) -> None:
-        # Keep the pointer so late re-entered deltas can reopen this block.
         self._finish_thinking_trace(clear=False)
         self._follow_scroll()
 
@@ -1418,8 +1368,6 @@ class ChatApp(App[int]):
         composer = self.query_one("#prompt", Composer)
         composer.push_history(value)
         self._mount_user(value.strip())
-        # Set before scheduling the @work worker so /new|/resume|/model cannot
-        # race the gap between dispatch and worker start.
         self._submit_in_flight = True
         self._submit_message(value)
 
@@ -1441,7 +1389,6 @@ class ChatApp(App[int]):
             return
         if self._turn_active:
             if not getattr(self._controller, "turn_based", True):
-                # Realtime barge-in: interrupt then send immediately.
                 self._controller.abort_turn()
                 self._turn_active = False
                 self._close_assistant()
@@ -1552,11 +1499,6 @@ class ChatApp(App[int]):
         self._mount_system("\n".join(lines))
 
     def _session_mutating_blocked(self) -> bool:
-        """True while a turn is active or a reply submission is still in flight.
-
-        ``_turn_active`` is only set after the reply POST succeeds, so slash
-        commands that tear down the session must also gate on in-flight submit.
-        """
         return self._turn_active or self._submit_in_flight
 
     def _cmd_new(self) -> None:
@@ -2034,11 +1976,9 @@ class ChatApp(App[int]):
         self._cmd_usage()
 
     def action_toggle_ptt(self) -> None:
-        """Space toggles in-TUI PTT when composer is empty (realtime / SSH)."""
         with contextlib.suppress(NoMatches):
             composer = self.query_one("#prompt", Composer)
             if composer.text.strip() or getattr(self._controller, "turn_based", True):
-                # Don't steal Space from normal typing / turn-based chat.
                 composer.insert(" ")
                 return
         self._toggle_tui_ptt()
@@ -2097,7 +2037,6 @@ class ChatApp(App[int]):
 
     @work(exclusive=True)
     async def _close_session_and_exit(self) -> None:
-        # Must not be named `_shutdown` — that shadows Textual.App._shutdown.
         await self._controller.close()
         report_dir = getattr(self._controller, "transcript_dir", None)
         if isinstance(report_dir, str) and report_dir:
@@ -2140,7 +2079,6 @@ _TUI_EVENT_HANDLERS = {
     "stream_ended": ChatApp._ev_stream_ended,
     "mode_changed": ChatApp._ev_mode_changed,
     "commands_updated": ChatApp._ev_commands_updated,
-    "thinking_trace": ChatApp._ev_thinking_trace,
     "thinking_block_delta": ChatApp._ev_thinking_block_delta,
     "thinking_block_complete": ChatApp._ev_thinking_block_complete,
     "voice_state": ChatApp._ev_voice_state,

@@ -1,9 +1,3 @@
-"""Live-browser checks for Phase 1 driver persistence and fast fill.
-
-Skipped unless ``BROWSER_MCP_INTEGRATION=1``. Needs Playwright's Chromium and
-the browser-harness daemon (same stack as ``scripts/perf_bench.py``).
-"""
-
 from __future__ import annotations
 
 import json

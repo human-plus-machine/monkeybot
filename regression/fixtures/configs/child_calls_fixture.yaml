@@ -1,0 +1,21 @@
+harness:
+  mode: turn_based
+
+runtime:
+  log_level: WARNING
+
+model:
+  provider: fake
+  name: fake
+  context_window: 200000
+  max_turns: 10
+
+fake_provider:
+  script: ../../t2/loop/scenarios/mcp/child_calls_fixture.yml
+
+memory:
+  enabled: false
+
+coding:
+  verification_gate:
+    enabled: false

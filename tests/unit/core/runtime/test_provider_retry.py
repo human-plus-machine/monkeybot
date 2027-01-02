@@ -1,5 +1,3 @@
-"""Loop-level retry and idle timeout for a failed or stalled model call."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,8 +30,7 @@ from monkeybot.core.runtime.provider_retry import (
     idle_timeout_s,
     policy_for,
     recovery,
-    use_idle_timeout,
-    use_retry_policy,
+    testing_policy as _testing_policy,
 )
 from monkeybot.core.testing.mocks_provider import HangStep, RaiseStep, ScriptedProvider
 from monkeybot.core.types.content_blocks import Text, ToolRequest, ToolResponse
@@ -100,6 +97,7 @@ def _request_text(messages: list[object]) -> str:
 
 
 async def _collect(provider: object, hist: FakeHistory, **kwargs: object) -> list[object]:
+    kwargs.setdefault("retry_policy", _testing_policy())
     events: list[object] = []
     async for evt in run(
         "long task",
@@ -215,6 +213,11 @@ def test_classify_status_and_sdk_errors() -> None:
     assert classify(ConnectionError("reset")).kind == "connection"
     assert classify(TimeoutError()).kind == "connection"
 
+    import httpx2
+
+    assert classify(httpx2.TimeoutException("timed out")).kind == "connection"
+    assert classify(httpx2.NetworkError("reset")).kind == "connection"
+
     when = datetime.now(UTC) + timedelta(seconds=30)
     dated = openai.RateLimitError(
         "later",
@@ -283,14 +286,13 @@ def test_yaml_keys_set_the_budget_and_the_idle_timeout(tmp_path: Path) -> None:
     assert cfg.model.stream_idle_timeout_s == "12"
     assert ENV_SPEC["PROVIDER_MAX_RETRIES"] == (ConfigTier.HOT, "model.provider_max_retries")
     assert ENV_SPEC["STREAM_IDLE_TIMEOUT_S"] == (ConfigTier.HOT, "model.stream_idle_timeout_s")
-    with use_retry_policy(None):
-        assert policy_for(cfg).max_retries == 2
-        assert idle_timeout_s(cfg) == 12
-        disabled = SimpleNamespace(
-            env_values={"PROVIDER_MAX_RETRIES": "0", "STREAM_IDLE_TIMEOUT_S": "0"}
-        )
-        assert policy_for(disabled).max_retries == 0
-        assert idle_timeout_s(disabled) is None
+    assert policy_for(cfg).max_retries == 2
+    assert idle_timeout_s(cfg) == 12
+    disabled = SimpleNamespace(
+        env_values={"PROVIDER_MAX_RETRIES": "0", "STREAM_IDLE_TIMEOUT_S": "0"}
+    )
+    assert policy_for(disabled).max_retries == 0
+    assert idle_timeout_s(disabled) is None
 
 
 def test_gemini_client_has_a_total_timeout() -> None:
@@ -420,21 +422,20 @@ async def test_fatal_errors_are_not_retried() -> None:
 async def test_zero_retries_sends_the_call_once() -> None:
     provider = ScriptedProvider([[RaiseStep(error=_RateLimitError, message="429 rate limit")]])
     hist = FakeHistory()
-    with use_retry_policy(None):
-        events: list[object] = []
-        async for evt in run(
-            "long task",
-            replace(
-                _ctx(),
-                config=SimpleNamespace(env_values={"PROVIDER_MAX_RETRIES": "0"}),  # type: ignore[arg-type]
-            ),
-            provider=provider,
-            history=hist,
-            inspectors=[],
-            tool_executor=RecordingExecutor(),
-            max_turns=4,
-        ):
-            events.append(evt)
+    events: list[object] = []
+    async for evt in run(
+        "long task",
+        replace(
+            _ctx(),
+            config=SimpleNamespace(env_values={"PROVIDER_MAX_RETRIES": "0"}),  # type: ignore[arg-type]
+        ),
+        provider=provider,
+        history=hist,
+        inspectors=[],
+        tool_executor=RecordingExecutor(),
+        max_turns=4,
+    ):
+        events.append(evt)
     assert provider.stream_calls == 1
     assert _errors(events) == [
         "The model provider is rate-limiting requests. Wait a moment and try again. "
@@ -466,6 +467,7 @@ async def test_visible_text_and_a_tool_call_are_resumed() -> None:
         inspectors=[],
         tool_executor=executor,
         max_turns=4,
+        retry_policy=_testing_policy(),
     ):
         events.append(evt)
 
@@ -489,8 +491,7 @@ async def test_visible_text_and_a_tool_call_are_resumed() -> None:
 async def test_a_stalled_stream_is_retried_once() -> None:
     provider = ScriptedProvider([[HangStep(timeout_s=2.0)], [HangStep(timeout_s=2.0)]])
     started = asyncio.get_running_loop().time()
-    with use_idle_timeout(0.05):
-        events = await _collect(provider, FakeHistory())
+    events = await _collect(provider, FakeHistory(), stream_idle_timeout_s=0.05)
     elapsed = asyncio.get_running_loop().time() - started
 
     assert provider.stream_calls == 2
@@ -522,8 +523,12 @@ async def test_stop_during_backoff_ends_the_turn() -> None:
 
     started = asyncio.get_running_loop().time()
     stopper = asyncio.create_task(_stop())
-    with use_retry_policy(RetryPolicy(base_delays_s=(5, 5, 5, 5, 5), jitter_s=0)):
-        events = await _collect(provider, FakeHistory(), cancelled=cancelled)
+    events = await _collect(
+        provider,
+        FakeHistory(),
+        cancelled=cancelled,
+        retry_policy=RetryPolicy(base_delays_s=(5, 5, 5, 5, 5), jitter_s=0),
+    )
     await stopper
     elapsed = asyncio.get_running_loop().time() - started
 
@@ -551,18 +556,18 @@ async def test_steer_during_backoff_preempts() -> None:
 
     steerer = asyncio.create_task(_steer())
     events: list[object] = []
-    with use_retry_policy(RetryPolicy(base_delays_s=(5, 5, 5, 5, 5), jitter_s=0)):
-        async for evt in run(
-            "long task",
-            _ctx(),
-            provider=provider,
-            history=FakeHistory(),
-            inspectors=[],
-            tool_executor=RecordingExecutor(),
-            max_turns=4,
-            input_admission=admission,
-        ):
-            events.append(evt)
+    async for evt in run(
+        "long task",
+        _ctx(),
+        provider=provider,
+        history=FakeHistory(),
+        inspectors=[],
+        tool_executor=RecordingExecutor(),
+        max_turns=4,
+        input_admission=admission,
+        retry_policy=RetryPolicy(base_delays_s=(5, 5, 5, 5, 5), jitter_s=0),
+    ):
+        events.append(evt)
     await steerer
 
     assert provider.stream_calls == 2

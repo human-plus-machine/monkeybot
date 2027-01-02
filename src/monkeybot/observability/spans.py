@@ -1,5 +1,3 @@
-"""Span helpers for the agent loop (lazy OpenTelemetry imports)."""
-
 from __future__ import annotations
 
 import json
@@ -14,7 +12,6 @@ from monkeybot.observability._state import is_observability_enabled
 
 _TRUNC_SUFFIX = "…[truncated]"
 _DEFAULT_MAX_BYTES = 8192
-# Backstop for once-per-span I/O so a runaway value cannot blow up a span or OTLP request.
 _ATTR_HARD_MAX_BYTES = 1024 * 1024
 
 _DENYLIST_SUBSTRINGS = (
@@ -54,9 +51,6 @@ _ATTR_ALLOWLIST_EXACT = frozenset(
     }
 )
 
-# Once-per-span I/O: capped at ``_ATTR_HARD_MAX_BYTES`` instead of ``_DEFAULT_MAX_BYTES``.
-# ``gen_ai.prompt`` is deliberately absent: it is the repeated history prompt.
-# ``error`` is a failed tool's only stored text; success output uses ``tool.output``.
 _UNCAPPED_IO_KEYS = frozenset(
     {
         "tool.input",
@@ -75,7 +69,6 @@ _UNCAPPED_IO_KEYS = frozenset(
     }
 )
 
-# OpenInference span kinds (Phoenix UI): https://arize.com/docs/phoenix/tracing
 _OI_KIND_AGENT = "AGENT"
 _OI_KIND_CHAIN = "CHAIN"
 _OI_KIND_LLM = "LLM"
@@ -101,12 +94,6 @@ def truncate(value: str, *, max_bytes: int = _DEFAULT_MAX_BYTES) -> str:
 
 
 def is_denied_attribute_key(key: str) -> bool:
-    """True when ``key`` looks secret-ish and must not be persisted on spans.
-
-    Keys under ``gen_ai.`` are never denied so prompt/completion and usage can be
-    stored (including in the local SQLite traces DB). That is intentional for a
-    local-file sink; remote OTLP backends apply their own redaction.
-    """
     lower = key.lower()
     if lower.startswith("gen_ai."):
         return False
@@ -114,16 +101,10 @@ def is_denied_attribute_key(key: str) -> bool:
 
 
 def is_attr_truncation_exempt(key: str) -> bool:
-    """True when SQLite persists ``key`` with ``max_bytes_for_attr`` instead of the 4 KiB clip.
-
-    The key is still truncated. Allowlisted names stay here so an 8 KiB value such as
-    ``gen_ai.prompt`` is not cut to 4 KiB. Once-per-span I/O stays here so it keeps the 1 MiB cap.
-    """
     return key in _ATTR_ALLOWLIST_EXACT or key in _UNCAPPED_IO_KEYS
 
 
 def max_bytes_for_attr(key: str) -> int:
-    """Byte cap for a string attribute: 1 MiB for once-per-span I/O, 8 KiB otherwise."""
     return _ATTR_HARD_MAX_BYTES if key in _UNCAPPED_IO_KEYS else _DEFAULT_MAX_BYTES
 
 
@@ -161,7 +142,6 @@ def _mirror_observation_io(
     output_value: str | None = None,
     trace_level: bool = False,
 ) -> None:
-    """Mirror I/O for Langfuse (langfuse.*) and Phoenix (input.value / output.value)."""
     if input_value is not None:
         set_span_attribute_safe(span, "langfuse.observation.input", input_value)
         set_span_attribute_safe(span, "input.value", input_value)
@@ -183,11 +163,6 @@ def set_run_output(text: str) -> None:
 
 
 def set_llm_io(*, prompt: str, completion: str) -> None:
-    """Set LLM span I/O for Langfuse generations (call inside ``span_llm``).
-
-    The prompt is the repeated history, so it stays at the 8 KiB default; the
-    completion is once-per-span and keeps the 1 MiB backstop.
-    """
     span = _current_span()
     if span is None:
         return
@@ -202,7 +177,6 @@ def set_turn_io(
     input_value: str | None = None,
     output_value: str | None = None,
 ) -> None:
-    """Set turn span I/O (call on the active ``monkeybot.turn`` span before ``end_turn_span``)."""
     span = _current_span()
     if span is None:
         return
@@ -438,7 +412,6 @@ async def span_tool(
 
 
 def record_tool_outcome(result_text: str | None, error_text: str | None) -> None:
-    """Called from the loop after ``tool_executor.execute`` inside ``span_tool``."""
     _record_tool_outcome(result_text, error_text)
 
 
@@ -451,7 +424,6 @@ async def span_subagent(
     subagent_type: str | None = None,
     agent_md: str | None = None,
 ) -> AsyncGenerator[None, None]:
-    """Child span for subprocess ``task`` run; nests under propagated context when attached."""
     if not is_observability_enabled():
         yield
         return

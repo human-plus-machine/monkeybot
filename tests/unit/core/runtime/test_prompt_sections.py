@@ -1,5 +1,3 @@
-"""Per-section prompt size on the system-prompt snapshot."""
-
 from dataclasses import replace
 from pathlib import Path
 

@@ -1,11 +1,3 @@
-"""Assertion engine (§5.3.1).
-
-One implementation for every mode. :func:`validate_assertions` rejects a key
-used in the wrong mode, and ``verifier_on`` / ``verifier_off`` while
-``EVAL_VERIFIER_MODE`` is unset. :func:`evaluate` checks a finished
-:class:`RunView`. It does not import the live runner.
-"""
-
 from __future__ import annotations
 
 import difflib
@@ -33,7 +25,6 @@ from monkeybot.core.persistence.thread_summary import is_context_summary_row
 from monkeybot.core.tools.inspector import norm_run_command_line
 from monkeybot.core.types.content_blocks import Text, ToolRequest, ToolResponse
 
-# Mirrors the default ``coding.verification_gate.verify_commands``.
 DEFAULT_VERIFY_REGEX = (
     r"\bpytest\b|\bnpm (run )?test\b|\bpnpm (run )?test\b|\bcargo test\b|\bgo test\b"
     r"|\bmake (test|check)\b|\bruff\b|\bmypy\b|\btsc\b"
@@ -50,7 +41,6 @@ _WRITE_CATEGORY = frozenset({"write_file", "create_file", "replace_in_file", "ap
 _LOOP_TOOLS = frozenset({"start_loop", "loop_status", "pause_loop", "resume_loop", "stop_loop"})
 _CODE_SEARCH_TOOLS = frozenset({"glob", "grep"})
 
-# None means every mode. ``sse`` is special: live, or a gateway driver.
 _MODES_ALL: frozenset[str] | None = None
 _ASSERTION_MODES: dict[str, frozenset[str] | None] = {
     "turn_completed": _MODES_ALL,
@@ -105,7 +95,6 @@ _ASSERTION_MODES: dict[str, frozenset[str] | None] = {
     "system_prompt": frozenset({"live"}),
     "chat_history": frozenset({"live"}),
 }
-# Keys a ``per_session`` block cannot hold: the judge scores the whole run, not one session.
 _PER_SESSION_BANNED = frozenset(
     {"per_session", "per_turn", "verifier_on", "verifier_off", "metrics", "min_score"}
 )
@@ -167,8 +156,6 @@ _FRAME_ID_SKIP = frozenset({"ActiveRequests", "ping"})
 
 @dataclass
 class ProviderRequest:
-    """One ``stream()`` call the assertion matchers can see."""
-
     tools: list[str] = field(default_factory=list)
     system: str = ""
     messages: list[str] = field(default_factory=list)
@@ -180,8 +167,6 @@ class ProviderRequest:
 
 @dataclass
 class StoreView:
-    """Backend row counts the ``store`` assertion reads."""
-
     outbox: int = 0
     usage: int = 0
     loops: int = 0
@@ -191,8 +176,6 @@ class StoreView:
 
 @dataclass
 class RunView:
-    """What one scenario run produced. Drivers fill this; the engine only reads it."""
-
     events: list[Any] = field(default_factory=list)
     workspace: Path | None = None
     fixture_dir: Path | None = None
@@ -212,7 +195,6 @@ class RunView:
     driver: str | None = None
     second_reply_status: int | None = None
     sse_wire: str = ""
-    # Filled by the live runner. Empty means that check was not recorded.
     chat_history: list[list[dict[str, Any]]] = field(default_factory=list)
     system_prompts: list[str] = field(default_factory=list)
     manifests: list[dict[str, Any]] = field(default_factory=list)
@@ -232,7 +214,6 @@ class ObservedCall:
 
 
 def tool_category(tool_name: str) -> str:
-    """Map a core tool name to the coarse category scenarios name."""
     if tool_name in _READ_TOOLS:
         return "read"
     if tool_name in _WRITE_CATEGORY:
@@ -255,7 +236,6 @@ def tool_category(tool_name: str) -> str:
 
 
 def event_type(event: object) -> str:
-    """Discriminator, whether the event is a dataclass (``kind``) or a dict (``type``)."""
     if isinstance(event, dict):
         raw = event.get("type", event.get("kind", ""))
         return raw if isinstance(raw, str) else ""
@@ -264,18 +244,12 @@ def event_type(event: object) -> str:
 
 
 def event_field(event: object, name: str) -> Any:
-    """One field. Dict keys win over attributes so wire payloads stay literal."""
     if isinstance(event, dict):
         return event.get(name)
     return getattr(event, name, None)
 
 
 def canonical_target(tool: str, args: Mapping[str, Any], resolved_path: str | None = None) -> str:
-    """Path or command that identifies one tool target.
-
-    An error is forgiven only by a later success of the same tool on this same
-    target. The tool name alone is not enough.
-    """
     if tool in _COMMAND_TOOLS:
         line = _command_line(args)
         return f"cmd:{line}" if line else "cmd:"
@@ -290,7 +264,6 @@ def canonical_target(tool: str, args: Mapping[str, Any], resolved_path: str | No
 
 
 def history_orphan_ids(messages: Sequence[Message]) -> tuple[list[str], list[str]]:
-    """Tool request ids with no response, then response ids with no request."""
     requests: set[str] = set()
     responses: set[str] = set()
     for message in messages:
@@ -310,12 +283,6 @@ def validate_assertions(
     mode: str,
     driver: str | None,
 ) -> None:
-    """Reject assertion keys that do not belong to ``mode`` (and a gateway-only ``sse``).
-
-    A list is the unparsed form the scenario model already accepts; it has no
-    keys to check. ``verifier_on`` / ``verifier_off`` on a live scenario are a
-    load error while ``EVAL_VERIFIER_MODE`` is unset.
-    """
     if not isinstance(assertions, dict):
         return
     problems: list[str] = []
@@ -362,7 +329,6 @@ def validate_assertions(
 
 
 def evaluate(assertions: dict[str, Any] | list[Any] | None, run: RunView) -> list[str]:
-    """Return human-readable failures. Empty means every present key holds."""
     if not isinstance(assertions, dict):
         return []
     active = _effective_assertions(assertions)
@@ -417,7 +383,6 @@ def evaluate(assertions: dict[str, Any] | list[Any] | None, run: RunView) -> lis
 
 
 def problems_for_key(problems: list[str], key: str) -> bool:
-    """True when ``problems`` already explains ``key`` (used to avoid a second shape error)."""
     needle = f"'{key}'"
     return any(needle in item or item.startswith(key) for item in problems)
 
@@ -430,7 +395,6 @@ def _verifier_mode() -> str | None:
 
 
 def _effective_assertions(raw: dict[str, Any]) -> dict[str, Any]:
-    """Overlay the verifier block selected by ``EVAL_VERIFIER_MODE``."""
     selected = {"on": "verifier_on", "off": "verifier_off"}.get(_verifier_mode() or "")
     merged = {key: value for key, value in raw.items() if key not in _VERIFIER_KEYS}
     overlay = raw.get(selected) if selected else None
@@ -463,12 +427,10 @@ def _key_problems(key: str, *, mode: str, driver: str | None, where: str) -> lis
 
 
 def _per_session_problems(value: object, *, mode: str, driver: str | None) -> list[str]:
-    """``per_session`` maps a 1-based session number to that session's assertion keys."""
     return _per_group_problems(value, label="per_session", mode=mode, driver=driver)
 
 
 def _per_group_problems(value: object, *, label: str, mode: str, driver: str | None) -> list[str]:
-    """A 1-based turn or session number mapped to that slice's assertion keys."""
     if not isinstance(value, dict) or not value:
         return [f"{label} must map numbers to assertion mappings"]
     problems: list[str] = []
@@ -632,7 +594,6 @@ def _observed_calls(run: RunView) -> list[ObservedCall]:
 
 
 def _json_object(text: str) -> dict[str, Any] | None:
-    """Parse ``text`` as a JSON object. Anything else is no envelope."""
     if not text:
         return None
     try:
@@ -645,7 +606,6 @@ def _json_object(text: str) -> dict[str, Any] | None:
 
 
 def _details_code(payload: dict[str, Any] | None) -> str | None:
-    """``details.code`` when it is a string. A missing or non-string code is none."""
     if payload is None:
         return None
     details = payload.get("details")
@@ -658,12 +618,6 @@ def _details_code(payload: dict[str, Any] | None) -> str | None:
 
 
 def _result_failed(result: str, error: str | None) -> tuple[bool, str | None]:
-    """Whether the call failed, and ``details.code`` when an envelope has one.
-
-    The result body wins. The loop puts a failed tool's JSON envelope on
-    ``error`` and leaves ``result`` empty, which is what the old runner parsed.
-    A non-JSON error string is still a failure and contributes no code.
-    """
     failed = bool(error)
     body = _json_object(result)
     if body is not None and body.get("ok") is False:
@@ -809,7 +763,6 @@ def _verdicts(run: RunView) -> list[tuple[str, str, tuple[str, ...]]]:
 
 
 def _bounds(value: object) -> tuple[int | None, int | None, bool] | None:
-    """Return ``(min, max, exact_from_int)``. None when the shape is wrong."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -902,7 +855,6 @@ def _check_events_sequence(active: Mapping[str, Any], run: RunView) -> list[str]
 
 
 def _check_context_usage_drops(active: Mapping[str, Any], run: RunView) -> list[str]:
-    """True when a later ContextUsage is smaller than one before ContextSummarizing."""
     if active.get("context_usage_drops") is not True:
         return []
     usages: list[tuple[int, int]] = []
@@ -1043,7 +995,6 @@ def _check_provider_request(active: Mapping[str, Any], run: RunView) -> list[str
 def _match_system_same_as(
     number: int, matcher: Mapping[str, Any], requests: Sequence[ProviderRequest]
 ) -> list[str]:
-    """Fail when this call's system text is not byte-identical to another call's."""
     same = matcher.get("system_same_as")
     if same is None:
         return []
@@ -1344,7 +1295,6 @@ def _file_digest(path: Path) -> str | None:
 
 
 def _run_workspace_command(command: str, cwd: Path) -> tuple[bool, str]:
-    """Run ``command`` with the shared workspace timeout. ``python`` is this interpreter."""
     try:
         argv = shlex.split(command)
     except ValueError as exc:
@@ -1782,11 +1732,6 @@ def _check_sse(active: Mapping[str, Any], run: RunView) -> list[str]:
 
 
 def _deltas_equal_final(frames: Sequence[Any]) -> list[str]:
-    """Per request, the received ``AssistantDelta`` text in order equals the settled text.
-
-    Frames are taken as received, so a frame lost or replayed twice across a reconnect
-    shows up as a mismatch.
-    """
     deltas: dict[str, list[str]] = {}
     settled: dict[str, list[str]] = {}
     for frame in frames:
@@ -1975,7 +1920,6 @@ def _check_min_summarizations(active: Mapping[str, Any], run: RunView) -> list[s
 
 
 def evaluate_live_extensions(assertions: Mapping[str, Any], run: RunView) -> list[str]:
-    """Checks for keys the live runner records. Other keys stay with that runner."""
     failures: list[str] = []
     for check in (
         _check_forbidden_tools,
@@ -2006,7 +1950,6 @@ def _tool_arg_maps(run: RunView) -> dict[str, list[dict[str, Any]]]:
 
 
 def _has_stop_guard(args: Mapping[str, Any]) -> bool:
-    """A loop stop guard is max_ticks, a max runtime, or unbounded=true."""
     max_ticks = args.get("max_ticks")
     if isinstance(max_ticks, int) and not isinstance(max_ticks, bool) and max_ticks >= 1:
         return True

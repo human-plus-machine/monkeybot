@@ -1,14 +1,3 @@
-"""Gateway server entrypoint for the realtime WebSocket harness.
-
-Run locally with:
-
-    python -m monkeybot.gateway.realtime_main
-
-This serves both the existing SSE routes and the realtime WebSocket endpoint at
-``WS /sessions/{session_id}/realtime``. The existing SSE-only entrypoint remains at
-:mod:`monkeybot.gateway.main`.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -22,7 +11,6 @@ __all__ = ["app"]
 
 
 def _configure_runtime() -> None:
-    """Load the selected agent only when this module is executed as an entrypoint."""
     ensure_gateway_runtime_env()
     logging.basicConfig(
         level=normalize_log_level(current_env("LOG_LEVEL") or None),

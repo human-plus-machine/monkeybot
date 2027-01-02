@@ -1,5 +1,3 @@
-"""Tests for :func:`~monkeybot.core.workspace.factory.create_workspace_storage`."""
-
 from __future__ import annotations
 
 import builtins

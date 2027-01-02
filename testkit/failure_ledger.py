@@ -1,5 +1,3 @@
-"""Pytest plugin and LedgerWriter. Stdlib only, so cli/ and browser-mcp can load it."""
-
 from __future__ import annotations
 
 import os
@@ -65,8 +63,6 @@ class _Session:
 
 
 class LedgerWriter:
-    """Append-only run file. T4 and T5 runners call this directly."""
-
     def __init__(self, directory: Path | None = None) -> None:
         self.directory = Path(directory) if directory is not None else default_ledger_dir()
         self.run_id = ""
@@ -316,6 +312,18 @@ def _on_logreport(report: Any) -> None:
     _record_report(current, report, phase)
 
 
+def _is_xdist_run(config: Any) -> bool:
+    raw = getattr(getattr(config, "option", None), "numprocesses", None)
+    if isinstance(raw, bool):
+        return False
+    if isinstance(raw, int):
+        return raw > 0
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        return bool(stripped) and stripped != "0"
+    return False
+
+
 def _on_collect(report: Any) -> None:
     current = _state
     if current is None or getattr(report, "outcome", None) != "failed":
@@ -323,10 +331,10 @@ def _on_collect(report: Any) -> None:
     if _is_test_report(report):
         return
     nodeid = str(getattr(report, "nodeid", ""))
-    # xdist re-collects on every worker, so the controller sees one report per worker.
-    if nodeid in current.seen_collect:
-        return
-    current.seen_collect.add(nodeid)
+    if _is_xdist_run(current.session.config):
+        if nodeid in current.seen_collect:
+            return
+        current.seen_collect.add(nodeid)
     current.phases.setdefault(nodeid, {})["collect"] = "error"
     _record_report(current, report, "collect")
 
@@ -681,5 +689,4 @@ def _warn(exc: BaseException) -> None:
     sys.stderr.write(f"monkeybot failure ledger warning: {type(exc).__name__}: {exc}\n")
 
 
-# Re-export path helpers the tests and the CLI share.
 __all__ = ["LedgerWriter", "format_banner"]

@@ -1,10 +1,7 @@
-"""Shared helpers for listing persisted chat threads."""
-
 from __future__ import annotations
 
 import json
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -13,6 +10,7 @@ from monkeybot.core.attachments.config import IMAGE_MIME_TYPES
 from monkeybot.core.attachments.store import attachment_workspace_path
 from monkeybot.core.llm.provider import Message
 from monkeybot.core.logging_utils import kv
+from monkeybot.core.tools.path_args import FILE_PATH_ARGS
 from monkeybot.core.tools.tool_hint import (
     tool_collapsed_title,
     truncate_detail,
@@ -21,12 +19,32 @@ from monkeybot.core.tools.tool_hint import (
 from monkeybot.core.types.content_blocks import (
     AttachmentRef,
     ContentBlock,
+    File,
+    FrozenAttachmentMetadata,
     Image,
     RedactedThinking,
     Text,
     Thinking,
     ToolRequest,
     ToolResponse,
+)
+from monkeybot.core.types.thread_ids import (
+    _RESERVED_THREAD_PREFIXES as _RESERVED_THREAD_PREFIXES,
+)
+from monkeybot.core.types.thread_ids import (
+    BRANCH_THREAD_ID_PREFIX as BRANCH_THREAD_ID_PREFIX,
+)
+from monkeybot.core.types.thread_ids import (
+    SUBAGENT_THREAD_ID_PREFIX as SUBAGENT_THREAD_ID_PREFIX,
+)
+from monkeybot.core.types.thread_ids import (
+    SWARM_WORKER_THREAD_ID_PREFIX as SWARM_WORKER_THREAD_ID_PREFIX,
+)
+from monkeybot.core.types.thread_ids import (
+    is_hidden_thread_id as is_hidden_thread_id,
+)
+from monkeybot.core.types.thread_ids import (
+    reserved_thread_id_error as reserved_thread_id_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,76 +56,15 @@ _MIME_BY_SUFFIX = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
-# Matches freeze stubs from ``render_tool_media_freeze_text``.
-_FROZEN_TOOL_MEDIA_RE = re.compile(
-    r"^\[(?P<tool>\S+)(?:\s+(?P<attachment_id>att_\S+))?\s+result:\s+"
-    r"(?P<kind>image|pdf|file)\s+shown earlier;",
-    re.IGNORECASE,
-)
 
-# Only these tools can return Image blocks (see core_tool_executor._media_result).
-# Scoping the freeze-stub/path-arg recovery below to this set prevents unrelated
-# tools (write_file, run_command, ...) whose args merely *contain* an
-# image-suffixed path from being misrepresented as image rows on the wire.
 _IMAGE_CAPABLE_TOOLS = frozenset({"load_file"})
 
-# Optional top-level fields elevated from task tool result JSON onto wire rows.
 _TASK_LINKAGE_KEYS: tuple[str, ...] = ("run_id", "child_thread_id", "subagent_type")
 
-# Subagent runs persist their own transcript under f"{SUBAGENT_THREAD_ID_PREFIX}{parent_thread_id}:{suffix}"
-# (see core_tool_executor._run_inline_subagent_with_progress and subagent_worker._async_main) —
-# the same literal, not centrally imported there since neither module otherwise depends on
-# persistence internals. list_threads() implementations filter this prefix out so a subagent
-# that happens to finish after its parent's last turn doesn't outrank the parent's own thread
-# as "newest" — which would make `monkeybot chat --continue` resume the subagent's transcript,
-# under the main-agent prompt and tools, instead of the actual previous conversation.
-SUBAGENT_THREAD_ID_PREFIX = "subagent:"
-
-# Conversation branches persist under f"{BRANCH_THREAD_ID_PREFIX}{session_id}:{branch_id}"
-# (see persistence.branches). Hidden from list_threads for the same reason as
-# subagent transcripts: the session's own row already represents them.
-BRANCH_THREAD_ID_PREFIX = "branch:"
-
-SWARM_WORKER_THREAD_ID_PREFIX = "swarm:"
-
-_RESERVED_THREAD_PREFIXES: tuple[tuple[str, str], ...] = (
-    (SUBAGENT_THREAD_ID_PREFIX, "subagent transcripts"),
-    (BRANCH_THREAD_ID_PREFIX, "conversation branches"),
-    (SWARM_WORKER_THREAD_ID_PREFIX, "swarm worker sessions"),
-)
-
-# Compaction writes this at the start of its summary assistant row.
 CONTEXT_SUMMARY_PREFIX = "[Context Summary]:"
 
 
-def is_hidden_thread_id(thread_id: str) -> bool:
-    """True for internal threads that ``list_threads`` must not return."""
-    return any(thread_id.startswith(prefix) for prefix, _ in _RESERVED_THREAD_PREFIXES)
-
-
-def reserved_thread_id_error(thread_id: str) -> str | None:
-    """Return an error message if ``thread_id`` collides with a reserved
-    internal namespace (case-sensitive, matching the internal prefixes
-    exactly), else ``None``.
-
-    Call this at every entry point that accepts a client-supplied session/
-    thread id before it's persisted — a session that collides is not
-    rejected outright by storage, but silently excluded from
-    ``list_threads``/``--continue`` with no indication why, which is worse
-    than a clear 400 at creation time.
-    """
-    for prefix, used_for in _RESERVED_THREAD_PREFIXES:
-        if thread_id.startswith(prefix):
-            return (
-                f"session_id may not start with the reserved prefix "
-                f"{prefix!r} (used internally for {used_for}) — a session with "
-                "this id would be silently excluded from list_threads/--continue."
-            )
-    return None
-
-
 def is_user_text_row(message: Message) -> bool:
-    """True for a user turn with visible text. Tool-result-only rows are not turns."""
     return message.role == "user" and any(
         isinstance(block, Text) and block.text.strip() for block in message.content
     )
@@ -121,7 +78,6 @@ def is_context_summary_row(message: Message) -> bool:
 
 
 def last_summary_index(messages: list[Message]) -> int | None:
-    """Index of the newest compaction summary row, or ``None`` if uncompacted."""
     for index in range(len(messages) - 1, -1, -1):
         if is_context_summary_row(messages[index]):
             return index
@@ -130,8 +86,6 @@ def last_summary_index(messages: list[Message]) -> int | None:
 
 @dataclass(frozen=True)
 class ChatThreadSummary:
-    """One row in a chat-thread picker."""
-
     thread_id: str
     last_message_at: int
     message_count: int
@@ -139,7 +93,6 @@ class ChatThreadSummary:
 
 
 def preview_from_content_blob(content_blob: str, *, max_len: int = 120) -> str:
-    """Build a one-line preview from stored JSON content blocks."""
     try:
         raw = json.loads(content_blob)
     except json.JSONDecodeError:
@@ -159,7 +112,6 @@ def preview_from_content_blob(content_blob: str, *, max_len: int = 120) -> str:
 
 
 def text_from_message(message: Message) -> str:
-    """Concatenate Text blocks from a stored message."""
     parts: list[str] = []
     for block in message.content:
         if isinstance(block, Text) and block.text.strip():
@@ -168,24 +120,19 @@ def text_from_message(message: Message) -> str:
 
 
 def _text_from_blocks(blocks: list[ContentBlock], *, call_id: str) -> str:
-    """Concatenate Text blocks; Image rows are emitted separately on the wire.
-
-    Other non-Text result blocks (e.g. File) still have no wire representation
-    and are logged so a missing result is visible when debugging history.
-    """
     parts: list[str] = []
     dropped = 0
     for block in blocks:
         if isinstance(block, Text):
             if block.text.strip():
                 parts.append(block.text.strip())
-        elif isinstance(block, (Image, AttachmentRef)):
+        elif isinstance(block, (Image, File, AttachmentRef, FrozenAttachmentMetadata)):
             continue
         else:
             dropped += 1
     if dropped:
         logger.warning(
-            "tool result has non-text blocks dropped from chat-history wire %s",
+            "tool result has unsupported blocks dropped from chat-history wire %s",
             kv(call_id=call_id, dropped_blocks=dropped),
         )
     return "\n".join(parts).strip()
@@ -206,36 +153,38 @@ def _image_row(
     }
 
 
+def _file_row(
+    *,
+    mime_type: str,
+    path: str | None = None,
+    label: str | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    resolved_name = filename or (PurePosixPath(path).name if path else mime_type)
+    row: dict[str, Any] = {
+        "role": "file",
+        "text": label or path or resolved_name,
+        "mime_type": mime_type,
+        "filename": resolved_name,
+    }
+    if path:
+        row["path"] = path
+    return row
+
+
 def _mime_for_path(path: str) -> str:
     return _MIME_BY_SUFFIX.get(PurePosixPath(path).suffix.lower(), "image/png")
 
 
 def _path_from_tool_args(args: dict[str, Any]) -> str | None:
-    for key in ("path", "file_path", "file"):
+    for key in FILE_PATH_ARGS:
         raw = args.get(key)
         if isinstance(raw, str) and raw.strip():
             return raw.strip()
     return None
 
 
-def _frozen_image_hint(blocks: list[ContentBlock]) -> tuple[str | None, str | None]:
-    """Return ``(attachment_id, kind)`` from a media freeze stub, if present.
-
-    Relies on the invariant in ``_freeze_tool_responses`` (freeze.py): a frozen
-    tool result is always replaced wholesale with a single ``Text`` stub, never
-    mixed with other blocks. If that invariant changes, this must be revisited.
-    """
-    for block in blocks:
-        if not isinstance(block, Text) or not block.text.strip():
-            continue
-        match = _FROZEN_TOOL_MEDIA_RE.match(block.text.strip())
-        if match is None:
-            continue
-        return match.group("attachment_id"), (match.group("kind") or "").lower()
-    return None, None
-
-
-def _resolve_image_path(
+def _resolve_media_path(
     *,
     path: object,
     attachment_id: object,
@@ -248,83 +197,133 @@ def _resolve_image_path(
     return None
 
 
-def _image_rows_for_tool_response(
+def _media_label(filename: object, fallback: str | None) -> str | None:
+    if isinstance(filename, str) and filename.strip():
+        return filename.strip()
+    return fallback
+
+
+def _media_rows_for_tool_response(
     req: ToolRequest,
     resp: ToolResponse,
     *,
     thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Emit image wire rows for a tool response, including post-freeze stubs.
-
-    After a turn, ``freeze_attachments_in_history`` replaces Image blocks with a
-    short Text stub. During the turn the stored block is an ``AttachmentRef``.
-    Chat-history resume reconstructs from a durable path only (never inline
-    base64).
-    """
     rows: list[dict[str, Any]] = []
+    arg_path = _path_from_tool_args(dict(req.args or {}))
     for block in resp.result:
         if isinstance(block, AttachmentRef):
-            if block.mime_type not in IMAGE_MIME_TYPES:
-                continue
             meta = block.metadata or {}
-            resolved = _resolve_image_path(
+            resolved = _resolve_media_path(
                 path=meta.get("path"),
                 attachment_id=block.attachment_id,
                 thread_id=thread_id,
             )
+            filename = _media_label(meta.get("filename"), None)
+            if block.mime_type in IMAGE_MIME_TYPES:
+                if not resolved:
+                    logger.warning(
+                        "skipping image wire row without durable path %s",
+                        kv(attachment_id=block.attachment_id, filename=filename),
+                    )
+                    continue
+                rows.append(
+                    _image_row(
+                        path=resolved,
+                        mime_type=block.mime_type,
+                        label=filename or resolved,
+                    )
+                )
+            else:
+                rows.append(
+                    _file_row(
+                        mime_type=block.mime_type,
+                        path=resolved,
+                        label=filename or resolved,
+                        filename=filename,
+                    )
+                )
+            continue
+        if isinstance(block, Image):
+            meta = block.metadata or {}
+            resolved = _resolve_media_path(
+                path=meta.get("path"),
+                attachment_id=meta.get("attachment_id"),
+                thread_id=thread_id,
+            )
+            filename = _media_label(meta.get("filename"), None)
             if not resolved:
                 logger.warning(
                     "skipping image wire row without durable path %s",
-                    kv(
-                        attachment_id=block.attachment_id,
-                        filename=meta.get("filename")
-                        if isinstance(meta.get("filename"), str)
-                        else None,
-                    ),
+                    kv(has_data=bool(block.data), filename=filename),
                 )
                 continue
-            filename = meta.get("filename")
-            label = filename.strip() if isinstance(filename, str) and filename.strip() else resolved
-            rows.append(_image_row(path=resolved, mime_type=block.mime_type, label=label))
-            continue
-        if not isinstance(block, Image):
-            continue
-        meta = block.metadata or {}
-        resolved = _resolve_image_path(
-            path=meta.get("path"),
-            attachment_id=meta.get("attachment_id"),
-            thread_id=thread_id,
-        )
-        if not resolved:
-            logger.warning(
-                "skipping image wire row without durable path %s",
-                kv(
-                    has_data=bool(block.data),
-                    filename=meta.get("filename")
-                    if isinstance(meta.get("filename"), str)
-                    else None,
-                ),
+            rows.append(
+                _image_row(
+                    path=resolved,
+                    mime_type=block.mime_type,
+                    label=filename or resolved,
+                )
             )
             continue
-        filename = meta.get("filename")
-        label = filename.strip() if isinstance(filename, str) and filename.strip() else resolved
-        rows.append(_image_row(path=resolved, mime_type=block.mime_type, label=label))
+        if isinstance(block, File):
+            meta = block.metadata or {}
+            resolved = _resolve_media_path(
+                path=meta.get("path"),
+                attachment_id=meta.get("attachment_id"),
+                thread_id=thread_id,
+            )
+            filename = _media_label(meta.get("filename") or meta.get("name"), None)
+            rows.append(
+                _file_row(
+                    mime_type=block.mime_type,
+                    path=resolved,
+                    label=filename or resolved,
+                    filename=filename,
+                )
+            )
+            continue
+        if isinstance(block, FrozenAttachmentMetadata):
+            resolved = _resolve_media_path(
+                path=block.path or arg_path,
+                attachment_id=block.attachment_id,
+                thread_id=thread_id,
+            )
+            is_image = block.kind == "image" or (
+                block.mime_type is not None and block.mime_type in IMAGE_MIME_TYPES
+            )
+            if is_image:
+                if not resolved:
+                    continue
+                mime = block.mime_type or _mime_for_path(resolved)
+                rows.append(
+                    _image_row(
+                        path=resolved,
+                        mime_type=mime,
+                        label=block.filename or resolved,
+                    )
+                )
+            else:
+                mime = block.mime_type or (
+                    "application/pdf" if block.kind == "pdf" else "application/octet-stream"
+                )
+                rows.append(
+                    _file_row(
+                        mime_type=mime,
+                        path=resolved,
+                        label=block.filename or resolved,
+                        filename=block.filename,
+                    )
+                )
     if rows:
         return rows
 
     if req.name not in _IMAGE_CAPABLE_TOOLS:
         return []
 
-    # Frozen stub recovery: Image bytes were replaced with Text.
-    path = _path_from_tool_args(dict(req.args or {}))
-    attachment_id, freeze_kind = _frozen_image_hint(resp.result)
-    if path is None and freeze_kind == "image":
-        path = _resolve_image_path(path=None, attachment_id=attachment_id, thread_id=thread_id)
-    if not path:
+    if not arg_path or PurePosixPath(arg_path).suffix.lower() not in _MIME_BY_SUFFIX:
         return []
-    if freeze_kind != "image" and PurePosixPath(path).suffix.lower() not in _MIME_BY_SUFFIX:
-        return []
-    return [_image_row(path=path, mime_type=_mime_for_path(path))]
+    return [_image_row(path=arg_path, mime_type=_mime_for_path(arg_path))]
 
 
 def _tool_responses_by_id(messages: list[Message]) -> dict[str, ToolResponse]:
@@ -337,12 +336,6 @@ def _tool_responses_by_id(messages: list[Message]) -> dict[str, ToolResponse]:
 
 
 def _task_linkage_from_result(result_text: str) -> dict[str, str]:
-    """Parse task tool result JSON and return elevated linkage fields.
-
-    Returns only keys among run_id / child_thread_id / subagent_type whose
-    values are non-empty strings. Returns {} on non-JSON, non-object, or
-    missing/invalid fields. Never raises.
-    """
     try:
         raw = json.loads(result_text)
     except (json.JSONDecodeError, TypeError):
@@ -363,30 +356,6 @@ def messages_to_wire(
     thread_id: str | None = None,
     include_anchors: bool = False,
 ) -> list[dict[str, Any]]:
-    """Serialize turns for the chat-history API.
-
-    Assistant messages expand into multiple wire rows when they contain
-    thinking / tool-request blocks so UIs can restore the same traces that
-    were streamed live over SSE:
-
-    - ``role=thinking`` before assistant text
-    - ``role=tool`` for each ``ToolRequest`` (with matching ``ToolResponse``)
-    - ``role=image`` for Image blocks (or freeze stubs + durable paths)
-    - ``role=assistant`` for Text
-    - ``role=user`` for user Text (tool-result-only user rows are omitted)
-
-    Tool ``args`` / ``result`` / ``error`` strings are capped so a detail
-    response cannot grow without bound (same limit as CLI expand bodies).
-    Image rows never include inline base64 ``data``.
-
-    ``thread_id`` is the chat session that owns attachments. ``include_anchors``
-    stamps each wire row with ``anchor`` (the stored row's ``row_id``) and
-    one flag per op. An op is offered when its cut keeps the newest compaction
-    summary, the same rule the server enforces. ``editable``: a user text row
-    (edit). ``restorable``: an editable row that is not the first (restore).
-    ``rewritable``: the row's turn can be regenerated. ``rewindable``: the row
-    can be rewound or truncated to. Fork applies to any anchored row.
-    """
     responses = _tool_responses_by_id(messages)
     summary_at = last_summary_index(messages) if include_anchors else None
     next_turn_at = _next_turn_indexes(messages) if include_anchors else []
@@ -418,7 +387,6 @@ def messages_to_wire(
 
 
 def _next_turn_indexes(messages: list[Message]) -> list[int]:
-    """For each index, the first user text row after it, or ``len(messages)``."""
     out = [len(messages)] * len(messages)
     for index in range(len(messages) - 2, -1, -1):
         following = messages[index + 1]
@@ -475,7 +443,6 @@ def _append_wire_rows(
             "call_id": req.id,
             "args": truncate_wire_args(dict(req.args)),
         }
-        # Elevate linkage from full result before truncating the stored string.
         if req.name == "task" and result_text:
             row.update(_task_linkage_from_result(result_text))
         if result_text:
@@ -484,4 +451,4 @@ def _append_wire_rows(
             row["error"] = truncate_detail(error)
         out.append(row)
         if resp is not None and not resp.is_error:
-            out.extend(_image_rows_for_tool_response(req, resp, thread_id=thread_id))
+            out.extend(_media_rows_for_tool_response(req, resp, thread_id=thread_id))

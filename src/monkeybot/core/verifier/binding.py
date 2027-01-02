@@ -1,5 +1,3 @@
-"""Request-scoped provider/model binding for verifier classifier and judge jobs."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -16,8 +14,6 @@ ModelRef = str | Callable[..., str]
 
 @dataclass(frozen=True)
 class VerifierBinding:
-    """Snapshot of the originating session's provider and model."""
-
     provider: Provider | None = None
     model: str = ""
 
@@ -31,7 +27,6 @@ _current_binding: ContextVar[VerifierBinding | None] = ContextVar(
 def bind_verifier_session(
     provider: Provider | None, model: str | None
 ) -> Token[VerifierBinding | None]:
-    """Pin verifier jobs to the originating session until ``reset_verifier_session``."""
     return _current_binding.set(VerifierBinding(provider=provider, model=(model or "").strip()))
 
 
@@ -50,7 +45,6 @@ def resolve_live_provider(provider: ProviderRef) -> Provider | None:
 
 
 def resolve_live_model(model: ModelRef, session_model: str = "") -> str:
-    """Constructor model (YAML/static/callable), else the originating session model."""
     if callable(model):
         try:
             resolved = model(session_model)
@@ -67,11 +61,6 @@ def resolve_session_verifier_model(
     *,
     session_model: str | None = None,
 ) -> str:
-    """Explicit YAML override, else session model, else the pinned agent model.
-
-    ``session_model=None`` (default) reads the bound ContextVar. Pass a string
-    — including ``""`` — to use the job snapshot instead of the current task.
-    """
     if override and override.strip():
         return override.strip()
     session = current_verifier_binding().model if session_model is None else session_model

@@ -1,5 +1,3 @@
-"""Monkeybot chat TUI themes (dark / light)."""
-
 from __future__ import annotations
 
 import os
@@ -65,12 +63,9 @@ MONKEYBOT_LIGHT = Theme(
 
 
 def _colorfgbg_prefers_light() -> bool | None:
-    """Return True/False if COLORFGBG indicates light/dark bg, else None."""
     raw = os.environ.get("COLORFGBG", "").strip()
     if not raw or ";" not in raw:
         return None
-    # Format: foreground;background (decimal ANSI color indices).
-    # Light backgrounds are typically 7/15 (white) or high-intensity.
     try:
         bg = int(raw.rsplit(";", 1)[-1])
     except ValueError:
@@ -79,7 +74,6 @@ def _colorfgbg_prefers_light() -> bool | None:
 
 
 def resolve_theme_name(choice: str = "auto") -> str:
-    """Map ``auto|dark|light`` to a registered theme name."""
     normalized = (choice or "auto").strip().lower()
     if normalized == "light":
         return THEME_LIGHT

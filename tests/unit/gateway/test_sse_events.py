@@ -1,5 +1,3 @@
-"""Wire-shape assertions for Story 5 SSE events (design 1B §4.2)."""
-
 from __future__ import annotations
 
 import json

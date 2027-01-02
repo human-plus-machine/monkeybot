@@ -1,5 +1,3 @@
-"""Gateway: one OpenSandbox container per session, jobs that outlive the turn."""
-
 from __future__ import annotations
 
 import asyncio

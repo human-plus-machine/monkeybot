@@ -1,5 +1,3 @@
-"""Tests for session-scoped spill cleanup and inventory previews."""
-
 from __future__ import annotations
 
 import json
@@ -10,8 +8,9 @@ import pytest
 from monkeybot.core.tools.spill_inventory import (
     _build_spill_preview,
     cleanup_session_spill_files,
-    session_spill_dirs,
     collapse_run_command_streams,
+    session_spill_dirs,
+    shape_run_command_payload,
     slice_run_command_streams,
     spill_inventory_note,
     write_run_command_output_spill,
@@ -45,7 +44,7 @@ def test_session_spill_dirs_glob_metachar_does_not_match_other_sessions(
     assert "subagent:sess-1:bbb" not in names
 
 
-def test_session_spill_dirs_legacy_glob_metachar_id(tmp_path: Path) -> None:
+def test_session_spill_dirs_uses_sanitized_id_only(tmp_path: Path) -> None:
     root = tmp_path / ".monkeybot" / "spill"
     legacy_name = "sess*1"
     (root / legacy_name).mkdir(parents=True)
@@ -53,8 +52,7 @@ def test_session_spill_dirs_legacy_glob_metachar_id(tmp_path: Path) -> None:
 
     dirs = session_spill_dirs(tmp_path, legacy_name)
     names = {p.name for p in dirs}
-    assert legacy_name in names
-    assert "sess_1" in names
+    assert names == {"sess_1"}
 
 
 def test_cleanup_session_spill_skips_symlink_target(tmp_path: Path) -> None:
@@ -211,7 +209,6 @@ def test_session_spill_dirs_skips_traversal_legacy_id(tmp_path: Path) -> None:
 
 
 def test_write_spill_skips_uncontained_underscore_fallback(tmp_path: Path) -> None:
-    """A symlink at spill/_ must not become a write escape."""
     from monkeybot.core.tools.spill_inventory import write_spill_with_inventory
 
     ws = tmp_path / "ws"
@@ -221,7 +218,6 @@ def test_write_spill_skips_uncontained_underscore_fallback(tmp_path: Path) -> No
     spill = ws / ".monkeybot" / "spill"
     spill.mkdir(parents=True)
     (spill / "_").symlink_to(outside, target_is_directory=True)
-    # Force the sanitized dir itself to escape so the code takes the `_` fallback.
     (spill / "thread-1").symlink_to(outside, target_is_directory=True)
 
     out = write_spill_with_inventory("payload", ws, "thread-1", "call-1")
@@ -229,7 +225,7 @@ def test_write_spill_skips_uncontained_underscore_fallback(tmp_path: Path) -> No
     assert "(unavailable)" in out or "payload" in out
 
 
-def test_session_spill_dirs_legacy_subagent_prefix(tmp_path: Path) -> None:
+def test_session_spill_dirs_sanitized_subagent_prefix_only(tmp_path: Path) -> None:
     root = tmp_path / ".monkeybot" / "spill"
     legacy_name = "sess*1"
     (root / legacy_name).mkdir(parents=True)
@@ -242,8 +238,6 @@ def test_session_spill_dirs_legacy_subagent_prefix(tmp_path: Path) -> None:
     assert names == {
         "sess_1",
         "subagent:sess_1:y",
-        legacy_name,
-        f"subagent:{legacy_name}:x",
     }
 
 
@@ -278,9 +272,6 @@ def test_write_run_command_output_spill_round_trips(tmp_path: Path) -> None:
     assert "exit_code=2" in text and "out-body" in text and "err-body" in text
 
 
-# --- Finding 9: stdout shown twice when it is small --------------------------------
-
-
 def test_small_stdout_not_duplicated() -> None:
     shaped = _shape("short-out\n", "e\n" * 50_000, 500)
     assert shaped["stdout_tail"].strip() == "short-out"
@@ -294,3 +285,35 @@ def _shape(stdout: str, stderr: str, unit_chars: int) -> dict:
         stderr_chars=len(stderr),
         unit_chars=unit_chars,
     )
+
+
+@pytest.mark.parametrize("stdout", ["\x00" * 50_000, '\\"' * 50_000])
+def test_shape_run_command_payload_respects_escape_expansion(stdout: str) -> None:
+    cap = 1_024
+    text = shape_run_command_payload(
+        base={"ok": True, "exit_code": 0, "output_path": ".monkeybot/spill/t/c.txt"},
+        collapsed=(stdout, "\x00" * 50_000),
+        stdout_chars=len(stdout),
+        stderr_chars=50_000,
+        note="Output was large.",
+        max_json_chars=cap,
+    )
+    assert len(text) <= cap
+    parsed = json.loads(text)
+    assert parsed["ok"] is True
+    assert "stdout_tail" in parsed
+
+
+def test_shape_run_command_payload_falls_back_when_cap_smaller_than_envelope() -> None:
+    text = shape_run_command_payload(
+        base={"ok": False, "exit_code": 1, "output_path": ".monkeybot/spill/t/c.txt"},
+        collapsed=("a" * 500, "b" * 500),
+        stdout_chars=500,
+        stderr_chars=500,
+        note="Output was large.",
+        max_json_chars=10,
+    )
+    parsed = json.loads(text)
+    assert parsed["ok"] is False
+    assert "stdout_tail" not in parsed
+    assert "stderr_tail" not in parsed

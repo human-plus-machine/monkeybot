@@ -1,20 +1,3 @@
-"""Paired change against a baseline, and guards that must not get worse.
-
-Ported from wsp_harness's ``stats.paired_change`` and ``Guard`` (MIT). Every score is a
-change from the baseline on the same scenarios, in percentage points, with a 95%
-percentile bootstrap interval. Scenarios that share a cluster are resampled together.
-
-A guard names a score (``passed`` or a judge metric), the direction that is bad, and how
-far it may move. It is judged two ways:
-
-* **strict**: the point change moved past the limit (noisy; reported as a warning);
-* **evidence**: the interval bound nearest to "no harm" is still past the limit, so the
-  data shows real harm (a hard failure).
-
-A guard that matches no scenarios fails, so a renamed or dropped scenario cannot pass
-silently.
-"""
-
 from __future__ import annotations
 
 import fnmatch
@@ -46,7 +29,6 @@ class PairedChange:
 
     @property
     def degenerate(self) -> bool:
-        """One cluster: every resample is the same data, so the interval has no width."""
         return self.clusters < 2
 
     def describe(self) -> str:
@@ -66,7 +48,6 @@ def paired_change(
     seed: int = 42,
     resamples: int = 2000,
 ) -> PairedChange | None:
-    """Candidate minus baseline on the same items (values in [0, 1]); ``None`` when empty."""
     if len(base) != len(cand):
         raise ValueError(f"paired_change needs equal lengths, got {len(base)} and {len(cand)}")
     if not base:
@@ -114,7 +95,6 @@ def scenario_pairs(
     metric: str,
     patterns: Sequence[str] = (),
 ) -> tuple[list[str], list[float], list[float]]:
-    """``(scenario ids, baseline scores, current scores)`` for scenarios scored in both."""
     base_by_id = {s.scenario_id: s for s in baseline}
     ids: list[str] = []
     base_vals: list[float] = []
@@ -136,7 +116,6 @@ def scenario_pairs(
 
 
 def _cluster_ids(ids: Sequence[str], cluster_by: str) -> list[str] | None:
-    """``scenario`` keeps each scenario on its own; ``category`` groups by the id prefix."""
     if cluster_by == "category":
         return [sid.split("/", 1)[0] for sid in ids]
     return None
@@ -148,7 +127,6 @@ def paired_table(
     *,
     cluster_by: str = "scenario",
 ) -> list[str]:
-    """Markdown lines: paired change for ``passed`` and every judge metric in both runs."""
     metrics = [PASSED]
     metrics += sorted(
         {m for s in current for m in s.quality_scores}
@@ -183,8 +161,6 @@ def paired_table(
 
 @dataclass(frozen=True)
 class Guard:
-    """A score that must not get worse. ``bad='fall'`` (e.g. pass rate) or ``'rise'``."""
-
     name: str
     metric: str
     limit_pp: float
@@ -205,11 +181,6 @@ class GuardResult:
 
 
 def load_guards(path: Path) -> list[Guard]:
-    """Read guards from YAML: a list, or a mapping with a ``guards:`` list.
-
-    Raises ``OSError`` when the file cannot be read and ``ValueError`` for any other
-    problem, malformed YAML included.
-    """
     try:
         raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
     except yaml.YAMLError as exc:
@@ -270,7 +241,6 @@ def evaluate_guards(
             )
             continue
         lo, hi = change.ci95_pp
-        # The bound closest to "no harm": the best case the data still allows.
         best_case_harm = min(guard.harm(lo), guard.harm(hi))
         strict = guard.harm(change.change_pp) > guard.limit_pp
         evidence = best_case_harm > guard.limit_pp
@@ -281,7 +251,6 @@ def evaluate_guards(
         else:
             reason = "within limit"
         if change.degenerate:
-            # The evidence rule collapses into the strict one; say so instead of hiding it.
             reason += (
                 " (only one cluster matched, so the interval has no width; "
                 "use --cluster-by scenario or widen the guard's scenarios)"
@@ -291,7 +260,6 @@ def evaluate_guards(
 
 
 def guard_messages(results: Sequence[GuardResult]) -> tuple[list[str], list[str]]:
-    """``(hard, warn)`` lines for the regression gate."""
     hard: list[str] = []
     warn: list[str] = []
     for r in results:

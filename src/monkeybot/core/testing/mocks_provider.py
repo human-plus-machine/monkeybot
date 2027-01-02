@@ -1,7 +1,6 @@
-"""Test doubles for :class:`~monkeybot.core.llm.provider.Provider` without network."""
-
 from __future__ import annotations
 
+from monkeybot.core.config.store import current_env_or_none
 import asyncio
 import builtins
 import json
@@ -31,7 +30,6 @@ from monkeybot.core.types.types_tools import ToolDef
 
 
 def fake_provider_prompt_tokens(messages: Sequence[Message], tools: Sequence[ToolDef]) -> int:
-    """Deterministic char÷4 tally for fake providers in unit tests (no vendor APIs)."""
 
     def char_blocks(blocks: Sequence[ContentBlock]) -> int:
         total = 0
@@ -57,8 +55,6 @@ def fake_provider_prompt_tokens(messages: Sequence[Message], tools: Sequence[Too
 
 
 class ScriptedFakeProvider:
-    """Deterministic provider yielding a fixed :class:`~monkeybot.core.llm.provider.ProviderEvent` list."""
-
     def __init__(
         self,
         events: list[ProviderEvent],
@@ -87,7 +83,6 @@ class ScriptedFakeProvider:
         thinking_budget: int | None = None,
     ) -> AsyncIterator[ProviderEvent]:
         del thinking_budget
-        # Copy protects against callers mutating the original list mid-stream.
         for ev in list(self._events):
             yield ev
 
@@ -103,8 +98,6 @@ class ScriptedFakeProvider:
         return fake_provider_prompt_tokens(messages, tools)
 
 
-_SCRIPT_ENV = "MONKEYBOT_FAKE_PROVIDER_SCRIPT"
-
 _PROVIDER_EVENT_TYPES = (
     TextDelta,
     ThinkingDelta,
@@ -115,7 +108,6 @@ _PROVIDER_EVENT_TYPES = (
     Done,
 )
 
-# Order is the error text tests and authors see.
 _EVENT_TYPES: tuple[str, ...] = (
     "text",
     "thinking",
@@ -128,7 +120,6 @@ _EVENT_TYPES: tuple[str, ...] = (
     "hang",
 )
 
-# A scripted hang fails the test instead of blocking CI when nothing cancels it.
 HANG_TIMEOUT_S = 5.0
 
 _EVENT_FIELDS: dict[str, frozenset[str]] = {
@@ -152,21 +143,11 @@ _EVENT_FIELDS: dict[str, frozenset[str]] = {
 }
 
 
-class ScriptedProviderExhaustedError(RuntimeError):
-    """``stream()`` was called more times than the script has turns."""
+class ScriptedProviderExhaustedError(RuntimeError): ...
 
 
 @dataclass(frozen=True, kw_only=True)
 class RaiseStep:
-    """Raise ``error`` from a scripted turn, optionally after N provider events.
-
-    ``after is None`` raises when this step is reached: events listed before it
-    are yielded, and events listed after it are a script error. ``after`` is a
-    count of provider events to yield from the turn (including events listed
-    after this step) before raising. Extra events beyond that count are not
-    yielded.
-    """
-
     error: type[BaseException]
     message: str = ""
     after: int | None = None
@@ -182,19 +163,11 @@ class RaiseStep:
 
 @dataclass(frozen=True, kw_only=True)
 class HangStep:
-    """Block the scripted stream until it is cancelled.
-
-    ``timeout_s`` bounds a hang nothing preempts, so a regression that stops
-    racing the stream fails instead of stalling the suite.
-    """
-
     timeout_s: float = HANG_TIMEOUT_S
 
 
 @dataclass(frozen=True, kw_only=True)
 class CountInputTokensCall:
-    """One recorded ``count_input_tokens`` invocation."""
-
     messages: tuple[Message, ...]
     tools: tuple[ToolDef, ...]
     model: str
@@ -290,13 +263,6 @@ def _compile_turn(turn: object, *, index: int) -> _TurnPlan:
 
 
 class ScriptedProvider:
-    """Multi-turn provider: one event list per ``stream()`` call, strict by default.
-
-    A call past the last turn raises :class:`ScriptedProviderExhaustedError` before
-    yielding. That is not an empty completion. :class:`ScriptedFakeProvider`
-    is a different double: one flat list, repeated on every call.
-    """
-
     def __init__(
         self,
         turns: Sequence[Sequence[ProviderEvent | RaiseStep | HangStep]],
@@ -620,44 +586,16 @@ def load_scripted_provider(
     name: str = "fake",
     supports_streaming: bool = True,
 ) -> ScriptedProvider:
-    """Load a YAML or JSON script file into a strict :class:`ScriptedProvider`.
-
-    The file is a list of turns, and each turn is a list of events. A mapping
-    with a single ``script`` key is also accepted. Event ``type`` is one of
-    ``text``, ``thinking``, ``tool_call``, ``tool_input_delta``, ``grounding``,
-    ``usage``, ``done`` (optional ``truncated``), ``raise`` (``error`` class
-    name, optional ``message`` and ``after``), or ``hang`` (block until cancelled).
-    """
     file = Path(path).expanduser()
     where = str(file)
     if not file.is_file():
-        raise FileNotFoundError(f"{_SCRIPT_ENV} file not found: {file}")
+        raise FileNotFoundError(f"fake provider script file not found: {file}")
     data = _load_document(file.read_text(encoding="utf-8"), suffix=file.suffix.lower(), where=where)
     return ScriptedProvider(
         _turns_from_document(data, where=where),
         name=name,
         supports_streaming=supports_streaming,
     )
-
-
-def scripted_provider_from_env(
-    *,
-    name: str = "fake",
-    supports_streaming: bool = True,
-) -> ScriptedProvider | None:
-    """Build a provider from ``MONKEYBOT_FAKE_PROVIDER_SCRIPT``, or ``None`` if unset.
-
-    The variable is not an ``ENV_MAP`` key, so a live config snapshot does not
-    carry it. A snapshot value wins when one is present (including empty, which
-    means unset). Otherwise the process environment is used.
-    """
-    from monkeybot.core.config.snapshot import current_env_or_none
-
-    pinned = current_env_or_none(_SCRIPT_ENV)
-    path = pinned.strip() if pinned is not None else os.environ.get(_SCRIPT_ENV, "").strip()
-    if not path:
-        return None
-    return load_scripted_provider(path, name=name, supports_streaming=supports_streaming)
 
 
 __all__ = [
@@ -669,5 +607,4 @@ __all__ = [
     "ScriptedProviderExhaustedError",
     "fake_provider_prompt_tokens",
     "load_scripted_provider",
-    "scripted_provider_from_env",
 ]

@@ -1,5 +1,3 @@
-"""The tiktoken count must not stall the event loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +11,6 @@ from monkeybot.providers._openai_compat import count_input_tokens_tiktoken
 
 
 class _SlowEncoding:
-    """Stand-in whose encode sleeps, and records which thread ran it."""
-
     def __init__(self, seen: list[tuple[str, int]], in_encode: threading.Event) -> None:
         self._seen = seen
         self._in_encode = in_encode
@@ -33,7 +29,6 @@ class _SlowEncoding:
 async def test_token_count_does_not_stall_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 0.5 s encode must leave the loop free to tick every 10 ms, off the loop thread."""
     seen: list[tuple[str, int]] = []
     in_encode = threading.Event()
     loop_thread = threading.get_ident()
@@ -75,8 +70,6 @@ async def test_token_count_does_not_stall_the_event_loop(
     assert gaps
     assert ticks_during_encode >= 3
     assert max(gaps) < 0.35
-    # The role string and the message text are encoded separately. Both, and
-    # the encoding lookup, have to be off the loop thread.
     assert seen[0][0] == "lookup"
     assert {name for name, _thread in seen} == {"lookup", "encode"}
     assert all(thread != loop_thread for _name, thread in seen)

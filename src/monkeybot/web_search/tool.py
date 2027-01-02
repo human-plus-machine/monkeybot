@@ -1,5 +1,3 @@
-"""CustomTool wrapper that exposes a WebSearchBackend as a harness tool."""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +24,6 @@ _WEB_SEARCH_SCHEMA: dict[str, object] = {
 
 
 class WebSearchTool:
-    """Adapts a :class:`WebSearchBackend` to the :class:`~monkeybot.core.context.CustomTool` protocol."""
-
     def __init__(self, backend: WebSearchBackend, *, cfg: RuntimeConfig | None = None) -> None:
         self._backend = backend
         self._cfg = cfg

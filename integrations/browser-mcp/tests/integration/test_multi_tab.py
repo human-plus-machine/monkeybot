@@ -1,8 +1,3 @@
-"""Live-browser checks for Phase 2 multi-tab reads and focus rules.
-
-Skipped unless ``BROWSER_MCP_INTEGRATION=1``.
-"""
-
 from __future__ import annotations
 
 import json

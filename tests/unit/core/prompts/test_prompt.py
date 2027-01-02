@@ -1,5 +1,3 @@
-"""Tests for :mod:`monkeybot.core.prompts.prompt`."""
-
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -215,9 +213,6 @@ def test_task_truncation() -> None:
     ]
     out = compose_system_prompt(ctx, chat_messages=msgs)
     assert "…(truncated)" in out
-    # What matters is that the injected request body is capped, so measure only
-    # what the paste added rather than the whole prompt — otherwise ordinary
-    # harness growth fails this test for the wrong reason (it did).
     added = len(out) - len(compose_system_prompt(ctx, chat_messages=[]))
     assert added < len(long_user)
     assert added <= _MAX_CURRENT_REQUEST_CHARS + len(CURRENT_REQUEST_HEADING) + 200
@@ -264,7 +259,6 @@ def test_compose_harness_reflects_emission_env(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setenv("MONKEYBOT_EMISSION_STYLE", "terse")
     out = compose_system_prompt(ctx)
     assert "### Emission style (terse)" in out
-    # No task tool in the minimal ctx, so the agent-to-agent sub-block stays out.
     assert "### Subagent handoffs (dense)" not in out
 
 
@@ -277,7 +271,6 @@ def test_compose_emission_agent_to_agent_block_gated_on_task_tool(
     )
     out = compose_system_prompt(ctx)
     assert "### Subagent handoffs (dense)" in out
-    # Emission block lives in the stable (cacheable) prefix, before volatile sections.
     stable, _ = split_system_prompt_for_cache(out)
     assert "### Emission style (terse)" in stable
     assert "### Subagent handoffs (dense)" in stable
@@ -368,9 +361,6 @@ def test_harness_precedes_volatile_sections() -> None:
     out = compose_system_prompt(ctx, chat_messages=msgs)
     stable, volatile = split_system_prompt_for_cache(out)
     assert "monkeybot harness" in stable
-    # Match heading markers, not bare titles: the harness prose cross-references
-    # sections by name (e.g. "entries under `## Memory index` are titles only"),
-    # so a substring check would flag those references as a split failure.
     for heading in (CURRENT_DATE_HEADING, MEMORY_INDEX_HEADING, CURRENT_REQUEST_HEADING):
         assert heading_marker(heading) not in stable
     date_idx = volatile.index(heading_marker(CURRENT_DATE_HEADING))
@@ -570,7 +560,7 @@ def test_stable_parts_join_equals_the_baseline() -> None:
 def test_coding_protocol_is_always_in_stable_prefix() -> None:
     marker = "### Editing & verification protocol"
     for ctx in (
-        _minimal_ctx(),  # no pinned config at all
+        _minimal_ctx(),
         _minimal_ctx(skills=[SkillRef(name="s1", description="d1")]),
     ):
         stable, volatile = split_system_prompt_for_cache(compose_system_prompt(ctx))

@@ -9,13 +9,14 @@ messages:
 config:
   env:
     MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    MONKEYBOT_SUBAGENT_TAPE: roundtrip
     AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
 script:
 - - type: tool_call
     call_id: c1
     name: task
     args:
-      task: roundtrip
+      task: run analysis
       subagent_type: missing-persona
   - type: done
 - - type: text

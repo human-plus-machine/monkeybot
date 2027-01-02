@@ -1,5 +1,3 @@
-"""Unit tests for monkeybot.core.runtime.loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -130,8 +128,6 @@ async def test_run_logs_uncancel_cleanup_failure(
 
 
 class CountingFakeProvider(FakeProvider):
-    """FakeProvider that records messages passed to count_input_tokens."""
-
     def __init__(self, scripted: list[list[object]]) -> None:
         super().__init__(scripted)
         self.count_snapshots: list[list[Message]] = []
@@ -250,7 +246,6 @@ async def test_run_streams_thinking_block_deltas_before_assistant() -> None:
 
     assistant = [e for e in events if isinstance(e, AssistantDelta)]
     assert [e.delta for e in assistant] == ["Hello!"]
-    # Thinking block must close before the first assistant text delta.
     complete_idx = events.index(complete)
     assistant_idx = events.index(assistant[0])
     assert complete_idx < assistant_idx
@@ -582,7 +577,6 @@ async def test_run_parse_error_short_circuits_execution() -> None:
         max_turns=3,
     ):
         events.append(e)
-    # The tool must NOT execute with the empty args the provider fell back to.
     assert exe.calls == []
     assert prov.stream_calls == 2
     assert any(
@@ -635,8 +629,6 @@ async def test_run_cancellation_between_two_tools_second_skipped() -> None:
     assert any(isinstance(e, Error) and "cancelled" in e.error.lower() for e in events)
     assert isinstance(events[-1], TurnComplete)
 
-    # Completed tool a must land in history; b gets an explicit cancel envelope
-    # (not a generic integrity "interrupted" on the next turn).
     tool_user_msgs = [
         m
         for m in hist.rows
@@ -655,7 +647,6 @@ async def test_run_cancellation_between_two_tools_second_skipped() -> None:
 
 @pytest.mark.asyncio
 async def test_run_cancels_mid_provider_text_stream() -> None:
-    """Stop must interrupt token streaming, not wait for the full LLM call."""
     cancel = asyncio.Event()
 
     class CancelAfterFirstDelta(FakeProvider):
@@ -693,7 +684,6 @@ async def test_run_cancels_mid_provider_text_stream() -> None:
     assert deltas == ["Hello "]
     assert any(isinstance(e, Error) and "cancelled" in e.error.lower() for e in events)
     assert isinstance(events[-1], TurnComplete)
-    # Partial reply must land in history so follow-ups see what the user saw.
     assert [m.role for m in hist.rows] == ["user", "assistant"]
     assert _flatten_text_from_message(hist.rows[1]) == "Hello"
 
@@ -702,7 +692,6 @@ async def test_run_cancels_mid_provider_text_stream() -> None:
 async def test_run_cancel_after_stream_persists_assistant_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Stop after a finished stream must still persist text the user already saw."""
     cancel = asyncio.Event()
 
     async def _cancel_after_stream(*_args: object, **_kwargs: object) -> None:
@@ -736,7 +725,6 @@ async def test_run_cancel_after_stream_persists_assistant_text(
 async def test_run_cancel_after_stream_settles_pending_tool_calls(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Stop after a finished stream must settle ToolRequest + cancel ToolResponse pairs."""
     cancel = asyncio.Event()
 
     async def _cancel_after_stream(*_args: object, **_kwargs: object) -> None:
@@ -824,7 +812,6 @@ def test_confirm_wait_stopped_by_user_requires_cancelled_event() -> None:
 
 @pytest.mark.asyncio
 async def test_run_stop_during_confirm_settles_completed_tool_results() -> None:
-    """Stop while awaiting tool confirm must settle prior tool results into history."""
     from collections import deque
     from typing import Literal
 
@@ -920,7 +907,6 @@ async def test_run_stop_during_confirm_settles_completed_tool_results() -> None:
         ):
             events.append(e)
             if isinstance(e, ToolConfirmationRequestEvent):
-                # Match POST /cancel: set the Event, then abandon pending futures.
                 cancel.set()
                 bus.abandon_pending_cancel_all()
 
@@ -945,7 +931,6 @@ async def test_run_stop_during_confirm_settles_completed_tool_results() -> None:
 
 @pytest.mark.asyncio
 async def test_run_task_cancel_during_confirm_propagates() -> None:
-    """Task cancellation during HITL must not be swallowed as a Stop settle."""
     from collections import deque
     from typing import Literal
 
@@ -1079,7 +1064,6 @@ async def test_run_generator_closes_without_pending_tasks() -> None:
 
 @pytest.mark.asyncio
 async def test_run_empty_model_after_tools_retries_then_succeeds() -> None:
-    """Regression: do not end the run after tools when the model streams no text (only Done)."""
     from monkeybot.core.runtime.events import Error
     from monkeybot.core.runtime.turn_loop import _EMPTY_COMPLETION_RECOVERY_NOTE
 
@@ -1108,9 +1092,7 @@ async def test_run_empty_model_after_tools_retries_then_succeeds() -> None:
     deltas = [e.delta for e in events if isinstance(e, AssistantDelta)]
     assert deltas == ["summary"]
     assert isinstance(events[-1], TurnComplete)
-    # A successful post-tool recovery must not surface an Error.
     assert not any(isinstance(e, Error) for e in events)
-    # Post-tool empty uses a distinct note (answer from results; don't burn tools).
     from monkeybot.core.runtime.turn_loop import _POST_TOOL_EMPTY_COMPLETION_NOTE
 
     followup_msgs = prov.stream_messages[2]
@@ -1230,7 +1212,6 @@ async def test_run_max_turns_emits_error_and_turn_complete() -> None:
 
 @pytest.mark.asyncio
 async def test_run_freezes_images_when_provider_followup_fails() -> None:
-    """A 400 on the post-tool provider call must still freeze attachment media."""
 
     class FailOnFollowup(FakeProvider):
         async def stream(
@@ -1300,9 +1281,14 @@ async def test_run_freezes_images_when_provider_followup_fails() -> None:
         if isinstance(b, ToolResponse)
         for b in b.result
     ]
+    from monkeybot.core.types.content_blocks import FrozenAttachmentMetadata
+
     assert frozen
-    assert all(isinstance(b, Text) for b in frozen)
+    assert all(isinstance(b, (Text, FrozenAttachmentMetadata)) for b in frozen)
     assert any("shown earlier" in b.text for b in frozen if isinstance(b, Text))
+    assert any(
+        isinstance(b, FrozenAttachmentMetadata) and b.attachment_id == "att_big" for b in frozen
+    )
     assert not any(
         isinstance(b, Image)
         for m in hist.rows
@@ -1364,11 +1350,6 @@ def test_chunk_tool_calls_groups_consecutive_parallel_safe() -> None:
 
 @pytest.mark.asyncio
 async def test_parallel_safe_tools_results_in_submission_order() -> None:
-    """Parallel-safe read tools run concurrently; results persist in provider order.
-
-    Order follows the stream (not wall-clock completion or call_id sort) so Gemini
-    thought_signature stays on the first functionCall part.
-    """
     delays = {"c1": 0.04, "a1": 0.01, "b1": 0.02}
     concurrent = {"n": 0, "max": 0}
     lock = asyncio.Lock()
@@ -1429,7 +1410,6 @@ async def test_parallel_safe_tools_results_in_submission_order() -> None:
 
 @pytest.mark.asyncio
 async def test_parallel_task_tools_cap_concurrent_executions() -> None:
-    """Up to 12 ``task`` calls in one batch; at most 10 run inside the semaphore at once."""
     _gate: dict[str, int] = {"n": 0, "max": 0}
     _lock = asyncio.Lock()
 
@@ -1571,7 +1551,6 @@ async def test_run_provider_raises_logs_exception(caplog: pytest.LogCaptureFixtu
 
 @pytest.mark.asyncio
 async def test_run_preserves_spill_across_turns(tmp_path: Path) -> None:
-    """Spill files must survive turn starts so later turns can read inventory pointers."""
     spill = tmp_path / ".monkeybot" / "spill" / "t1"
     spill.mkdir(parents=True)
     (spill / "prev.txt").write_text("keep", encoding="utf-8")
@@ -1683,7 +1662,6 @@ async def _run_over_cap(tmp_path: Path, preload: list[Message]) -> FakeHistory:
 
 @pytest.mark.asyncio
 async def test_compaction_records_the_raw_summary_call_on_the_transcript(tmp_path: Path) -> None:
-    """The summary model call is a transcript exchange, before the stored row is rewritten."""
     hist = FakeHistory(_padded(8))
     prov = FakeProvider(
         [
@@ -1799,10 +1777,7 @@ def _short(role: str) -> Message:
     return Message(role=role, content=[Text(text="z" * 40)])
 
 
-# Raw rows viable, coalesced view (user + assistant) is not.
 _RAW_ONLY_VIABLE = [_short("user")] * 4 + [_short("assistant")]
-# Raw rows are under the compaction minimum. Each orphan result makes repair
-# insert a synthetic request, so the provider view is long enough to compact.
 _VIEW_ONLY_VIABLE = [
     Message(
         role="user",
@@ -1825,7 +1800,6 @@ _VIEW_ONLY_VIABLE = [
 async def test_token_pressure_trigger_agrees_with_raw_compaction(
     raw: list[Message], expected: bool
 ) -> None:
-    """Trigger judges viability on raw rows, matching what compaction actually splits."""
     view = transform_context(raw)
     assert _summarization_viable(view, window_tokens=100) is not expected
     hist = FakeHistory(raw)
@@ -1902,7 +1876,7 @@ async def test_run_over_cap_survives_trigger_history_load_failure(tmp_path: Path
 
     hist = FlakyHistory(_padded(8))
     events = await _run_over_cap_events(tmp_path, hist)
-    assert hist.loads >= 2  # load 2 is the token-pressure trigger's
+    assert hist.loads >= 2
     assert not any(isinstance(e, ContextSummarizing) for e in events)
     assert not any(isinstance(e, Error) for e in events)
     assert "".join(e.delta for e in events if isinstance(e, AssistantDelta)) == "final"
@@ -1910,7 +1884,6 @@ async def test_run_over_cap_survives_trigger_history_load_failure(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_run_emits_context_usage_after_tools_without_compaction() -> None:
-    """Tool dispatch still yields ContextUsage when needs_compaction is False."""
     prov = FakeProvider(
         [
             [
@@ -1948,12 +1921,6 @@ async def test_run_emits_context_usage_after_tools_without_compaction() -> None:
 
 @pytest.mark.asyncio
 async def test_summarization_call_never_receives_vertex_google_search(tmp_path: Path) -> None:
-    """History summarization is an internal harness call, not an agent turn.
-
-    Regression guard: even with ``vertex_google_search=True`` on the main run,
-    the summarization LLM call (``loop.py`` calling ``provider.stream`` directly)
-    must never receive the flag. It uses the same model as the turn.
-    """
     preload = [
         Message(
             role="user" if i % 2 == 0 else "assistant",
@@ -2019,7 +1986,6 @@ async def test_run_no_context_summarize_events_when_under_cap(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_run_does_not_compact_on_message_count_under_token_cap(tmp_path: Path) -> None:
-    """Long chatty threads under the token bar must not compact on row count alone."""
     preload = [
         Message(
             role="user" if i % 2 == 0 else "assistant",
@@ -2029,7 +1995,6 @@ async def test_run_does_not_compact_on_message_count_under_token_cap(tmp_path: P
     ]
     hist = FakeHistory(preload)
     prov = FakeProvider([[TextDelta(text="final"), Done()]])
-    # Huge window so token path never fires.
     ctx = _ctx(workspace_root=tmp_path, context_window_tokens=2_000_000)
     events = []
     async for e in run(
@@ -2053,7 +2018,6 @@ async def test_run_does_not_compact_on_message_count_under_token_cap(tmp_path: P
 async def test_run_persists_load_max_tail_when_compact_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Load-max safety must history.reset the truncated tail, not only trim memory."""
     import monkeybot.core.runtime.history_compaction as hc
     import monkeybot.core.runtime.turn_loop as tl
 
@@ -2070,7 +2034,6 @@ async def test_run_persists_load_max_tail_when_compact_fails(
     preload.insert(1, _verdict_row())
     hist = FakeHistory(preload)
     prov = FakeProvider([[TextDelta(text="final"), Done()]])
-    # Huge window: token compact won't fire; load-max still truncates oversize history.
     ctx = _ctx(workspace_root=tmp_path, context_window_tokens=2_000_000)
     async for _ in run(
         "continue",
@@ -2090,14 +2053,12 @@ async def test_run_persists_load_max_tail_when_compact_fails(
     flat_persisted = [b.text for m in persisted for b in m.content if isinstance(b, Text)]
     assert "row-0" not in flat_persisted
     assert "row-19" in flat_persisted
-    # Final assistant reply may append after the safety reset.
     assert len(hist.rows) >= 12
     assert len(hist.rows) <= 13
 
 
 @pytest.mark.asyncio
 async def test_run_loads_full_history_not_silent_100_slide(tmp_path: Path) -> None:
-    """Agent load must not drop oldest rows when under compact threshold."""
     preload = [
         Message(
             role="user" if i % 2 == 0 else "assistant",
@@ -2118,10 +2079,61 @@ async def test_run_loads_full_history_not_silent_100_slide(tmp_path: Path) -> No
         max_turns=4,
     ):
         pass
-    # Original early content still present (plus new user/assistant rows).
     flat = [b.text for m in hist.rows for b in m.content if isinstance(b, Text)]
     assert "keep-0" in flat
     assert hist.reset_calls == []
+
+
+@pytest.mark.asyncio
+async def test_oversized_history_is_bounded_without_tool_dispatch_clamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import monkeybot.core.runtime.history_compaction as hc
+    import monkeybot.core.runtime.turn_loop as tl
+
+    monkeypatch.setattr(tl, "HISTORY_LOAD_MAX", 6)
+    monkeypatch.setattr(hc, "HISTORY_LOAD_MAX", 6)
+    stream_counts: list[int] = []
+
+    class _CountingProvider(FakeProvider):
+        async def stream(
+            self,
+            messages: list[Message],
+            tools: list[object],
+            *,
+            model: str,
+            thinking_budget: int | None = None,
+            vertex_google_search: bool = False,
+        ) -> Any:
+            stream_counts.append(len(messages))
+            async for ev in super().stream(
+                messages,
+                tools,  # type: ignore[arg-type]
+                model=model,
+                thinking_budget=thinking_budget,
+                vertex_google_search=vertex_google_search,
+            ):
+                yield ev
+
+    preload = [
+        Message(role="user" if i % 2 == 0 else "assistant", content=[Text(text=f"m-{i}")])
+        for i in range(15)
+    ]
+    hist = FakeHistory(preload)
+    ctx = _ctx(workspace_root=tmp_path, context_window_tokens=2_000_000)
+    async for _ in run(
+        "go",
+        ctx,
+        provider=_CountingProvider([[TextDelta(text="ok"), Done()]]),
+        history=hist,
+        inspectors=[],
+        tool_executor=RecordingExecutor(),
+        max_turns=2,
+    ):
+        pass
+    assert hist.reset_calls
+    assert len(hist.reset_calls[-1][1]) == 6
+    assert stream_counts and max(stream_counts) <= 7
 
 
 def test_messages_for_provider_no_update_is_passthrough() -> None:
@@ -2132,11 +2144,6 @@ def test_messages_for_provider_no_update_is_passthrough() -> None:
 
 
 def test_messages_for_provider_folds_update_into_trailing_user_message() -> None:
-    """History ending in "user" (e.g. a tool-response row) must not gain a second
-
-    trailing "user" row — Anthropic/Gemini both reject consecutive same-role
-    messages.
-    """
     system = Message(role="system", content=[Text(text="SYS")])
     tool_response_row = Message(
         role="user",
@@ -2152,7 +2159,7 @@ def test_messages_for_provider_folds_update_into_trailing_user_message() -> None
     out = _messages_for_provider(system, history, context_tail="## System context update\n...")
     roles = [m.role for m in out]
     assert all(a != b for a, b in zip(roles, roles[1:])), roles
-    assert len(out) == len(history) + 1  # system + history rows, no extra message
+    assert len(out) == len(history) + 1
     last = out[-1]
     assert last.role == "user"
     assert any(isinstance(b, ToolResponse) for b in last.content)
@@ -2264,17 +2271,20 @@ async def test_loop_picks_up_refreshed_memory_between_turns(tmp_path: Path) -> N
         model="gemini-2.5-flash",
         memory=mem_sys,
     )
-    async for e in run(
-        "hello",
-        ctx,
-        provider=prov,
-        history=hist,
-        inspectors=[AllowInspector()],
-        tool_executor=exe,
-        max_turns=5,
-    ):
-        if isinstance(e, TurnComplete):
-            break
+    try:
+        async for e in run(
+            "hello",
+            ctx,
+            provider=prov,
+            history=hist,
+            inspectors=[AllowInspector()],
+            tool_executor=exe,
+            max_turns=5,
+        ):
+            if isinstance(e, TurnComplete):
+                break
+    finally:
+        await mem_sys.close()
 
     assert len(prov.captured_messages) == 3
     sys1 = _flatten_text_from_message(prov.captured_messages[0][0])
@@ -2285,17 +2295,12 @@ async def test_loop_picks_up_refreshed_memory_between_turns(tmp_path: Path) -> N
     assert "initial line" not in sys1
     assert "initial line" in first_all
     assert "new memory from tool" not in first_all
-    # A memory refresh stays in the tail, so the system text does not change.
     assert "new memory from tool" in all2
     assert "new memory from tool" not in _flatten_text_from_message(turn2[0])
-    # Regression guard: the mid-conversation update must never create two
-    # consecutive same-role messages (Anthropic/Gemini both reject this shape).
     roles = [m.role for m in turn2]
     assert all(a != b for a, b in zip(roles, roles[1:])), (
         f"consecutive same-role messages in provider payload: {roles}"
     )
-    # History ends in a tool-response "user" row; the update must be folded
-    # into that same message, not appended as a second trailing "user" row.
     last = turn2[-1]
     assert last.role == "user"
     assert any(isinstance(b, ToolResponse) for b in last.content)
@@ -2326,7 +2331,6 @@ def _tail_texts(messages: Sequence[Message]) -> list[str]:
 
 
 def _without_tail(messages: Sequence[Message]) -> list[dict[str, object]]:
-    """Provider messages with the live tail block removed, as stored history sees them."""
     out: list[dict[str, object]] = []
     for message in messages:
         blocks = [
@@ -2365,9 +2369,6 @@ def _tool_script(n: int) -> list[list[object]]:
 
 @pytest.mark.asyncio
 async def test_context_tail_stays_on_every_later_call(tmp_path: Path) -> None:
-    """A todo change and the current-request anchor stay visible after the call that
-    first carried them, and no earlier message is rewritten (C1, P2).
-    """
     from monkeybot.todo_list.store import TodoListStore
 
     store = TodoListStore("tail", workspace_root=tmp_path, mirror_to_disk=False)
@@ -2411,10 +2412,6 @@ async def test_context_tail_stays_on_every_later_call(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_next_user_message_keeps_the_system_text(tmp_path: Path) -> None:
-    """The next user message sends the same system text. A todo list that
-    changed during the first request is in the tail, and the previous request's
-    messages (minus the tail, which was never stored) are unchanged.
-    """
     from monkeybot.todo_list.store import TodoListStore
 
     store = TodoListStore("tail2", workspace_root=tmp_path, mirror_to_disk=False)
@@ -2463,8 +2460,6 @@ async def test_next_user_message_keeps_the_system_text(tmp_path: Path) -> None:
 
 
 class _Clock:
-    """Stand-in for ``datetime.date`` so a test can move the calendar day."""
-
     iso = "2026-11-10"
 
     @classmethod
@@ -2479,11 +2474,6 @@ class _Clock:
 async def test_next_user_message_keeps_system_text_when_live_state_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A todo, a git note, a memory write, and the date can all change between
-    two user messages. The system text stays byte-identical. Bedrock's block
-    before the cache point is the same on both, and the first request's
-    messages up to the tail are a prefix of the second.
-    """
     from monkeybot.core.coding.git_context_hook import GitContextHook
     from monkeybot.core.hooks import HookManager
     from monkeybot.providers._bedrock_converse import converse_request_kwargs
@@ -2517,39 +2507,42 @@ async def test_next_user_message_keeps_system_text_when_live_state_changes(
         memory=mem,
         request_id="r1",
     )
-    async for _event in run(
-        "please do the anchored task",
-        ctx,
-        provider=first,
-        history=hist,
-        inspectors=[AllowInspector()],
-        tool_executor=_AddTodoOnFirst(store),
-        hook_manager=hooks,
-        max_turns=4,
-    ):
-        pass
-    assert len(first.stream_messages) == 2
+    try:
+        async for _event in run(
+            "please do the anchored task",
+            ctx,
+            provider=first,
+            history=hist,
+            inspectors=[AllowInspector()],
+            tool_executor=_AddTodoOnFirst(store),
+            hook_manager=hooks,
+            max_turns=4,
+        ):
+            pass
+        assert len(first.stream_messages) == 2
 
-    git_note["text"] = "git: branch main, 1 modified (notes.txt)"
-    _Clock.iso = "2026-11-11"
-    mem._palace.upsert_drawer(
-        "d2",
-        "memory-after",
-        {"wing": "main", "room": "conversation", "filed_at": "2026-01-02T00:00:00Z"},
-    )
-    second = FakeProvider([[TextDelta(text="second answer"), Done()]])
-    async for _event in run(
-        "a follow-up question",
-        dataclasses.replace(ctx, request_id="r2"),
-        provider=second,
-        history=hist,
-        inspectors=[AllowInspector()],
-        tool_executor=RecordingExecutor(ToolExecutionResult.ok_text("ok")),
-        hook_manager=hooks,
-        max_turns=2,
-    ):
-        pass
-    assert len(second.stream_messages) == 1
+        git_note["text"] = "git: branch main, 1 modified (notes.txt)"
+        _Clock.iso = "2026-11-11"
+        mem._palace.upsert_drawer(
+            "d2",
+            "memory-after",
+            {"wing": "main", "room": "conversation", "filed_at": "2026-01-02T00:00:00Z"},
+        )
+        second = FakeProvider([[TextDelta(text="second answer"), Done()]])
+        async for _event in run(
+            "a follow-up question",
+            dataclasses.replace(ctx, request_id="r2"),
+            provider=second,
+            history=hist,
+            inspectors=[AllowInspector()],
+            tool_executor=RecordingExecutor(ToolExecutionResult.ok_text("ok")),
+            hook_manager=hooks,
+            max_turns=2,
+        ):
+            pass
+        assert len(second.stream_messages) == 1
+    finally:
+        await mem.close()
 
     systems = [_flatten_text_from_message(call[0]) for call in first.stream_messages]
     systems.append(_flatten_text_from_message(second.stream_messages[0][0]))
@@ -2609,14 +2602,6 @@ async def test_next_user_message_keeps_system_text_when_live_state_changes(
 
 @pytest.mark.asyncio
 async def test_parallel_task_results_appended_in_submission_order() -> None:
-    """Parallel task calls append in provider stream order, not completion order.
-
-    The executor finishes b1 first, then a1, then c1. History and ToolCallResult
-    events must still follow submission order (c1, a1, b1) so Gemini
-    functionResponse parts align with functionCall parts (thought_signature on
-    the first FC).
-    """
-    # Reverse-alphabetical finish order: b1 (0.01s) → a1 (0.02s) → c1 (0.05s)
     delays = {"c1": 0.05, "a1": 0.02, "b1": 0.01}
 
     class SlowExecutor:
@@ -2650,9 +2635,6 @@ async def test_parallel_task_results_appended_in_submission_order() -> None:
     ):
         events.append(e)
 
-    # All three parallel task responses must be batched into a single user
-    # Message so that Gemini sees one functionResponse turn matching one
-    # functionCall turn (enforced by 400 INVALID_ARGUMENT otherwise).
     tool_resp_messages = [
         m
         for m in hist.rows
@@ -2676,7 +2658,6 @@ async def test_parallel_task_results_appended_in_submission_order() -> None:
 
 @pytest.mark.asyncio
 async def test_serial_mixed_tool_results_consolidated_into_one_user_message() -> None:
-    """Serial non-task tools (separate chunks) must share one user Message for Gemini."""
     prov = FakeProvider(
         [
             [
@@ -2941,7 +2922,6 @@ async def test_loop_follow_up_after_tool_uses_tool_response_detection() -> None:
     deltas = [e.delta for e in events if isinstance(e, AssistantDelta)]
     assert deltas == ["summary"]
     usage_events = [e for e in events if isinstance(e, ContextUsage)]
-    # Preflight per inner turn (3) + post-tool after the tool batch (1).
     assert len(usage_events) >= 4
     assert any(
         m.role == "user" and any(isinstance(b, ToolResponse) for b in m.content) for m in hist.rows
@@ -3040,10 +3020,6 @@ async def test_provider_grounding_event_translates_sources_and_queries_unchanged
 
 @pytest.mark.asyncio
 async def test_system_prompt_snapshot_includes_skills_memory_and_attachments() -> None:
-    """Regression guard for PR #62: skills, memory, and attachments must survive into
-
-    the actual system prompt sent through ``run()`` — not just be non-empty.
-    """
     catalog = SessionAttachmentCatalog(session_id="t1")
     catalog.upsert(
         AttachmentRecord(
@@ -3089,7 +3065,6 @@ async def test_system_prompt_snapshot_includes_skills_memory_and_attachments() -
 
 @pytest.mark.asyncio
 async def test_inspector_dispatches_per_tool_request_block_order() -> None:
-    """Inspectors see tools in provider stream order (not sorted by call_id)."""
     insp = OrderRecordingInspector()
     prov = FakeProvider(
         [
@@ -3204,8 +3179,6 @@ async def test_loop_confirm_approve_executes_executor() -> None:
 
 
 class GrantConfirmInspector:
-    """Emits a confirm carrying grant_key/grant_kind, like CommandTierInspector."""
-
     async def check(self, call, ctx):
         del ctx
         if call.name == "run_command":
@@ -3220,11 +3193,6 @@ class GrantConfirmInspector:
 
 @pytest.mark.asyncio
 async def test_loop_confirm_always_routes_to_grants_persist_and_turn_grant() -> None:
-    """An "always" approval on a grant_kind="command" confirm must persist via
-    ctx.grants_persist (not approvals_persist) and record the grant on
-    ctx.turn_command_grants for the rest of the turn — see
-    core/tools/inspector.py::Decision.grant_key and tool_dispatch.py's confirm
-    branch."""
     prov = FakeProvider(
         [
             [
@@ -3269,8 +3237,6 @@ async def test_loop_confirm_always_routes_to_grants_persist_and_turn_grant() -> 
 
 
 class TwoStepGrantInspector:
-    """One run_command needs a binary grant and then a folder write grant."""
-
     async def check(self, call, ctx):
         del call
         if "ffmpeg" not in ctx.turn_command_grants:
@@ -3333,9 +3299,6 @@ async def test_loop_confirm_can_grant_a_command_and_a_folder() -> None:
 
 @pytest.mark.asyncio
 async def test_loop_confirm_allow_once_records_turn_grant_without_persist() -> None:
-    """ "Allow once" (no ``always``) must still populate ``turn_command_grants``
-    so a second call to the same binary later this turn does not re-ask, but
-    must not durably persist anything."""
     prov = FakeProvider(
         [
             [
@@ -3444,7 +3407,6 @@ async def test_loop_confirm_timeout_synthetic_response() -> None:
 
 @pytest.mark.asyncio
 async def test_tool_budget_recounts_after_assistant_append() -> None:
-    """Budgeter seeds from a post-assistant provider count, not pre-stream preflight."""
     prov = CountingFakeProvider(
         [
             [
@@ -3477,7 +3439,6 @@ async def test_tool_budget_recounts_after_assistant_append() -> None:
 
 @pytest.mark.asyncio
 async def test_compact_history_does_not_persist_synthetic_tool_repairs() -> None:
-    """Compaction must reset unrepaired rows so in-memory repairs are not stored."""
     from monkeybot.core.messages.tool_integrity import repair_tool_turn_integrity
 
     preload: list[Message] = []
@@ -3516,10 +3477,6 @@ async def test_compact_history_does_not_persist_synthetic_tool_repairs() -> None
 
 @pytest.mark.asyncio
 async def test_run_replays_repaired_history_to_provider() -> None:
-    """A corrupted stored turn (orphaned tool request, no result) must be repaired
-    in-memory before the *next* real turn hits the provider — this is the actual
-    wiring path (`turn_loop` -> `_load_agent_chat_history` -> `transform_context` ->
-    `repair_tool_turn_integrity`), not just the pure-function unit tests."""
     broken_tail = Message(
         role="assistant",
         content=[ToolRequest(id="orphan-1", name="echo", args={})],
@@ -3553,8 +3510,6 @@ async def test_run_replays_repaired_history_to_provider() -> None:
     assert 'Tool "echo" was interrupted or its result is missing' in synthetic[0].result[0].text
     assert "do not assume the tool never ran" in synthetic[0].result[0].text
 
-    # The repair is in-memory only: the stored/persisted history must remain
-    # unrepaired (still just the orphaned request, no synthesized result).
     stored_tool_requests = [
         b for m in hist.rows for b in m.content if isinstance(b, ToolRequest) and b.id == "orphan-1"
     ]
@@ -3570,7 +3525,6 @@ async def test_run_replays_repaired_history_to_provider() -> None:
 
 @pytest.mark.asyncio
 async def test_run_refreshes_tools_after_enable_mcp_same_turn() -> None:
-    """After enable_mcp, the next provider_stream sees newly connected MCP tools."""
 
     class ToolRecordingProvider(FakeProvider):
         def __init__(self, scripted: list[list[object]]) -> None:
@@ -3757,12 +3711,7 @@ def test_resolved_path_skips_non_filesystem_tools(tmp_path: Path) -> None:
     assert _resolved_path_for_call(call, ctx) is None
 
 
-# --- coding mode: workspace trailer + read-ledger reset on compaction ---
-
-
 class _CodingCfg:
-    """Minimal pinned-config double: coding verify patterns, nothing else configured."""
-
     from monkeybot.core.config.settings import CodingConfig as _CodingConfig
     from monkeybot.core.config.settings import VerifierConfig as _VerifierConfig
 
@@ -3827,7 +3776,6 @@ async def test_compaction_appends_harness_generated_workspace_trailer(tmp_path: 
     assert "- Files written this session: calc/ops.py, tests/test_ops.py" in text
     assert "- Last verification run: `python -m pytest -q` → exit 1 (FAILED)" in text
     assert "read_file` again before editing" in text
-    # Order: model summary, then the deterministic facts, then the standing instructions.
     assert (
         text.index("compressed summary")
         < text.index("## Workspace state")
@@ -3867,15 +3815,14 @@ async def test_compaction_trailer_replaces_an_echoed_older_trailer(tmp_path: Pat
 async def test_compaction_without_ledger_or_activity_adds_no_trailer(tmp_path: Path) -> None:
     from monkeybot.core.tools.read_ledger import FileReadLedger
 
-    hist, _ = await _compact_with_ledger(tmp_path, FileReadLedger())  # nothing written or run
+    hist, _ = await _compact_with_ledger(tmp_path, FileReadLedger())
     assert "Workspace state" not in _summary_text(hist)
-    hist2 = await _run_over_cap(tmp_path, _padded(8))  # no ledger at all
+    hist2 = await _run_over_cap(tmp_path, _padded(8))
     assert "Workspace state" not in _summary_text(hist2)
 
 
 @pytest.mark.asyncio
 async def test_compaction_fires_history_compacted_and_resets_the_ledger(tmp_path: Path) -> None:
-    from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
     from monkeybot.core.hooks import HookEvent, HookManager
     from monkeybot.core.tools.read_ledger import FileReadLedger
 
@@ -3891,17 +3838,15 @@ async def test_compaction_fires_history_compacted_and_resets_the_ledger(tmp_path
 
     mgr = HookManager()
     mgr.register(HookEvent.HISTORY_COMPACTED, spy)
-    ReadLedgerCompactionHook().register(mgr)
     await _compact_with_ledger(tmp_path, ledger, hooks=mgr)
 
     assert seen and seen[0] is not None and seen[0] > 0
     assert ledger.check_write("calc/ops.py", (6, 60)) == "read_before_write"
-    assert ledger.written == {"calc/ops.py"}  # the record of what was written survives
+    assert ledger.written == {"calc/ops.py"}
 
 
 @pytest.mark.asyncio
 async def test_compaction_resets_the_ledger_without_a_hook_manager(tmp_path: Path) -> None:
-    """Subagents compact in this loop and do not register ReadLedgerCompactionHook."""
     from monkeybot.core.tools.read_ledger import FileReadLedger
 
     ledger = FileReadLedger()
@@ -3946,7 +3891,6 @@ async def test_no_compaction_means_no_history_compacted_event(tmp_path: Path) ->
 async def test_post_tool_compaction_also_resets_the_ledger_and_adds_the_trailer(
     tmp_path: Path,
 ) -> None:
-    from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
     from monkeybot.core.hooks import HookManager
     from monkeybot.core.runtime.context_budget import ContextBudgeter
     from monkeybot.core.runtime.history_compaction import _append_budgeted_tool_responses
@@ -3957,7 +3901,6 @@ async def test_post_tool_compaction_also_resets_the_ledger_and_adds_the_trailer(
     ledger.record_write("a.py", (2, 2))
     ledger.record_command("make test", 0)
     mgr = HookManager()
-    ReadLedgerCompactionHook().register(mgr)
     hist = FakeHistory(_padded(8))
     prov = FakeProvider([[TextDelta(text=" tool-time summary "), Done()]])
     ctx = _ledger_ctx(tmp_path, ledger)
@@ -3983,8 +3926,6 @@ async def test_post_tool_compaction_also_resets_the_ledger_and_adds_the_trailer(
 
 
 class _SilentErrorProvider:
-    """Raises an exception whose ``str()`` is empty, like ``httpx.ReadTimeout``."""
-
     name = "silent"
     supports_streaming = True
 
@@ -3998,6 +3939,8 @@ class _SilentErrorProvider:
 
 @pytest.mark.asyncio
 async def test_provider_failure_with_empty_message_still_reports_something() -> None:
+    from monkeybot.core.runtime.provider_retry import testing_policy
+
     events = [
         e
         async for e in run(
@@ -4008,6 +3951,7 @@ async def test_provider_failure_with_empty_message_still_reports_something() -> 
             inspectors=[],
             tool_executor=RecordingExecutor(),
             max_turns=2,
+            retry_policy=testing_policy(),
         )
     ]
     errors = [e.error for e in events if type(e).__name__ == "Error"]

@@ -1,5 +1,3 @@
-"""Cold-start gates (1c): import wall time and /health via ASGI (Story 8)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -16,19 +14,15 @@ from httpx import ASGITransport, AsyncClient
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-# OTEL env from observability tests can make a child process block on OTLP export.
-_OTEL_ENV_PREFIXES = ("OTEL_", "MONKEYBOT_OTEL")
-
 
 def _subprocess_env(**overrides: str) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items() if not k.startswith(_OTEL_ENV_PREFIXES)}
+    env = dict(os.environ)
     env["PYTHONNOUSERSITE"] = "1"
     env.update(overrides)
     return env
 
 
 def test_import_gateway_main_under_budget() -> None:
-    """Integrated entry `monkeybot.gateway.main` must import quickly (1c deploy path)."""
     start = time.perf_counter()
     completed = subprocess.run(
         [
@@ -60,7 +54,6 @@ def test_import_gateway_main_under_budget() -> None:
 
 @pytest.mark.asyncio
 async def test_health_under_budget(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """First /health through ASGI stack should stay within the 1c budget."""
     from monkeybot.core.mcp.mcp_client import MCPClient
     from monkeybot.gateway.sse.app import app
     from monkeybot.observability import shutdown_observability

@@ -1,5 +1,3 @@
-"""Inspector enforcing ``writable_paths`` globs when a scoped mode permits narrow file writes."""
-
 from __future__ import annotations
 
 import re
@@ -8,16 +6,16 @@ from pathlib import Path, PurePosixPath
 from monkeybot.core.context import TurnContext
 from monkeybot.core.path_safety import path_contained_under
 from monkeybot.core.tools.inspector import Decision, InspectorToolCall
+from monkeybot.core.tools.path_args import FILE_PATH_ARGS
 from monkeybot.core.tools.scope import matches_writable_path
 
 _WRITABLE_PATH_TOOLS = frozenset({"write_file", "replace_in_file", "apply_patch"})
-_FILE_PATH_ARGS = ("path", "file_path", "file")
 _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 
 def _extract_write_targets(call: InspectorToolCall) -> list[str]:
     if call.name in {"write_file", "replace_in_file"}:
-        for key in _FILE_PATH_ARGS:
+        for key in FILE_PATH_ARGS:
             raw = call.args.get(key)
             if isinstance(raw, str) and raw.strip():
                 return [raw.strip()]
@@ -45,8 +43,6 @@ def _extract_write_targets(call: InspectorToolCall) -> list[str]:
 
 
 class WritablePathsInspector:
-    """Restricts write targets to ``ctx.tool_scope.writable_paths`` when non-empty."""
-
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
         patterns = ctx.tool_scope.writable_paths
         if not patterns:

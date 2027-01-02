@@ -1,10 +1,3 @@
-"""Permission ruleset DSL: last-match-wins allow / ask / deny + session approvals.
-
-Soft preflight layer on top of hard execution constraints (command allowlists +
-sandbox). Patterns use ``fnmatch`` wildcards (``*``, ``?``) against tool name and
-a normalized resource string.
-"""
-
 from __future__ import annotations
 
 import fnmatch
@@ -33,8 +26,6 @@ Effect = Literal["allow", "ask", "deny"]
 
 
 class PermissionConfigError(MonkeybotError):
-    """Invalid or unloadable permissions YAML."""
-
     def __init__(self, path: Path, reason: str) -> None:
         self.path = path
         self.reason = reason
@@ -43,8 +34,6 @@ class PermissionConfigError(MonkeybotError):
 
 @dataclass(frozen=True)
 class PermissionRule:
-    """One ruleset entry. Evaluation is last-match-wins across the ordered list."""
-
     tool: str
     pattern: str
     effect: Effect
@@ -53,14 +42,11 @@ class PermissionRule:
 
 @dataclass(frozen=True)
 class PermissionRuleset:
-    """Loaded permissions config."""
-
     rules: tuple[PermissionRule, ...]
     default: Effect = "allow"
 
 
 def resource_for_call(call: InspectorToolCall) -> str:
-    """Normalize a tool call into a single resource string for pattern matching."""
     if call.name == "run_command":
         try:
             line = norm_run_command_line(call.args)
@@ -81,11 +67,6 @@ def resource_for_call(call: InspectorToolCall) -> str:
     command = call.args.get("command")
     if isinstance(command, str) and command.strip():
         return " ".join(command.strip().split())
-    # Lowest-priority lookups, and scoped to computer_* tool names specifically
-    # (not any tool with a "url"/"app" arg — an MCP tool happening to use one of
-    # those names must not have its resource string silently change underneath
-    # it): computer_open_url / computer_open_app take a url/app arg instead of a
-    # path, and still deserve a readable resource string for permission rules.
     if call.name.startswith("computer_"):
         url = call.args.get("url")
         if isinstance(url, str) and url.strip():
@@ -93,9 +74,6 @@ def resource_for_call(call: InspectorToolCall) -> str:
         app = call.args.get("app")
         if isinstance(app, str) and app.strip():
             return app.strip()
-    # Stable fallback for tool calls with none of the recognized shapes above.
-    # Sort keys so the same logical args produce the same resource string
-    # regardless of dict insertion order (e.g. across provider round-trips).
     return json.dumps(call.args, sort_keys=True, default=str)
 
 
@@ -104,7 +82,6 @@ def _match(rule: PermissionRule, tool: str, resource: str) -> bool:
 
 
 def evaluate(tool: str, resource: str, rules: tuple[PermissionRule, ...]) -> PermissionRule | None:
-    """Return the last matching rule, or ``None`` if nothing matched."""
     matched: PermissionRule | None = None
     for rule in rules:
         if _match(rule, tool, resource):
@@ -113,7 +90,6 @@ def evaluate(tool: str, resource: str, rules: tuple[PermissionRule, ...]) -> Per
 
 
 def load_permissions(path: Path) -> PermissionRuleset:
-    """Load ``permissions.yaml`` (``default`` + ordered ``rules``)."""
     raw_bytes = path.read_bytes()
     try:
         data = yaml.safe_load(raw_bytes)
@@ -168,12 +144,6 @@ def load_permissions(path: Path) -> PermissionRuleset:
 
 @dataclass
 class SessionApprovals:
-    """In-memory session-scoped 'always allow' rememberies (OpenCode ``reply: always``).
-
-    Process-local only (same durability class as ``SessionBus.admission``): not
-    shared across gateway replicas and lost on restart.
-    """
-
     _keys: set[tuple[str, str]] = field(default_factory=set)
 
     def is_allowed(self, tool: str, resource: str) -> bool:
@@ -183,32 +153,13 @@ class SessionApprovals:
         self._keys.add((tool, resource))
 
     def clear(self) -> None:
-        """Drop all remembered approvals.
-
-        Used when a durable rule source backing this session changes underneath
-        it (e.g. the ``computer_*`` approvals overlay is revoked) — the session
-        cache would otherwise keep masking the ruleset until the gateway restarts.
-        """
         self._keys.clear()
 
     def clear_matching(self, predicate: Callable[[str], bool]) -> None:
-        """Drop only remembered approvals whose ``tool`` name satisfies ``predicate``.
-
-        Same purpose as :meth:`clear`, but scoped — a durable rule source that
-        only covers *some* tools (e.g. the ``computer_*`` approvals overlay)
-        must not discard unrelated approvals the user granted this session for
-        other tools when it reloads.
-        """
         self._keys = {(tool, resource) for tool, resource in self._keys if not predicate(tool)}
 
 
 def grant_session_access(ctx: object, *, kind: str | None, resource: str) -> None:
-    """Remember a folder or command the user just approved, for this turn and the session.
-
-    ``Allow once`` and ``Always allow`` both land here. Durable ``Always allow``
-    still goes through :func:`remember_always_approval`. A subagent copies the
-    session sets at spawn, because it has no prompt of its own.
-    """
     if kind == "command":
         turn_name, session_name = "turn_command_grants", "command_grants"
     elif kind == "path":
@@ -225,7 +176,6 @@ def grant_session_access(ctx: object, *, kind: str | None, resource: str) -> Non
     if isinstance(session_grants, set):
         session_grants.add(resource)
     if kind == "path_write":
-        # A folder the user allowed writes in is also readable.
         read_turn = getattr(ctx, "turn_path_grants", None)
         if isinstance(read_turn, set):
             read_turn.add(resource)
@@ -235,7 +185,6 @@ def grant_session_access(ctx: object, *, kind: str | None, resource: str) -> Non
 
 
 def seed_turn_grants(ctx: object, bus: object | None) -> None:
-    """Copy the session's approved folders and commands onto a new turn."""
     if bus is None:
         return
     for turn_name, session_name in (
@@ -257,27 +206,6 @@ def remember_always_approval(
     persist: Callable[..., bool] | None = None,
     grant_kind: str | None = None,
 ) -> None:
-    """Record a session "always allow" approval on ``bus.session_approvals`` if present.
-
-    Shared by the text (``tool_dispatch.py``) and realtime (``realtime_loop.py``) HITL
-    confirm paths so the ``payload.get("always")`` handling isn't duplicated across both.
-    No-op when ``bus`` is ``None`` or has no ``session_approvals`` attribute.
-
-    ``persist``, when given, is called with ``(tool, resource)`` and, when
-    ``grant_kind`` is set, ``(tool, resource, grant_kind)``. It decides whether
-    this approval should be remembered **at all** — not just durably. Returning
-    ``False`` skips the in-memory ``session_approvals.remember`` too, not only the
-    durable write: a caller that must refuse a durable rule for some ``(tool,
-    resource)`` (e.g. the ``computer_*`` tools' mutating tools — see
-    ``computer/permissions.py``, whose resource is derived from a *source* path
-    only, so an in-session-only remember would just as wrongly let it act on any
-    destination for the rest of the session) needs that same refusal to hold for
-    the session cache, or the durable exclusion accomplishes nothing. A caller
-    that only ever wants durability (never a broader veto) should simply always
-    return ``True`` after writing. An exception from ``persist`` also skips the
-    remember (fail closed — the user is asked again next time; safer than
-    silently granting a standing approval a broken hook couldn't actually persist).
-    """
     should_remember = True
     if persist is not None:
         try:
@@ -310,18 +238,6 @@ def _decision_from_effect(effect: Effect, message: str | None) -> Decision:
 
 
 class PermissionInspector:
-    """``ToolInspector`` that evaluates a last-match-wins permission ruleset.
-
-    Session approvals (when present on ``ctx.sse_bus.session_approvals``) short-circuit
-    to allow before ruleset evaluation.
-
-    ``allow_ask`` controls whether an ``ask`` effect may prompt interactively
-    (``confirm``, the default) or must resolve deterministically. Set
-    ``allow_ask=False`` for non-interactive callers (e.g. subagents) that have
-    no session to prompt: ``ask`` is then treated as ``deny`` rather than
-    surfacing a confirmation that can never be answered.
-    """
-
     def __init__(self, ruleset: PermissionRuleset, *, allow_ask: bool = True) -> None:
         self._ruleset = ruleset
         self._allow_ask = allow_ask
@@ -362,13 +278,6 @@ class PermissionInspector:
 def try_load_permission_inspector(
     path: Path, *, allow_ask: bool = True
 ) -> PermissionInspector | None:
-    """Load ``permissions.yaml`` into an inspector, or ``None`` if missing/invalid.
-
-    Missing file → ``None`` (logged at info). Invalid YAML → ``None`` (logged at
-    exception). Soft ruleset is fail-open; hard allowlists/sandbox still apply.
-    ``allow_ask`` is forwarded to :class:`PermissionInspector` (set ``False`` for
-    non-interactive callers such as subagents; ``ask`` then resolves to ``deny``).
-    """
     try:
         ruleset = load_permissions(path)
     except FileNotFoundError:

@@ -11,6 +11,7 @@ glob_failed
 hunk_not_found
 incomplete_scan
 internal
+invalid_char_offset
 invalid_context
 invalid_cwd
 invalid_file_glob

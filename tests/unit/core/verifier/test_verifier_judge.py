@@ -1,5 +1,3 @@
-"""JudgeWorker rate limits, spend units, and fail-open worker loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -179,7 +177,6 @@ async def test_handle_error_does_not_kill_worker() -> None:
 
 @pytest.mark.asyncio
 async def test_rate_limit_holds_while_a_judge_call_is_in_flight() -> None:
-    """A slow port must not let every in-flight turn past max_verdicts_per_message."""
     mailbox = _mailbox()
     port = _SlowPort(delay_s=0.2)
     worker = JudgeWorker(
@@ -359,6 +356,21 @@ async def test_signal_judge_shares_tracker_status_confidence() -> None:
     assert stuck.confidence == 0.9
 
 
+def test_judge_worker_warns_when_model_set_with_signal_judge(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    with caplog.at_level("WARNING", logger="monkeybot.core.verifier.judge"):
+        worker = JudgeWorker(
+            _mailbox(),
+            SignalJudge(),
+            ledger_fn=lambda: None,
+            config=VerifierJudgeConfig(enabled=True, model="custom-judge"),
+        )
+    worker.close()
+    assert "verifier.judge.model is ignored by SignalJudge" in caplog.text
+    assert "custom-judge" in caplog.text
+
+
 class _ScriptedProvider:
     def __init__(
         self, text: str, *, hang_s: float = 0.0, usage: tuple[int, int] | None = None
@@ -517,6 +529,32 @@ async def test_worker_uses_snapshotted_provider_after_session_reset() -> None:
     assert second.models == ["model-b"]
     assert fallback.models == []
     worker.close()
+
+
+@pytest.mark.asyncio
+async def test_provider_judge_can_prefer_injected_provider() -> None:
+    injected = _ScriptedProvider(_ON_TRACK)
+    session_provider = _ScriptedProvider(_ON_TRACK)
+    judge = ProviderJudge(
+        injected,
+        model=lambda session="": session or "pinned",
+        prefer_injected_provider=True,
+    )
+    verdict = await judge.verify(
+        None,
+        EvidenceBundle(
+            "t-a",
+            "r-a",
+            1,
+            ("constraint_touch",),
+            model="model-a",
+            provider=session_provider,
+        ),
+    )
+    assert verdict is not None
+    assert verdict.status == "on_track"
+    assert injected.models == ["model-a"]
+    assert session_provider.models == []
 
 
 def test_parse_judge_verdict_accepts_fenced_json() -> None:

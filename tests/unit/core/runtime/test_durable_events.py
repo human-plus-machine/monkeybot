@@ -1,5 +1,3 @@
-"""Tests for durable vs live-only event taxonomy (P4.3)."""
-
 from __future__ import annotations
 
 import json

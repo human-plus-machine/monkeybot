@@ -1,5 +1,3 @@
-"""Per-turn token and cost data types."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -12,8 +10,6 @@ UsageGranularity = Literal["hour", "day", "week"]
 
 @dataclass
 class Usage:
-    """Aggregated usage for one model turn."""
-
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
@@ -30,7 +26,6 @@ class Usage:
 
 
 def usage_from_totals(t: UsageTotals) -> Usage:
-    """Build a :class:`Usage` row from :class:`~monkeybot.core.runtime.events.UsageTotals` (e.g. ``TurnComplete.usage``)."""
     return Usage(
         input_tokens=t.input_tokens,
         output_tokens=t.output_tokens,
@@ -45,8 +40,6 @@ def usage_from_totals(t: UsageTotals) -> Usage:
 
 @dataclass(frozen=True)
 class UsageSummary:
-    """Aggregated totals returned by a usage store's ``summary`` method."""
-
     turns: int
     input_tokens: int
     output_tokens: int
@@ -62,8 +55,6 @@ class UsageSummary:
 
 @dataclass(frozen=True)
 class UsageBucket:
-    """One grouped slice of usage (by model name or UTC calendar day)."""
-
     key: str
     turns: int
     input_tokens: int
@@ -73,8 +64,6 @@ class UsageBucket:
 
 @dataclass(frozen=True)
 class UsageSeriesPoint:
-    """One (time bucket, model) cell for the stacked-area usage chart."""
-
     bucket: str
     model: str
     turns: int
@@ -85,8 +74,6 @@ class UsageSeriesPoint:
 
 @dataclass(frozen=True)
 class UsageBreakdown:
-    """Per-model, per-day, and bucket×model aggregates for the usage dashboard."""
-
     by_model: list[UsageBucket]
     by_day: list[UsageBucket]
     by_bucket_model: list[UsageSeriesPoint] = field(default_factory=list)

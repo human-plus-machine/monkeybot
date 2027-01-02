@@ -1,5 +1,3 @@
-"""MemPalace adapter: in-process wake-up / recall / drawer upsert behind a port."""
-
 from __future__ import annotations
 
 import logging
@@ -14,6 +12,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Protocol
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.memory.ids import utc_now_iso
 from monkeybot.core.memory.ingest import is_synthetic_wake_text
 from monkeybot.core.memory.observability import log_event
@@ -79,12 +78,10 @@ class PalacePort(Protocol):
     def acquire_write_lock(self) -> AbstractContextManager[None]: ...
 
 
-class MemoryDependencyError(RuntimeError):
-    """Raised when MemPalace-backed memory is enabled without ``monkeybot[memory]``."""
+class MemoryDependencyError(RuntimeError): ...
 
 
 def mempalace_available() -> bool:
-    """Whether the optional MemPalace runtime is installed."""
     try:
         return find_spec("mempalace") is not None
     except (ImportError, ValueError):
@@ -108,7 +105,6 @@ def palace_path_from_uri(memory_uri: str) -> Path:
 
 @contextmanager
 def palace_volume_lock(palace_path: Path) -> Iterator[None]:
-    """Serialize palace mutations using a POSIX flock on the palace volume."""
     import fcntl
 
     palace_path.mkdir(parents=True, exist_ok=True)
@@ -135,12 +131,6 @@ def _write_palace_id(path: Path, token: str, *, exclusive: bool) -> None:
 
 
 def palace_instance_id(palace_path: Path) -> str:
-    """Stable id for this palace directory (shared volume ⇒ same id).
-
-    Reads ``.palace_id`` without the volume lock. The flock is taken only on the
-    create path so constructing a subsystem does not stall behind an in-flight
-    embedding upsert.
-    """
     path = palace_path / PALACE_ID_FILE
     if path.is_file():
         got = path.read_text(encoding="utf-8").strip()
@@ -164,7 +154,6 @@ def palace_instance_id(palace_path: Path) -> str:
 
 
 def palace_path_is_ephemeral(palace_path: Path) -> bool:
-    """True when the palace lives under the process temp directory."""
     resolved = Path(palace_path).expanduser().resolve()
     tmp = Path(tempfile.gettempdir()).resolve()
     try:
@@ -194,8 +183,6 @@ def _stringify_meta(meta: dict[str, Any] | None) -> dict[str, str]:
 
 
 class MemPalaceAdapter:
-    """Production adapter over MemPalace's Python API and per-palace writer lock."""
-
     def __init__(
         self,
         palace_path: Path,
@@ -263,14 +250,13 @@ class MemPalaceAdapter:
 
     @contextmanager
     def acquire_write_lock(self) -> Iterator[None]:
-        # MemPalace 3.11 exec()s these into mempalace.palace at import, so mypy cannot see them.
-        from mempalace.palace import mine_palace_lock  # type: ignore[attr-defined]
+        from mempalace.palace import mine_palace_lock
 
         with palace_volume_lock(self.palace_path), mine_palace_lock(str(self.palace_path)):
             yield
 
     def _collection(self, *, create: bool = True) -> Any:
-        from mempalace.palace import get_collection  # type: ignore[attr-defined]
+        from mempalace.palace import get_collection
 
         return get_collection(str(self.palace_path), create=create)
 
@@ -346,7 +332,6 @@ class MemPalaceAdapter:
             clauses.append({"thread_id": thread_id})
         where: dict[str, Any] = {"$and": clauses}
         try:
-            # Fetch metadata only, sort by durable recency, then load the newest N.
             meta_result = col.get(where=where, include=["metadatas"])
         except Exception as exc:
             logger.warning("mempalace recall failed: %r", exc)
@@ -433,7 +418,6 @@ class MemPalaceAdapter:
 
 
 def drawer_visible_to_thread(metadata: dict[str, str], thread_id: str | None) -> bool:
-    """A drawer with no chat id stays. A different chat's drawer drops when scoped."""
     if not thread_id:
         return True
     owner = (metadata.get("thread_id") or "").strip()
@@ -447,7 +431,6 @@ def format_thread_wake_up(
     wing: str | None,
     thread_id: str,
 ) -> str:
-    """Identity plus this chat's drawers. Other chats' lines are omitted."""
     selected = [
         drawer
         for drawer in drawers
@@ -470,7 +453,6 @@ def _collapsed(content: str) -> str:
 
 
 def _wake_up_snippet(content: str) -> str:
-    """The text a wake-up bullet shows for one drawer."""
     snippet = _collapsed(content)
     if len(snippet) <= WAKE_UP_SNIPPET_CHARS:
         return snippet
@@ -479,7 +461,6 @@ def _wake_up_snippet(content: str) -> str:
 
 
 def _wake_snippets(wake_lines: Sequence[str]) -> list[str]:
-    """Snippets from both wake-up bullet shapes. Other lines are ignored."""
     snippets: list[str] = []
     for line in wake_lines:
         thread = _THREAD_WAKE_BULLET.match(line)
@@ -511,11 +492,6 @@ def _wake_shows(content: str, snippets: Sequence[str]) -> bool:
 def drawers_not_in_wake_up(
     drawers: list[DrawerRecord], wake_lines: Sequence[str]
 ) -> list[DrawerRecord]:
-    """Drop recall drawers whose text the wake-up block already shows.
-
-    A miss leaves the drawer in place. A drawer is dropped in error only when
-    its opening characters match a different drawer the wake-up shows.
-    """
     snippets = _wake_snippets(wake_lines)
     if not snippets:
         return list(drawers)
@@ -536,7 +512,6 @@ def _strip_synthetic_wake_bullets(wake_text: str) -> str:
 
 
 def format_recall_lines(drawers: list[DrawerRecord], *, max_chars: int = L2_MAX_CHARS) -> list[str]:
-    """Bounded L2 lines, newest first. Caller already sorted."""
     lines: list[str] = []
     used = 0
     for drawer in drawers[:L2_MAX_DRAWERS]:
@@ -563,8 +538,6 @@ def create_palace(
     backend: str | None = None,
     embedding_model: str | None = None,
 ) -> PalacePort:
-    from monkeybot.core.config.snapshot import current_env
-
     path = palace_path_from_uri(memory_uri)
     be = (backend or current_env("MEMPALACE_BACKEND") or DEFAULT_BACKEND).strip()
     model = (

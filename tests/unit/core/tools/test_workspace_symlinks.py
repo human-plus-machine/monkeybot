@@ -1,5 +1,3 @@
-"""Workspace and trusted-skills symlinks must not escape their roots."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -68,11 +66,6 @@ def test_reject_parent_escape(tmp_path: Path) -> None:
 
 
 def test_artifacts_symlink_writes_when_mounted_root_declared(tmp_path: Path) -> None:
-    """``artifacts/`` under the workspace is a legitimate symlink to a sibling
-    mount (see monkeyapp's ``ensureArtifactsLayout``), not an escape attempt —
-    a write should succeed once the real mount is declared via
-    ``artifacts_root``, mirroring the existing ``skills_root`` special-case.
-    """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     artifacts = tmp_path / "artifacts"
@@ -90,9 +83,6 @@ def test_artifacts_symlink_writes_when_mounted_root_declared(tmp_path: Path) -> 
 
 
 def test_artifacts_symlink_still_rejected_without_declared_root(tmp_path: Path) -> None:
-    """Without ``artifacts_root`` (older/other callers), a symlinked ``artifacts/``
-    still correctly escapes — this fix must not weaken the default-deny behavior.
-    """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     artifacts = tmp_path / "artifacts"
@@ -106,9 +96,6 @@ def test_artifacts_symlink_still_rejected_without_declared_root(tmp_path: Path) 
 
 
 def test_expect_files_accepts_artifacts_path_when_mounted_root_declared(tmp_path: Path) -> None:
-    """The ``task`` tool's ``expect_files`` preflight reuses the same resolver —
-    it must accept ``artifacts/...`` too, not just ``write_file``.
-    """
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     artifacts = tmp_path / "artifacts"

@@ -1,19 +1,3 @@
-"""Durable "Always allow" store for ``computer_*`` tools.
-
-``permissions.yaml`` is intentionally not touched by this feature: it is a
-comment-heavy file the user hand-edits in the app's Advanced settings (a whole-
-file textarea, saved wholesale), and a PyYAML round-trip would silently destroy
-comments/formatting on the first "Always allow" click. This module owns a
-separate, machine-only JSON file instead: ``monkeybot_config/approvals.json``.
-
-Approvals are converted to :class:`~monkeybot.core.tools.permission.PermissionRule`
-objects and layered *after* the built-in ask-baseline and the user's
-``permissions.yaml`` when the ruleset is assembled (see ``computer/permissions.py``),
-so last-match-wins semantics naturally give a remembered approval priority over
-the ask default while still letting a hand-written ``deny`` in ``permissions.yaml``
-win over everything.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -27,10 +11,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-#: Granularity of a durable "Always allow" grant: a specific resource, or the
-#: whole tool. Re-exported as ``computer.AlwaysScope`` — this is the one
-#: canonical definition, kept here since ``approvals.py`` has no dependency on
-#: ``computer/__init__.py`` (avoiding the reverse would risk a cycle).
 Scope = Literal["resource", "tool"]
 
 _LOCK_SUFFIX = ".lock"
@@ -53,21 +33,6 @@ def _lock_path(path: Path) -> Path:
 
 @contextlib.contextmanager
 def _file_lock(path: Path) -> Iterator[None]:
-    """Cross-process mutual exclusion around ``path``, via exclusive-create on
-    the sibling ``.lock`` file rather than ``fcntl.flock``.
-
-    This file is also written by monkeyapp's Electron main process on a revoke
-    (``electron/main/agent-approvals.ts::withApprovalsLock``), and Node has no
-    ``flock`` binding. ``flock`` and an exclusive-create lockfile are different
-    primitives that do not exclude each other — a Python holder of an flock
-    would not be visible to, or block, a Node process doing
-    create-if-absent on the same path. For the lock to mean anything across
-    that boundary both sides have to implement the *same* protocol against
-    the *same* path, so this uses exclusive-create + stale-reclaim, matching
-    the Electron side exactly. Reads/writes here are a few KB and take well
-    under a second, so a lock file older than ``_LOCK_STALE_S`` is treated as
-    abandoned (a crashed holder) rather than waited on.
-    """
     lock_path = _lock_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + _LOCK_TIMEOUT_S
@@ -160,33 +125,7 @@ def add_approval(path: Path, *, tool: str, resource: str, scope: Scope, created_
         _write_atomic(path, records)
 
 
-def remove_approval(path: Path, *, tool: str, resource: str) -> bool:
-    """Delete a stored approval matching ``(tool, resource)`` exactly. Returns
-    whether a record was actually removed.
-
-    No production Python caller: revoking a rule from monkeyapp's Settings ->
-    Permissions UI reads and rewrites ``approvals.json`` directly in TypeScript
-    against the same file/lock format (see ``electron/main/agent-approvals.ts``),
-    rather than shelling out to this module. Kept here — and exercised by
-    ``tests/computer/test_approvals.py`` — as the reference implementation of
-    that format and for any future in-process (e.g. CLI) caller.
-    """
-    with _file_lock(path):
-        records = load_approvals(path)
-        remaining = [r for r in records if not (r.tool == tool and r.resource == resource)]
-        if len(remaining) == len(records):
-            return False
-        _write_atomic(path, remaining)
-        return True
-
-
 def to_permission_rules(records: list[ApprovalRecord]) -> list[tuple[str, str, str]]:
-    """Convert records to ``(tool, pattern, effect)`` triples for the ruleset.
-
-    ``resource`` is a literal value, not a wildcard the user typed — it must be
-    escaped with :func:`glob.escape` before use as an ``fnmatch`` pattern, or a
-    filename containing ``*``/``?``/``[`` would silently over-match other files.
-    """
     triples: list[tuple[str, str, str]] = []
     for r in records:
         pattern = "*" if r.scope == "tool" else glob.escape(r.resource)

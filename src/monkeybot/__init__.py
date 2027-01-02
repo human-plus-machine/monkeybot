@@ -1,5 +1,3 @@
-"""monkeybot — thin owned agent harness."""
-
 from importlib.metadata import PackageNotFoundError, version
 
 try:

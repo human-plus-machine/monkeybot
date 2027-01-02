@@ -1,5 +1,3 @@
-"""The yielding size pass matches the sync one, and does not hold the loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -85,7 +83,6 @@ async def test_known_bytes_trims_the_same_list() -> None:
 async def test_sliced_size_does_not_stall_the_event_loop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Eight slow messages yield between them, so no gap reaches their sum."""
     real = request_budget._message_bytes
     current_msg = [0]
 

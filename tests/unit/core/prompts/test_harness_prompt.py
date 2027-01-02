@@ -1,5 +1,3 @@
-"""Tests for the runtime harness prompt fragment."""
-
 import pytest
 
 from monkeybot.core.prompts.harness_prompt import (
@@ -49,8 +47,6 @@ def test_harness_is_protocol_not_tool_catalog() -> None:
     assert "compacted mid-task" in out
     assert '{"tool_calls":' not in out
     assert "Path rule" in out
-    # Compact: protocol + paths, not the old ~15k tool manual.
-    # The batch-reads sentence is one protocol rule, not a tool catalog.
     assert len(out) < 6500
 
 
@@ -141,7 +137,6 @@ def test_harness_emission_style_block_when_enabled_without_task() -> None:
     out = harness_fixed_context(include_task_tool=False, emission_style=True)
     assert "### Emission style (terse)" in out
     assert "Volume is cost" in out
-    # Lever 3 agent-to-agent block is gated on the task tool.
     assert "### Subagent handoffs (dense)" not in out
 
 

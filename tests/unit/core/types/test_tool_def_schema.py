@@ -1,5 +1,3 @@
-"""Tests for ToolDef model-facing schema serialization."""
-
 from __future__ import annotations
 
 from monkeybot.core.types.types_tools import ToolDef

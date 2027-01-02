@@ -1,5 +1,3 @@
-"""Google Cloud Storage :class:`WorkspaceStorage` (``google-cloud-storage``)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +11,6 @@ _log = logging.getLogger(__name__)
 
 
 class GCSWorkspaceStorage:
-    """Object-prefix layout: ``gs://bucket/{prefix}/{path}``."""
-
     def __init__(self, bucket: str, prefix: str = "") -> None:
         from google.cloud.storage import Client
 
@@ -141,6 +137,11 @@ class GCSWorkspaceStorage:
             "gcs gc_prefix: skipped — configure object lifecycle rules on the bucket for prefix cleanup"
         )
         return {"scanned": 0, "deleted": 0, "errors": 0}
+
+    async def aclose(self) -> None:
+        closer = getattr(self._client, "close", None)
+        if callable(closer):
+            await asyncio.to_thread(closer)
 
 
 __all__ = ["GCSWorkspaceStorage"]

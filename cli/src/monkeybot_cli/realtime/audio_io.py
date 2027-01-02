@@ -1,9 +1,3 @@
-"""Audio input/output helpers for the realtime CLI.
-
-PyAudio is an optional dependency. If it is not installed, the CLI falls back to
-text-only mode. The `pyaudio` package requires PortAudio system libraries.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -22,13 +16,10 @@ except ImportError:
     _HAS_PYAUDIO = False
 
 
-class AudioIOError(Exception):
-    """Audio hardware or PyAudio configuration problem."""
+class AudioIOError(Exception): ...
 
 
 class AudioRecorder:
-    """Blocking microphone recorder. Run in a thread for async use."""
-
     def __init__(
         self,
         sample_rate: int = 24000,
@@ -71,7 +62,6 @@ class AudioRecorder:
             raise AudioIOError(f"Microphone read failed: {exc}") from exc
 
     def chunk_peak_db(self, chunk: bytes) -> float:
-        """Return approximate peak level of a PCM s16le chunk in dBFS."""
         import math
         import struct
 
@@ -81,7 +71,6 @@ class AudioRecorder:
         if count == 0:
             return -96.0
         peak = 0
-        # Unpack every 16-bit sample and find max absolute value.
         for i in range(0, len(chunk) - 1, 2):
             sample = struct.unpack("<h", chunk[i : i + 2])[0]
             abs_sample = abs(sample)
@@ -106,8 +95,6 @@ class AudioRecorder:
 
 
 class AudioPlayer:
-    """Blocking speaker output. Run in a thread for async use."""
-
     def __init__(
         self,
         sample_rate: int = 24000,

@@ -1,10 +1,3 @@
-"""P2-04 gateway cases the scripted YAML driver cannot assert.
-
-The driver posts one ``/reply`` per message and can reconnect SSE. These tests
-drive the other routes on the in-process app. Assertions match the catalog
-rows; a product disagreement is left failing.
-"""
-
 from __future__ import annotations
 
 import json
@@ -169,7 +162,6 @@ _SEND_NOW = """\
 
 
 def _rewrite_config(gateway: GatewaySession, mutate: Any) -> None:
-    """Change the on-disk config the reload route rebuilds. Env patches do not."""
     path = gateway.agent_root / "monkeybot_config" / "monkeybot.yaml"
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(document, dict):
@@ -245,8 +237,6 @@ def _paired(rows: list[Any]) -> None:
 
 
 class _RecordingProvider:
-    """Record the ``model`` argument of each ``stream`` call."""
-
     def __init__(self, inner: Any) -> None:
         self._inner = inner
         self.models: list[str] = []
@@ -288,7 +278,6 @@ async def _answer(gateway: GatewaySession, session_id: str, call_id: str, answer
 
 @pytest.mark.case("T2-GW-03")
 async def test_setup_failure_releases_lock_and_keeps_prompt() -> None:
-    """Empty AGENT.md is a setup failure after the thread id exists."""
     async with open_gateway(script=_HELLO) as gateway:
         await gateway.create_session("s-03")
         agent_md = gateway.agent_root / "monkeybot_config" / "AGENT.md"
@@ -501,7 +490,6 @@ async def test_queue_starts_promotes_and_drops() -> None:
 
 @pytest.mark.case("T2-GW-23")
 async def test_send_now_preempts_hanging_provider() -> None:
-    """Promote while the provider is blocked injects before the turn ends."""
     async with open_gateway(script=_SEND_NOW) as gateway:
         await gateway.create_session("s-23")
         async with listening(gateway, "s-23") as reader:
@@ -550,7 +538,6 @@ async def test_ask_user_resumes_and_rejects_empty_answer() -> None:
 
 @pytest.mark.case("T2-GW-13")
 async def test_elicitation_and_frontend_tool_round_trips() -> None:
-    """SSE routes resolve the events the realtime loop publishes on this bus."""
     async with open_gateway(script=_HELLO) as gateway:
         await gateway.create_session("s-13")
         bus = gateway.app.state.registry.get("s-13")
@@ -970,10 +957,8 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
         )
         assert bad_type.status_code == 415
         assert error_code(bad_type) == "UNSUPPORTED_MEDIA_TYPE"
-        # A rejected /reply keeps the turn lock, so each body error uses its own session.
         body_errors = (
             (
-                "s-inline",
                 {
                     "request_id": "r-inline",
                     "content": [{"type": "image", "mimeType": "image/png", "data": "aaaa"}],
@@ -982,7 +967,6 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
                 "INLINE_ATTACHMENT_NOT_ALLOWED",
             ),
             (
-                "s-both",
                 {
                     "request_id": "r-both",
                     "message": "hi",
@@ -992,7 +976,6 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
                 "AMBIGUOUS_REPLY_BODY",
             ),
             (
-                "s-missing",
                 {
                     "request_id": "r-missing",
                     "content": [
@@ -1007,11 +990,17 @@ async def test_upload_limits_and_reply_attachment_errors() -> None:
                 "ATTACHMENT_NOT_FOUND",
             ),
         )
-        for session_id, body, status, code in body_errors:
-            await gateway.create_session(session_id)
-            response = await gateway.client.post(f"/sessions/{session_id}/reply", json=body)
+        for body, status, code in body_errors:
+            response = await gateway.client.post("/sessions/s-lim/reply", json=body)
             assert response.status_code == status
             assert error_code(response) == code
+        async with listening(gateway, "s-lim") as reader:
+            await reader.until("ActiveRequests")
+            ok_reply = await gateway.post_reply("s-lim", "r-after-errors", "hello")
+            assert ok_reply.status_code == 200, ok_reply.text[:300]
+            frames = await reader.until("TurnComplete")
+            assert frames[-1]["type"] == "TurnComplete"
+            await wait_turn(gateway, "s-lim")
 
 
 @pytest.mark.case("T2-SCHED-G1")
@@ -1244,8 +1233,6 @@ async def test_reload_hot_model_name_reaches_every_session() -> None:
 
 @pytest.mark.case("T2-CFG-G2")
 async def test_reload_db_url_is_restart_required_and_backend_stays() -> None:
-    # DB_URL in the process environment wins over paths.db_url, so this case
-    # leaves it unset and changes the file value that is actually in force.
     async with open_gateway(
         script=_HELLO,
         config={"paths": {"db_url": "sqlite:///data/monkeybot.db"}},
@@ -1415,7 +1402,6 @@ def _script(turns: list[list[dict[str, Any]]]) -> str:
 
 @pytest.mark.case("T2-SUB-15")
 async def test_background_task_inherits_session_folder_grant() -> None:
-    """A folder approved on an earlier turn is already granted to a later background child."""
     home = Path(tempfile.mkdtemp(prefix="mb-grant-home-"))
     docs = home / "docs"
     docs.mkdir()
@@ -1448,6 +1434,7 @@ async def test_background_task_inherits_session_folder_grant() -> None:
     env = {
         "HOME": str(home),
         "MONKEYBOT_SUBAGENT_SCRIPT": str(_WORKER),
+        "MONKEYBOT_SUBAGENT_TAPE": "sleep:0.2",
     }
     async with open_gateway(script=script, env=env) as gateway:
         await gateway.create_session("s-grant")
@@ -1476,7 +1463,6 @@ async def test_background_task_inherits_session_folder_grant() -> None:
 
 @pytest.mark.case("T2-SUB-16")
 async def test_background_finish_wakes_parent_after_a_later_question() -> None:
-    """A user question is answered while a background child runs, then its finish starts a parent turn."""
     script = _script(
         [
             [
@@ -1493,7 +1479,10 @@ async def test_background_finish_wakes_parent_after_a_later_question() -> None:
             [{"type": "text", "text": "The background task finished."}, {"type": "done"}],
         ]
     )
-    env = {"MONKEYBOT_SUBAGENT_SCRIPT": str(_WORKER)}
+    env = {
+        "MONKEYBOT_SUBAGENT_SCRIPT": str(_WORKER),
+        "MONKEYBOT_SUBAGENT_TAPE": "sleep:1.2",
+    }
     async with open_gateway(script=script, env=env) as gateway:
         await gateway.create_session("s-wake")
         async with listening(gateway, "s-wake") as reader:
@@ -1562,7 +1551,6 @@ def _todos_mirror(agent_root: Path, session_id: str) -> dict[str, Any]:
 
 @pytest.mark.case("T2-GW-24")
 async def test_delete_todos_clears_finished_list_and_keeps_ids() -> None:
-    """DELETE /sessions/{id}/todos drops a finished list and does not reuse its ids."""
     async with open_gateway(script=_TODO_DISMISS) as gateway:
         await gateway.create_session("s-todos")
         async with listening(gateway, "s-todos") as reader:
@@ -1618,7 +1606,6 @@ _MODE_SWITCH_SCRIPT = """\
 
 @pytest.mark.case("T2-GW-25")
 async def test_mid_session_mode_switch_preserves_thread_and_ledger() -> None:
-    """Switch plan -> agent mid-session via PUT /mode preserving history and FileReadLedger."""
     config: dict[str, Any] = {
         "subagents": {
             "personas": [
@@ -1721,7 +1708,6 @@ _PLAN_WORKFLOW_SCRIPT = """\
 
 @pytest.mark.case("T2-GW-26")
 async def test_workspace_plan_carve_out_and_start_work_command_flow() -> None:
-    """Plan mode writes inside writable_paths, denies elsewhere; /start-work switches mode & injects volatile summary."""
     config: dict[str, Any] = {
         "modes": {
             "default": "plan",
@@ -1823,7 +1809,6 @@ async def test_workspace_plan_carve_out_and_start_work_command_flow() -> None:
             assert results2["src_write_ok"]["error"] is None
             assert src_file.read_text(encoding="utf-8") == "ready = True\n"
 
-        # Active plan summary must sit in volatile "## Runtime notes" tail (not static prefix)
         last_call = recorded_provider_calls[-1]
         system_text = "\n".join(text for role, text in last_call if role == "system")
         assert "Active plan:" not in system_text
@@ -2024,7 +2009,6 @@ def _child_envelope(gateway: GatewaySession) -> dict[str, Any]:
 
 @pytest.mark.case("T2-GW-27")
 async def test_coding_pack_plan_then_execute() -> None:
-    """Coding-pack /plan delegates to a read-only explorer; /start edits, reviews, and verifies."""
     repo = Path(__file__).resolve().parents[3]
     script = repo / "testkit" / "subagent_worker.py"
     allowlist = (
@@ -2035,6 +2019,7 @@ async def test_coding_pack_plan_then_execute() -> None:
         config=_CODING_PACK_CONFIG,
         env={
             "MONKEYBOT_SUBAGENT_SCRIPT": str(script),
+            "MONKEYBOT_SUBAGENT_TAPE": "echo",
             "COMMAND_ALLOWLIST_CONFIG": str(allowlist),
         },
     ) as gateway:

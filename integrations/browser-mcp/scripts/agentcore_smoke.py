@@ -1,12 +1,4 @@
 #!/usr/bin/env python3
-"""Manual smoke test for the AgentCore browser backend. Not part of pytest.
-
-Requires AWS SSO/credentials already configured (e.g. ``aws sso login``) and
-the ``agentcore`` extra installed (``uv sync --extra agentcore --dev``).
-
-Usage:
-    AWS_PROFILE=... AWS_REGION=us-east-1 uv run python scripts/agentcore_smoke.py
-"""
 
 from __future__ import annotations
 

@@ -1,5 +1,3 @@
-"""Token-budgeted head/middle/tail splits for history compaction."""
-
 from __future__ import annotations
 
 from monkeybot.core.attachments.text import render_attachment_descriptor_text
@@ -49,7 +47,6 @@ def test_split_requires_room_for_middle() -> None:
 
 
 def test_split_summarizes_a_huge_response_behind_a_newer_row_with_its_request() -> None:
-    """A response that does not fit is summarized, and its request goes with it."""
     older = _msgs(6, chars=400)
     request = Message(
         role="assistant",
@@ -75,7 +72,6 @@ def test_split_summarizes_a_huge_response_behind_a_newer_row_with_its_request() 
 
 
 def test_split_keeps_the_request_when_the_tail_also_holds_an_orphan_result() -> None:
-    """An unpaired result later in the tail must not drop the request at the cut."""
     older = _msgs(6, chars=400)
     request = Message(
         role="assistant",
@@ -111,7 +107,6 @@ def test_split_keeps_the_request_when_the_tail_also_holds_an_orphan_result() -> 
 
 
 def test_split_keeps_the_request_when_the_cut_splits_its_assistant_turn() -> None:
-    """Two adjacent assistant rows are one turn, so a cut between them keeps the request."""
     older = _msgs(6, chars=400)
     request = Message(
         role="assistant",
@@ -134,7 +129,6 @@ def test_split_keeps_the_request_when_the_cut_splits_its_assistant_turn() -> Non
 
 
 def test_split_keeps_a_split_turn_request_when_the_tail_also_holds_an_orphan() -> None:
-    """An orphan later in the tail must not drop a request whose turn is split by the cut."""
     older = _msgs(6, chars=400)
     request = Message(
         role="assistant",
@@ -162,7 +156,6 @@ def test_split_keeps_a_split_turn_request_when_the_tail_also_holds_an_orphan() -
 
 
 def test_split_does_not_extend_the_tail_when_the_pair_is_already_inside_it() -> None:
-    """A pair behind the tail's leading assistant row does not pull older rows back."""
     head_row = Message(role="user", content=[Text(text="goal")])
     bulky = _msgs(7, chars=4000)
     preface = Message(role="assistant", content=[Text(text="preface")])
@@ -183,7 +176,6 @@ def test_split_does_not_extend_the_tail_when_the_pair_is_already_inside_it() -> 
 
 
 def test_split_does_not_pull_an_already_answered_request_into_the_tail() -> None:
-    """A repeated result id matches the turn at the cut, not the original request."""
     head_row = Message(role="user", content=[Text(text="goal")])
     old_request = Message(
         role="assistant",
@@ -208,7 +200,6 @@ def test_split_does_not_pull_an_already_answered_request_into_the_tail() -> None
 
 
 def test_split_keeps_the_request_across_a_ui_row_at_the_cut() -> None:
-    """A UI-only row between a request and its result does not hide the pair."""
     older = _msgs(6, chars=400)
     request = Message(
         role="assistant",
@@ -232,7 +223,6 @@ def test_split_keeps_the_request_across_a_ui_row_at_the_cut() -> None:
 
 
 def test_split_leaves_the_tail_unchanged_when_it_opens_on_an_orphan_result() -> None:
-    """An orphan result at the cut has no request in the turn before it."""
     head_row = Message(role="user", content=[Text(text="goal")])
     bulky = _msgs(6, chars=4000)
     orphan = Message(
@@ -307,7 +297,6 @@ def test_larger_window_keeps_more_recent_tail() -> None:
     _, _, small_tail = split_messages_for_compaction(messages, window_tokens=2_000)
     _, _, large_tail = split_messages_for_compaction(messages, window_tokens=200_000)
     assert len(large_tail) >= len(small_tail)
-    # Large window should retain well beyond the old fixed keep of 6.
     assert len(large_tail) > 6
 
 
@@ -316,9 +305,6 @@ def test_tail_stays_within_ratio_budget_when_possible() -> None:
     window = 10_000
     _, _, tail = split_messages_for_compaction(messages, window_tokens=window)
     budget = int(window * SUMMARY_KEEP_TAIL_RATIO)
-    # Dropping the oldest kept tail row should not be required to fit — total may
-    # slightly exceed when the final added row alone is large, but with uniform
-    # small rows we stay at/under budget after the minimum floor.
     used = sum(_estimate_message_tokens(m) for m in tail)
     if len(tail) > SUMMARY_KEEP_TAIL_MIN:
         assert used <= budget + _estimate_message_tokens(tail[0])
@@ -331,13 +317,6 @@ def test_protect_recent_count_tracks_tail() -> None:
 
 
 def test_estimate_ignores_summary_truncation_cap_for_large_tool_results() -> None:
-    """Tail sizing must reflect the real payload, not the LLM-summary text cap.
-
-    ``_summary_line_for_message`` truncates tool-result text to a fixed char
-    limit for building the summarization prompt. Keep-budget sizing must not
-    inherit that cap, or large tool outputs in the tail would be undercounted
-    against ``SUMMARY_KEEP_TAIL_RATIO``.
-    """
     cap = spill_budgets_from_window(200_000).summary_max_chars
     huge_result_chars = cap * 5
     message = Message(
@@ -351,19 +330,10 @@ def test_estimate_ignores_summary_truncation_cap_for_large_tool_results() -> Non
         ],
     )
     tokens = _estimate_message_tokens(message)
-    # A truncation-capped estimate would plateau near cap // 4 tokens; the
-    # real estimate must scale with the untruncated payload well beyond that.
     assert tokens > (cap // 4) * 2
 
 
 def test_estimate_counts_image_thinking_and_file_payloads() -> None:
-    """Thinking and file payloads stay at full length. An image is a fixed estimate.
-
-    A type-name fallback (~5–8 chars) would undercount a long thinking trace or
-    a file against ``SUMMARY_KEEP_TAIL_RATIO``. Counting image base64 the same
-    way sizes one preview as tens of thousands of tokens, so an image is
-    ``IMAGE_TOKEN_ESTIMATE`` whatever its byte length.
-    """
     image_data = "A" * 40_000
     thinking_text = "r" * 20_000
     file_data = "B" * 30_000
@@ -373,14 +343,12 @@ def test_estimate_counts_image_thinking_and_file_payloads() -> None:
             Image(mime_type="image/png", data=image_data),
             Thinking(thinking=thinking_text, signature="sig"),
             File(mime_type="application/pdf", data=file_data),
-            # Thinking is only provider-visible on tool-request assistant rows.
             ToolRequest(id="c1", name="echo", args={}),
         ],
     )
     tokens = _estimate_message_tokens(message)
     text_floor = (len(thinking_text) + len(file_data)) // 4
     assert tokens >= text_floor + IMAGE_TOKEN_ESTIMATE
-    # The image's 40,000 base64 characters are not part of the count.
     assert tokens < text_floor + IMAGE_TOKEN_ESTIMATE + len(image_data) // 4
 
 
@@ -405,7 +373,6 @@ def test_image_estimate_ignores_base64_length() -> None:
 
 
 def test_large_image_stays_in_the_tail() -> None:
-    """A preview-sized image fits the tail. Counting its base64 would push it out."""
     image = _load_file_image("A" * 500_000)
     newest = Message(role="assistant", content=[Text(text="seen")])
     messages = [*_msgs(6, chars=40), image, newest]
@@ -414,7 +381,6 @@ def test_large_image_stays_in_the_tail() -> None:
 
 
 def test_estimate_ignores_completed_reply_thinking_and_ui_blocks() -> None:
-    """Blocks stripped before the provider call must not consume the tail budget."""
     message = Message(
         role="assistant",
         content=[
@@ -507,10 +473,33 @@ def test_protect_recent_count_covers_pinned_rows_in_tail_span() -> None:
     _, _, tail = split_messages_for_compaction(mixed, window_tokens=50_000)
     protected = protect_recent_count(mixed, window_tokens=50_000)
     assert protected >= len(tail)
-    # The protected window is a suffix of the full list and includes the pin.
     window = mixed[-protected:]
     assert pinned in window
     assert all(msg in window for msg in tail)
+
+
+def test_rebuild_matches_head_and_tail_by_row_id_across_distinct_objects() -> None:
+    original = [
+        Message(role="user", content=[Text(text="head")], row_id="r-head"),
+        Message(role="assistant", content=[Text(text="mid-1")], row_id="r-mid-1"),
+        Message(role="user", content=[Text(text="mid-2")], row_id="r-mid-2"),
+        Message(role="assistant", content=[Text(text="tail")], row_id="r-tail"),
+    ]
+    reloaded_original = [
+        Message(role=m.role, content=list(m.content), row_id=m.row_id) for m in original
+    ]
+    summary = Message(role="assistant", content=[Text(text="[Context Summary]: s")])
+
+    rebuilt = rebuild_compacted_history(
+        reloaded_original,
+        head=[original[0]],
+        summary=summary,
+        tail=[original[3]],
+    )
+    assert [m.row_id for m in rebuilt] == ["r-head", None, "r-tail"]
+    assert rebuilt[0] is reloaded_original[0]
+    assert rebuilt[1] is summary
+    assert rebuilt[2] is reloaded_original[3]
 
 
 def test_truncate_history_keeps_pinned_verdicts() -> None:

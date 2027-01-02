@@ -1,5 +1,3 @@
-"""Carry verifier state (goal ledger, progress tracker) across history rewrites."""
-
 from __future__ import annotations
 
 from collections.abc import Collection
@@ -11,8 +9,6 @@ from monkeybot.core.verifier.tracker import ProgressTracker
 
 @dataclass(frozen=True)
 class VerifierRewriteEffects:
-    """``RewriteEffects`` for the gateway's live ledger and tracker (either may be off)."""
-
     ledger: GoalLedger | None
     tracker: ProgressTracker | None
 

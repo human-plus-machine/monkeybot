@@ -1,5 +1,3 @@
-"""Tests for Story 5 pending UI response POST endpoints and bus wait helpers."""
-
 from __future__ import annotations
 
 import asyncio
@@ -234,7 +232,6 @@ async def test_cancel_post_sets_turn_cancel_event_before_abandoning(
     client: AsyncClient,
     registry: SessionRegistry,
 ) -> None:
-    """POST /cancel must set the bound Event in the same sync block as future cancel."""
     cr = await client.post("/sessions", json={})
     sid = cr.json()["session_id"]
     bus = registry.get(sid)
@@ -272,6 +269,67 @@ async def test_cancel_post_ignores_stale_request_id(
     assert r.status_code == 200
     assert bus.cancel_requested_for == "rid-stale"
     assert not cancel_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_waits_for_active_turn_to_release(
+    client: AsyncClient,
+    registry: SessionRegistry,
+) -> None:
+    cr = await client.post("/sessions", json={})
+    sid = cr.json()["session_id"]
+    bus = registry.get(sid)
+    assert bus is not None
+    cancel_event = asyncio.Event()
+    bus.turn_cancel_event = cancel_event
+    bus.current_request_id = "rid-active"
+
+    async def _slow_finish() -> None:
+        await cancel_event.wait()
+        await asyncio.sleep(0.03)
+        bus.current_request_id = None
+
+    bus.active_turn_task = asyncio.create_task(_slow_finish())
+    r = await client.post(
+        f"/sessions/{sid}/cancel",
+        json={"request_id": "rid-active"},
+    )
+    assert r.status_code == 200
+    assert r.json() == {"settled": True}
+    assert bus.current_request_id is None
+    assert bus.active_turn_task.done()
+
+
+@pytest.mark.asyncio
+async def test_cancel_respects_tight_timeout_for_hung_turn(
+    client: AsyncClient,
+    registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MONKEYBOT_CANCEL_WAIT_TIMEOUT_SEC", "0.05")
+    cr = await client.post("/sessions", json={})
+    sid = cr.json()["session_id"]
+    bus = registry.get(sid)
+    assert bus is not None
+    never = asyncio.Event()
+    bus.turn_cancel_event = asyncio.Event()
+    bus.current_request_id = "rid-hung"
+    task = asyncio.create_task(never.wait())
+    bus.active_turn_task = task
+    try:
+        started = asyncio.get_running_loop().time()
+        r = await client.post(
+            f"/sessions/{sid}/cancel",
+            json={"request_id": "rid-hung"},
+        )
+        elapsed = asyncio.get_running_loop().time() - started
+        assert r.status_code == 200
+        assert r.json() == {"settled": False}
+        assert elapsed < 0.5
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
 
 
 @pytest.mark.asyncio

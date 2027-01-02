@@ -1,5 +1,3 @@
-"""Durable memory outbox: row model, SQL helpers, and the store protocol."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,17 +29,32 @@ _PERMANENT_ERROR_CLASSES = frozenset(
     }
 )
 
-# Column order is coupled to OutboxRow and _row_from_sql.
-_OUTBOX_SELECT = """
-        SELECT id, agent_id, thread_id, turn_id, message_id, role, content, workspace_id,
-               wing, room, created_at, status, attempts, next_attempt_at,
-               last_error, traceparent, lease_owner, lease_expires_at, palace_id
-        FROM memory_outbox
-"""
+_OUTBOX_COLUMNS: tuple[str, ...] = (
+    "id",
+    "agent_id",
+    "thread_id",
+    "turn_id",
+    "message_id",
+    "role",
+    "content",
+    "workspace_id",
+    "wing",
+    "room",
+    "created_at",
+    "status",
+    "attempts",
+    "next_attempt_at",
+    "last_error",
+    "traceparent",
+    "lease_owner",
+    "lease_expires_at",
+    "palace_id",
+)
+
+_OUTBOX_SELECT = f"SELECT {', '.join(_OUTBOX_COLUMNS)} FROM memory_outbox"
 
 
-class PermanentMemoryError(ValueError):
-    """Classified as a permanent outbox failure (dead-letter immediately)."""
+class PermanentMemoryError(ValueError): ...
 
 
 @dataclass(frozen=True)
@@ -85,8 +98,6 @@ class OutboxRow:
 
 
 class OutboxStore(Protocol):
-    """Durable outbox used by the memory writer. Implemented per storage backend."""
-
     async def insert_pending(
         self,
         *,
@@ -137,6 +148,8 @@ class OutboxStore(Protocol):
 
     async def dead_depth(self, *, agent_id: str | None = None) -> int: ...
 
+    async def total_count(self) -> int: ...
+
     async def close(self) -> None: ...
 
 
@@ -145,26 +158,27 @@ def is_permanent_error(error_class: str) -> bool:
 
 
 def _row_from_sql(row: Any) -> OutboxRow:
+    by_name = dict(zip(_OUTBOX_COLUMNS, row, strict=True))
     return OutboxRow(
-        id=str(row[0]),
-        agent_id=str(row[1] or ""),
-        thread_id=str(row[2]),
-        turn_id=str(row[3]),
-        message_id=str(row[4]),
-        role=str(row[5]),
-        content=row[6],
-        workspace_id=row[7],
-        wing=str(row[8]),
-        room=str(row[9]),
-        created_at=str(row[10]),
-        status=str(row[11]),
-        attempts=int(row[12] or 0),
-        next_attempt_at=row[13],
-        last_error=row[14],
-        traceparent=row[15],
-        lease_owner=row[16],
-        lease_expires_at=row[17],
-        palace_id=str(row[18] or ""),
+        id=str(by_name["id"]),
+        agent_id=str(by_name["agent_id"] or ""),
+        thread_id=str(by_name["thread_id"]),
+        turn_id=str(by_name["turn_id"]),
+        message_id=str(by_name["message_id"]),
+        role=str(by_name["role"]),
+        content=by_name["content"],
+        workspace_id=by_name["workspace_id"],
+        wing=str(by_name["wing"]),
+        room=str(by_name["room"]),
+        created_at=str(by_name["created_at"]),
+        status=str(by_name["status"]),
+        attempts=int(by_name["attempts"] or 0),
+        next_attempt_at=by_name["next_attempt_at"],
+        last_error=by_name["last_error"],
+        traceparent=by_name["traceparent"],
+        lease_owner=by_name["lease_owner"],
+        lease_expires_at=by_name["lease_expires_at"],
+        palace_id=str(by_name["palace_id"] or ""),
     )
 
 
@@ -200,7 +214,6 @@ async def insert_pending(
     palace_id: str = "",
     commit: bool = True,
 ) -> str | None:
-    """Insert a pending outbox row. Returns None when the id is already committed."""
     row_id = outbox_id(agent_id=agent_id, thread_id=thread_id, message_id=message_id, role=role)
     cur = await conn.execute("SELECT status FROM memory_outbox WHERE id = ?", (row_id,))
     existing = await cur.fetchone()
@@ -357,12 +370,6 @@ async def mark_retry(
 
 
 async def release_processing(conn: aiosqlite.Connection, *, lease_owner: str) -> int:
-    """Return this writer's in-flight rows to pending.
-
-    A drain that gave up on a hung embedder has already claimed the rows.
-    Only rows still ``processing`` for ``lease_owner`` change, so a commit
-    that won the race stays committed.
-    """
     cur = await conn.execute(
         """
         UPDATE memory_outbox
@@ -442,8 +449,6 @@ async def dead_depth(conn: aiosqlite.Connection, *, agent_id: str | None = None)
 
 
 class SqliteOutboxStore:
-    """OutboxStore backed by a shared aiosqlite connection."""
-
     def __init__(
         self,
         conn: aiosqlite.Connection,
@@ -519,6 +524,13 @@ class SqliteOutboxStore:
     async def dead_depth(self, *, agent_id: str | None = None) -> int:
         async with self._lock:
             return await dead_depth(self._conn, agent_id=agent_id)
+
+    async def total_count(self) -> int:
+        async with self._lock:
+            cursor = await self._conn.execute("SELECT COUNT(*) FROM memory_outbox")
+            row = await cursor.fetchone()
+            await cursor.close()
+            return int(row[0]) if row is not None else 0
 
     async def close(self) -> None:
         if self._owns_connection:

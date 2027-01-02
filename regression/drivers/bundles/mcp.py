@@ -1,5 +1,3 @@
-"""Real MCP client when the scenario sets ``MCP_CONFIG``."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -20,11 +18,6 @@ def _strict_mcp_load(env: Mapping[str, str]) -> bool:
 
 
 def _mcp_env_overlay(cfg: RuntimeConfig, workspace: Path) -> dict[str, str]:
-    """Snapshot env with ``{workspace}`` and ``{repo_root}`` already expanded.
-
-    The child is spawned during prepare, before the driver pushes scenario
-    env. ``${MB_BROWSER_STOP_MARKER}`` has to be an absolute path by then.
-    """
     tokens = _repo_tokens()
     tokens[_WORKSPACE_TOKEN] = workspace.resolve().as_posix()
     overlay: dict[str, str] = {}
@@ -40,12 +33,6 @@ async def _open_mcp(
     cfg: RuntimeConfig,
     workspace: Path,
 ) -> tuple[MCPClient, Path]:
-    """Copy the scenario MCP file into the workspace and load it.
-
-    ``{repo_root}`` is expanded in the copy. ``MCP_STRICT_LOAD`` from the
-    scenario env aborts a failed autoConnect and rolls siblings back; the
-    client is still returned so the turn can observe that empty tool list.
-    """
     raw = env.get("MCP_CONFIG", "").strip()
     source = Path(raw)
     if not source.is_absolute():
@@ -71,7 +58,6 @@ async def _open_mcp(
 
 
 def _advertised_tools(client: MCPClient) -> tuple[list[Any], tuple[str, ...]]:
-    """Core tools plus the catalog, connected MCP tools, and meta-tools."""
     catalog = normalize_catalog_mcp_names(client.catalog_names())
     tools = _core_tool_defs(include_task_tool=True, catalog_mcp_servers=catalog)
     tools.extend(client.all_tools())
@@ -91,8 +77,6 @@ class _McpBundle(Bundle):
                 "MCP_CONFIG needs executor: real so the fixture server has a workspace"
             )
         ctx.mcp_client, ctx.mcp_path = await _open_mcp(ctx.env, ctx.cfg, ctx.workspace)
-        # Subagents read MCP_CONFIG, not the parent client. Point them at the
-        # expanded copy this process actually loaded.
         ctx.env["MCP_CONFIG"] = str(ctx.mcp_path)
         ctx.advertised, ctx.catalog = _advertised_tools(ctx.mcp_client)
 

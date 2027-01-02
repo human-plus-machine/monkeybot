@@ -1,5 +1,3 @@
-"""monkeybot talk — realtime WebSocket client (text and/or audio)."""
-
 from __future__ import annotations
 
 import argparse
@@ -32,7 +30,6 @@ def _gateway_url_from_args(args: argparse.Namespace) -> str:
 
 
 def run_talk(args: argparse.Namespace) -> int:
-    """Connect to the realtime gateway (audio by default, or --text)."""
     return run_talk_session(
         gateway_url=_gateway_url_from_args(args),
         session_id=args.session_id,

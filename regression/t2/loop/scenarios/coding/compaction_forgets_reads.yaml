@@ -5,8 +5,6 @@ mode: scripted
 driver: loop
 executor: real
 workspace_fixture: hostile_ws
-hooks:
-  - read_ledger_compaction
 config:
   model:
     context_window: 4000

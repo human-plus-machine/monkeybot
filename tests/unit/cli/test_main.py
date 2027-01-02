@@ -1,5 +1,3 @@
-"""Tests for the MonkeyBot realtime talk helpers."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -29,23 +27,15 @@ def test_talk_help() -> None:
 
 
 def test_talk_text_generates_session_id() -> None:
-    # Text mode, so no microphone required; stdin is closed immediately.
     result = runner.invoke(
         app, ["talk", "--text", "--no-start-gateway", "--gateway-url", "ws://localhost:0"]
     )
-    # Connection will fail, but the CLI should start and exit.
     assert result.exit_code == 1
 
 
 def test_talk_auto_start_gateway_fails_without_workspace(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Auto-start outside a workspace must say so, not fall through to a connect error.
-
-    Kept hermetic on purpose: this used to read ambient state, so any gateway
-    answering on the default port (or a config found by walking up from the repo)
-    skipped the branch under test and failed the assertion for unrelated reasons.
-    """
     monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("MONKEYBOT_CONFIG", raising=False)
     monkeypatch.setattr(talk_ui, "health_ok", lambda base: False)

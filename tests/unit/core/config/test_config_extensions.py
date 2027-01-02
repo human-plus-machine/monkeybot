@@ -1,5 +1,3 @@
-"""Tests for config extensions (subagents, vertex_anthropic, custom memory folders)."""
-
 from __future__ import annotations
 
 import os
@@ -59,7 +57,6 @@ class TestEnvMap:
         assert "MONKEYBOT_SCHEDULER_ENABLED" not in ENV_SPEC
 
     def test_vertex_google_search_not_in_env_map(self) -> None:
-        """Config-file only (like paths.auto_schema) — no env var override."""
         assert ("web_search", "vertex_google_search") not in ENV_MAP
 
     def test_memory_enabled_is_yaml_only(self) -> None:
@@ -837,6 +834,49 @@ class TestSubagentSettings:
         assert configs[0].name == "researcher"
         assert configs[0].agent_md == "./agents/researcher.md"
 
+    def test_persona_timeout_overrides_and_idle_timeout(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from monkeybot.core.config.settings import resolve_subagent_timeouts
+
+        monkeypatch.chdir(tmp_path)
+        self._write_config(
+            tmp_path,
+            "subagents:\n"
+            "  timeout_sec: 120\n"
+            "  idle_timeout_sec: 30\n"
+            "  personas:\n"
+            "    - name: fast\n"
+            "      description: Fast.\n"
+            "      timeout_sec: 45\n"
+            "      idle_timeout_sec: 10\n"
+            "    - name: inherit\n"
+            "      description: Inherit.\n",
+        )
+        settings = get_subagent_settings()
+        assert settings.idle_timeout_sec == 30.0
+        configs = {c.name: c for c in get_subagent_configs()}
+        assert resolve_subagent_timeouts(settings, configs["fast"]) == (45.0, 10.0)
+        assert resolve_subagent_timeouts(settings, configs["inherit"]) == (120.0, 30.0)
+
+    def test_invalid_idle_timeout_rejected(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        self._write_config(tmp_path, "subagents:\n  idle_timeout_sec: 0\n")
+        with pytest.raises(ConfigError, match="idle_timeout_sec"):
+            get_subagent_settings()
+
+    def test_invalid_otlp_export_batch_size_rejected_by_validation(self) -> None:
+        from monkeybot.core.config.validation import validate_monkeybot_yaml_doc
+
+        doc = {"model": {"provider": "gemini", "name": "test"}}
+        with pytest.raises(ConfigError, match="OTEL_BSP_MAX_EXPORT_BATCH_SIZE"):
+            validate_monkeybot_yaml_doc(doc, env={"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "0"})
+        with pytest.raises(ConfigError, match="OTEL_BSP_MAX_EXPORT_BATCH_SIZE"):
+            validate_monkeybot_yaml_doc(doc, env={"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "nope"})
+        validate_monkeybot_yaml_doc(doc, env={"OTEL_BSP_MAX_EXPORT_BATCH_SIZE": "16"})
+
     def test_top_level_agent_md_rejected(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1256,27 +1296,39 @@ class TestTranscriptEnabledConfig:
         assert "MONKEYBOT_TRANSCRIPT_ENABLED" not in ENV_SPEC
         assert "MONKEYBOT_TRANSCRIPT_INCLUDE_LIVE" not in ENV_SPEC
 
-    def test_caches_yaml_until_mtime_changes(
+    def test_reads_included_yaml_updates(self, tmp_path: Path) -> None:
+        extra = tmp_path / "extra.yaml"
+        config_path = tmp_path / "monkeybot.yaml"
+        extra.write_text("runtime:\n  transcript_enabled: true\n", encoding="utf-8")
+        config_path.write_text("includes:\n  - extra.yaml\n", encoding="utf-8")
+        assert transcript_enabled_from_config(str(config_path)) is True
+        extra.write_text("runtime:\n  transcript_enabled: false\n", encoding="utf-8")
+        assert transcript_enabled_from_config(str(config_path)) is False
+
+    def test_reads_active_runtime_config_snapshot_without_disk_reload(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from monkeybot.core.config import settings as settings_mod
+        from monkeybot.core.config.runtime_env import reset_runtime_env_state_for_tests
+        from monkeybot.core.config.snapshot import load_into_store
 
         config_path = tmp_path / "monkeybot.yaml"
         config_path.write_text("runtime:\n  transcript_enabled: true\n", encoding="utf-8")
-        assert transcript_enabled_from_config(str(config_path)) is True
-        calls = {"n": 0}
-        real = settings_mod.load_monkeybot_yaml_dict
+        reset_runtime_env_state_for_tests()
+        try:
+            load_into_store(config_path=config_path, agent_root=tmp_path)
+            calls = {"n": 0}
+            real = settings_mod.load_monkeybot_yaml_dict
 
-        def counted(*args: object, **kwargs: object) -> object:
-            calls["n"] += 1
-            return real(*args, **kwargs)
+            def counted(*args: object, **kwargs: object) -> object:
+                calls["n"] += 1
+                return real(*args, **kwargs)
 
-        monkeypatch.setattr(settings_mod, "load_monkeybot_yaml_dict", counted)
-        assert transcript_enabled_from_config(str(config_path)) is True
-        assert calls["n"] == 0
-        config_path.write_text("runtime:\n  transcript_enabled: false\n", encoding="utf-8")
-        assert transcript_enabled_from_config(str(config_path)) is False
-        assert calls["n"] == 1
+            monkeypatch.setattr(settings_mod, "load_monkeybot_yaml_dict", counted)
+            assert transcript_enabled_from_config() is True
+            assert calls["n"] == 0
+        finally:
+            reset_runtime_env_state_for_tests()
 
 
 class TestOllamaOptionsConfig:
@@ -1476,11 +1528,30 @@ class TestHarnessModeValidation:
         )
 
     def test_rejects_realtime_with_non_gemini(self) -> None:
-        with pytest.raises(ConfigError, match="not a Gemini family provider"):
+        with pytest.raises(ConfigError, match="does not support realtime mode"):
             validate_monkeybot_yaml_doc(
                 {
                     "harness": {"mode": "realtime"},
                     "model": {"provider": "openai", "name": "x"},
+                }
+            )
+
+    def test_accepts_realtime_model_provider_override(self) -> None:
+        validate_monkeybot_yaml_doc(
+            {
+                "harness": {"mode": "realtime"},
+                "model": {"provider": "anthropic", "name": "x"},
+                "realtime": {"model": {"provider": "google_genai", "name": "gemini-live"}},
+            }
+        )
+
+    def test_rejects_unsupported_realtime_model_provider_override(self) -> None:
+        with pytest.raises(ConfigError, match="does not support realtime mode"):
+            validate_monkeybot_yaml_doc(
+                {
+                    "harness": {"mode": "realtime"},
+                    "model": {"provider": "gemini", "name": "x"},
+                    "realtime": {"model": {"provider": "openai", "name": "gpt-realtime"}},
                 }
             )
 

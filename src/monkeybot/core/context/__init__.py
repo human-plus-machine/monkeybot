@@ -1,14 +1,12 @@
-"""Per-turn context assembly: base prompt file (AGENT.md), memory index, skills, tools."""
-
 from __future__ import annotations
 
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, overload, runtime_checkable
 
 import yaml
 
@@ -38,26 +36,6 @@ if TYPE_CHECKING:
 
 @runtime_checkable
 class CustomTool(Protocol):
-    """Protocol for lightweight in-process tools added by framework users.
-
-    Implement this to add any tool that doesn't warrant a full MCP server.
-    The ``tool_def`` is advertised to the model; ``execute`` is called by
-    :class:`~monkeybot.core.tools.core_tool_executor.CoreToolExecutor` when the
-    model invokes the tool by name.
-
-    Example::
-
-        class MyTool:
-            tool_def = ToolDef(
-                "my_lookup",
-                "Look up something.",
-                {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
-            )
-
-            async def execute(self, args: dict) -> str:
-                return f"result for {args['query']}"
-    """
-
     tool_def: ToolDef
 
     async def execute(self, args: dict[str, object]) -> str | ToolExecutionResult: ...
@@ -65,8 +43,6 @@ class CustomTool(Protocol):
 
 @runtime_checkable
 class PendingResponseBusPort(Protocol):
-    """Minimal gateway bus surface for Story 5 pending UI responses (keeps core free of gateway imports)."""
-
     pending_responses: dict[str, asyncio.Future[Any]]
 
     def register_pending(self, pending_key: str) -> asyncio.Future[Any]: ...
@@ -84,28 +60,11 @@ class PendingResponseBusPort(Protocol):
 
 @runtime_checkable
 class EventPublisherPort(Protocol):
-    """Minimal sink for parent-session AgentEvents (keeps core free of gateway imports)."""
-
-    async def publish_event(self, event: AgentEvent) -> None:
-        """Serialize and publish onto the parent session SSE bus."""
-        ...
+    async def publish_event(self, event: AgentEvent) -> None: ...
 
 
 @dataclass(frozen=True)
 class SkillRef:
-    """Discovered skill metadata for prompting and listing.
-
-    Attributes:
-        name: Directory name under the skills root (or MCP skill name).
-        description: First instructional line from SKILL.md (after optional frontmatter).
-        disable_model_invocation: When True, hide the skill from automatic model
-            discovery (``## Skills`` and ``list_skills``); only explicit user
-            ``/slug`` invocation activates it.
-        mcp_server: Owning MCP server name when the skill is served via
-            ``io.modelcontextprotocol/skills``; ``None`` for local disk skills.
-        mcp_uri: Canonical skill URI (e.g. ``skill://spaces/routines``) for MCP skills.
-    """
-
     name: str
     description: str
     disable_model_invocation: bool = False
@@ -113,16 +72,61 @@ class SkillRef:
     mcp_uri: str | None = None
 
 
+class ActiveToolSet(Sequence[ToolDef]):
+    __slots__ = ("_tools", "_version")
+
+    def __init__(self, tools: Sequence[ToolDef] = ()) -> None:
+        self._tools: list[ToolDef] = list(tools)
+        self._version: int = 0
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def replace_all(self, tools: Sequence[ToolDef]) -> None:
+        self._tools = list(tools)
+        self._version += 1
+
+    def __iter__(self) -> Iterator[ToolDef]:
+        return iter(self._tools)
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    @overload
+    def __getitem__(self, index: int) -> ToolDef: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> list[ToolDef]: ...
+
+    def __getitem__(self, index: int | slice) -> ToolDef | list[ToolDef]:
+        return self._tools[index]
+
+    def __contains__(self, item: object) -> bool:
+        return item in self._tools
+
+    def __bool__(self) -> bool:
+        return bool(self._tools)
+
+    def __repr__(self) -> str:
+        return f"ActiveToolSet({self._tools!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, ActiveToolSet):
+            return self._tools == other._tools
+        if isinstance(other, list):
+            return self._tools == other
+        return NotImplemented
+
+
 @dataclass(frozen=True)
 class TurnContext:
-    """Immutable bundle of everything needed for one agent turn."""
-
     thread_id: str
     request_id: str
     agent_md: str
     memory_index: list[str]
     skills: list[SkillRef]
-    tools: list[ToolDef]
+    tools: ActiveToolSet
     user_id: str | None
     parent_run_id: str | None
     model: str
@@ -215,16 +219,17 @@ class TurnContext:
     """Session-selected workspace-relative plan path (used by ``PlanContextHook``)."""
     swarm_prompt_block: str | None = None
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.tools, ActiveToolSet):
+            object.__setattr__(self, "tools", ActiveToolSet(self.tools))
+
     @property
     def session_id(self) -> str:
-        """Chat session this turn belongs to. Attachments, spill files, goals,
-        scheduled loops, and MCP attribution are keyed by it; history by ``thread_id``."""
         return self.session or self.thread_id
 
 
 _log = logging.getLogger(__name__)
 
-# Built-in tools that mutate the live MCP registry; loop refreshes ctx.tools after these.
 MCP_REGISTRY_MUTATING_TOOLS = frozenset(
     {
         "enable_mcp",
@@ -232,7 +237,6 @@ MCP_REGISTRY_MUTATING_TOOLS = frozenset(
     }
 )
 
-# Built-in tools that mutate scheduled-loop tool advertisement; loop refreshes ctx.tools.
 LOOPS_REGISTRY_MUTATING_TOOLS = frozenset(
     {
         "enable_loops",
@@ -241,22 +245,40 @@ LOOPS_REGISTRY_MUTATING_TOOLS = frozenset(
 )
 
 
+_LOOPS_ADVERTISED_FLAG = "loops_advertised"
+
+
 @dataclass
 class LoopsToolRegistry:
-    """Process-local progressive-loop advertisement (mirrors MCP client connection state).
-
-    Gateway deps hold one instance for the process lifetime so ``enable_loops`` sticks
-    across user turns until ``disable_loops`` (or process restart).
-
-    Not shared across gateway replicas: multi-instance deploys need a single replica
-    or sticky routing so enable/disable stays consistent for a session (same tradeoff
-    as in-process MCP connections).
-    """
-
     advertised: bool = False
+    _store: Any | None = field(default=None, repr=False, compare=False)
+    _by_session: dict[str, bool] = field(default_factory=dict, repr=False, compare=False)
+
+    def bind_store(self, store: Any | None) -> None:
+        self._store = store
+
+    async def is_advertised(self, session_id: str) -> bool:
+        if not session_id:
+            return self.advertised
+        if self._store is not None:
+            value = bool(await self._store.get_flag(session_id, _LOOPS_ADVERTISED_FLAG))
+            self._by_session[session_id] = value
+            return value
+        return self._by_session.get(session_id, self.advertised)
+
+    def is_advertised_cached(self, session_id: str) -> bool:
+        if not session_id:
+            return self.advertised
+        return self._by_session.get(session_id, self.advertised)
+
+    async def set_advertised(self, session_id: str, value: bool) -> None:
+        self.advertised = value
+        if session_id:
+            self._by_session[session_id] = value
+            if self._store is not None:
+                await self._store.set_flag(session_id, _LOOPS_ADVERTISED_FLAG, value)
 
 
-# Resource/prompt meta-tools — advertised only after an MCP server is connected.
 _MCP_SERVER_FILTER_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {
@@ -409,7 +431,6 @@ GOAL_TOOL_DEFS: tuple[ToolDef, ...] = (
 )
 GOAL_TOOL_NAMES = frozenset(t.name for t in GOAL_TOOL_DEFS)
 
-# Lifecycle tools — advertised only after ``enable_loops`` (or auto-advertise).
 SCHEDULED_LOOP_TOOL_DEFS: tuple[ToolDef, ...] = (
     ToolDef(
         "start_loop",
@@ -504,11 +525,6 @@ def _any_mcp_connected(
     mcp_client: Any,
     visibility: MCPSessionVisibility | None = None,
 ) -> bool:
-    """True when any known MCP server has an active session this chat can see.
-
-    A server hidden for ``visibility`` does not count, so resource and prompt
-    meta-tools drop once every connected server is hidden from this session.
-    """
     for name in mcp_client.known_server_names():
         if not mcp_client.is_connected(name):
             continue
@@ -522,7 +538,6 @@ def _visible_mcp_tools(
     mcp_client: Any,
     visibility: MCPSessionVisibility | None,
 ) -> list[ToolDef]:
-    """Connected MCP tools, minus servers hidden for this session."""
     tools = list(mcp_client.all_tools())
     if visibility is None:
         return tools
@@ -533,16 +548,6 @@ def refresh_tools_after_mcp_change(
     ctx: TurnContext,
     mcp_client: Any,
 ) -> TurnContext:
-    """Rebuild ``ctx.tools`` after enable/disable MCP (same user turn).
-
-    Drops tools prefixed with any known MCP server name (catalog + ever-connected)
-    and progressive MCP meta-tools, then appends the current ``mcp_client.all_tools()``
-    snapshot plus resource/prompt meta-tools when any server is connected.
-
-    Mutates ``ctx.tools`` in place (frozen dataclass allows mutating the list) so
-    callers that hold the same ``TurnContext`` — including the realtime gateway —
-    observe the update without needing a returned replacement object.
-    """
     prefixes = set(mcp_client.known_server_names())
     kept = [
         t
@@ -553,18 +558,13 @@ def refresh_tools_after_mcp_change(
     rebuilt = kept + _visible_mcp_tools(mcp_client, ctx.mcp_visibility)
     if _any_mcp_connected(mcp_client, ctx.mcp_visibility):
         rebuilt.extend(MCP_PROGRESSIVE_META_TOOL_DEFS)
-    ctx.tools[:] = filter_tools(rebuilt, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    ctx.tools.replace_all(
+        filter_tools(rebuilt, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    )
     return ctx
 
 
 def hide_due_mcp_servers(ctx: TurnContext, mcp_client: Any) -> list[str]:
-    """Hide MCP servers that reached the idle limit and queue the note.
-
-    Returns the names hidden by this call. A server used since it became due
-    is not in that list: its idle count is already zero. The tool list is
-    unchanged when nothing is due. The caller invokes this only while history
-    is being rewritten, so the cache prefix is already being replaced.
-    """
     visibility = ctx.mcp_visibility
     if visibility is None or mcp_client is None:
         return []
@@ -581,16 +581,12 @@ def refresh_tools_after_loops_change(
     *,
     loops_advertised: bool,
 ) -> TurnContext:
-    """Rebuild ``ctx.tools`` after enable/disable loops (same user turn).
-
-    Drops scheduled-loop progressive tools (lifecycle + ``disable_loops``), then
-    re-appends them when advertised. ``enable_loops`` stays in the core set.
-    Mutates ``ctx.tools`` in place.
-    """
     kept = [t for t in ctx.tools if t.name not in SCHEDULED_LOOP_TOOL_NAMES]
     if loops_advertised:
         kept.extend(SCHEDULED_LOOP_TOOL_DEFS)
-    ctx.tools[:] = filter_tools(kept, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    ctx.tools.replace_all(
+        filter_tools(kept, ctx.tool_scope, preserve_names=ctx.preserved_scope_tools)
+    )
     return ctx
 
 
@@ -605,7 +601,6 @@ def _core_tool_defs(
     background_jobs_survive_turn: bool = False,
     max_background_job_seconds: int = DEFAULT_MAX_JOB_SECONDS,
 ) -> list[ToolDef]:
-    """Static core tools always available before MCP extensions."""
     default_lines = AGENT_READ_DEFAULT_LINES
     read_schema: dict[str, object] = {
         "type": "object",
@@ -628,8 +623,16 @@ def _core_tool_defs(
                     f"prefer omitting limit (or >= {default_lines}) over many small reads. "
                     f"Pass a larger value when you need more of the file. Large reads are "
                     f"additionally bounded by a context-derived char budget; check "
-                    f"truncated / next_offset. Avoid small limits (e.g. 40) with repeated "
-                    f"read_file calls — one larger read is cheaper."
+                    f"truncated / next_offset / next_char_offset. Avoid small limits (e.g. 40) "
+                    f"with repeated read_file calls — one larger read is cheaper."
+                ),
+            },
+            "char_offset": {
+                "type": "integer",
+                "description": (
+                    "0-based character offset within the starting line (optional). "
+                    "Use with offset to continue reading a single long line from "
+                    "next_char_offset when a line is cut at the char budget."
                 ),
             },
         },
@@ -1018,7 +1021,8 @@ def _core_tool_defs(
                 f"are readable in place. "
                 f"Without limit, returns up to {default_lines} lines from offset. "
                 f"Prefer that default (or a larger limit) over many small reads; "
-                f"use offset+limit only to continue from next_offset when truncated. "
+                f"use offset+limit only to continue from next_offset when truncated, "
+                f"and char_offset to continue a single long line from next_char_offset. "
                 f"When several paths are already known and the reads do not depend "
                 f"on each other, issue one read_file call per path in the same "
                 f"response. Do not take one file per turn. "
@@ -1256,7 +1260,6 @@ def _core_tool_defs(
 
 
 def _first_body_line(lines: list[str], start: int, skill_name: str) -> str:
-    """Return the first non-empty body line, stripping a leading markdown heading."""
     i = start
     while i < len(lines) and not lines[i].strip():
         i += 1
@@ -1269,7 +1272,6 @@ def _first_body_line(lines: list[str], start: int, skill_name: str) -> str:
 
 
 def _extract_frontmatter(lines: list[str]) -> tuple[dict[str, Any] | None, int]:
-    """Return ``(frontmatter_dict_or_none, body_start_index)``."""
     i = 0
     while i < len(lines) and not lines[i].strip():
         i += 1
@@ -1291,7 +1293,6 @@ def _extract_frontmatter(lines: list[str]) -> tuple[dict[str, Any] | None, int]:
 
 
 def _parse_bool_flag(meta: dict[str, Any] | None, key: str, skill_name: str) -> bool:
-    """Parse a boolean frontmatter flag safely without Python truthiness pitfalls."""
     if not meta or key not in meta or meta[key] is None:
         return False
     raw = meta[key]
@@ -1313,7 +1314,6 @@ def _parse_bool_flag(meta: dict[str, Any] | None, key: str, skill_name: str) -> 
 
 
 def _parse_skill_metadata(body: str, skill_name: str) -> tuple[str, bool]:
-    """Return ``(short_description, disable_model_invocation)`` from ``SKILL.md``."""
     lines = body.splitlines()
     meta, body_start = _extract_frontmatter(lines)
     desc = meta.get("description") if meta else None
@@ -1326,13 +1326,11 @@ def _parse_skill_metadata(body: str, skill_name: str) -> tuple[str, bool]:
 
 
 def _parse_skill_description(body: str, skill_name: str) -> str:
-    """Return short description from SKILL.md YAML frontmatter or first body line."""
     description, _ = _parse_skill_metadata(body, skill_name)
     return description
 
 
 def _discover_skills(skills_path: Path) -> list[SkillRef]:
-    """List skills as immediate subdirectories containing ``SKILL.md``."""
     if not skills_path.is_dir():
         return []
 
@@ -1356,7 +1354,6 @@ def _discover_skills(skills_path: Path) -> list[SkillRef]:
 
 
 def _load_agent_md(agent_md_path: Path) -> str:
-    """Read AGENT.md; trailing newlines stripped; fail if blank."""
     raw = agent_md_path.read_text(encoding="utf-8")
     content = raw.rstrip("\n")
     if not content.strip():
@@ -1369,11 +1366,6 @@ def _load_agent_and_skills(
     skills_path: Path,
     prompt_append_path: Path | None = None,
 ) -> tuple[str, list[SkillRef]]:
-    """Read AGENT.md and the skill folders. Called from a worker thread.
-
-    Both are disk reads, and a slow or network filesystem has no upper bound.
-    One hop covers both, and an empty AGENT.md still raises before anything else.
-    """
     content = _load_agent_md(agent_md_path)
     if prompt_append_path is not None:
         append_text = prompt_append_path.read_text(encoding="utf-8").strip()
@@ -1388,8 +1380,6 @@ def _coding_project_context(workspace_root: Path, names: Sequence[str]) -> tuple
 
 @dataclass(frozen=True)
 class ResolvedModeContext:
-    """Resolved per-turn context overrides for a configured :class:`SessionModeConfig`."""
-
     agent_md_path: Path
     tool_scope: ToolScope
     include_task_tool: bool
@@ -1408,7 +1398,6 @@ def resolve_mode_overrides(
     agent_root: Path,
     subagent_registry: Mapping[str, SubagentConfig] | None,
 ) -> ResolvedModeContext:
-    """Resolve effective prompt path, tool scope, subagent registry, and gate flags for ``mode``."""
     agent_md_path = (
         resolve_agent_path(mode.agent_md, agent_root) if mode.agent_md else default_agent_md_path
     )
@@ -1499,59 +1488,6 @@ async def build_context(
     swarm_prompt_block: str | None = None,
     prompt_append_path: Path | None = None,
 ) -> TurnContext:
-    """Assemble a TurnContext from filesystem paths and the MCP client snapshot.
-
-    Args:
-        thread_id: History thread id.
-        request_id: Per-request correlation id.
-        agent_md_path: Path to AGENT.md (must be non-empty).
-        memory: Optional memory subsystem; when set, L0+L1 wake-up is loaded.
-        skills_path: Root directory for skill folders (each with ``SKILL.md``).
-        skill_names: When set, only these skill directory names are visible on the turn.
-            ``None`` keeps every skill under ``skills_path``.
-        mcp_client: Client exposing ``all_tools()`` for MCP-registered tools.
-            ``wait_until_ready`` runs before the catalog and tool list are read, so a
-            background autoConnect still in flight is included in this turn.
-        user_id: Optional authenticated user.
-        parent_run_id: Optional parent run for subagent linkage.
-        model: Model id for this turn. History summarization and chat titles use it too.
-        include_task_tool: When False, omit the ``task`` tool (used by the subagent worker).
-        include_ask_user: When False, omit ``ask_user``. A subagent has no chat to ask.
-        include_enable_loops: When False, omit ``enable_loops``. A subagent has no loop store.
-        cancelled: Optional cooperative-cancel handle for the parent turn (gateway / CLI).
-        context_window_tokens: Model context budget for pre-flight and summarization triggers.
-        workspace_root: Optional workspace root for tools/spill paths (``paths.workspace_root``).
-        sse_bus: Optional gateway bus for pending UI responses.
-        event_publisher: Optional parent SSE publisher for nested subagent progress.
-        extra_tools: Optional list of in-process :class:`CustomTool` implementations.
-            Their ``tool_def`` is appended to the tool list advertised to the model and
-            their ``execute`` method is dispatched by :class:`CoreToolExecutor`.
-        subagent_registry: Optional map of named subagent personas from monkeybot.yaml.
-        scheduled_loops_available: True when durable loop storage is wired.
-        loops_advertised: True when the caller's ``LoopsToolRegistry`` has ``enable_loops``
-            active; includes scheduled-loop lifecycle tools immediately for this turn.
-        todo_store: Optional session-scoped todo list store (parent agent); enables volatile
-            ``## Todo list`` injection. Pass the same store to ``TodoListTool`` via ``extra_tools``.
-        approvals_persist: Optional hook to durably persist "Always allow" approvals
-            beyond the in-memory session cache; see ``TurnContext.approvals_persist``.
-        grants_persist: Optional hook to durably persist command/path grants;
-            see ``TurnContext.grants_persist``.
-        config: Optional pinned ``RuntimeConfig`` for this turn. When omitted the
-            turn is not snapshot-aware (tests / callers that only need env).
-        goal_ledger: Optional goal ledger for intent capture and compaction facts.
-        read_ledger: Optional coding-mode file read/write ledger shared with the executor.
-        session_id: Chat session when it differs from ``thread_id``; see
-            ``TurnContext.session_id``.
-        mcp_visibility: Optional per-session idle hiding. Connected servers in
-            its hidden set are left out of this turn's tool list. ``None``
-            shows every connected server.
-
-    Returns:
-        Frozen :class:`TurnContext`.
-
-    Raises:
-        ValueError: When AGENT.md is missing or empty after normalization.
-    """
     agent_md, skills = await asyncio.to_thread(
         _load_agent_and_skills, agent_md_path, skills_path, prompt_append_path
     )
@@ -1636,7 +1572,7 @@ async def build_context(
         agent_md=agent_md,
         memory_index=memory_index,
         skills=skills,
-        tools=tools,
+        tools=ActiveToolSet(tools),
         user_id=user_id,
         parent_run_id=parent_run_id,
         model=model,
@@ -1673,7 +1609,6 @@ async def build_context(
 
 
 async def refresh_memory_index(ctx: TurnContext) -> TurnContext:
-    """Re-read MemPalace wake-up via ``ctx.memory``; on failure return ``ctx`` unchanged."""
     if ctx.memory is None:
         return ctx
 

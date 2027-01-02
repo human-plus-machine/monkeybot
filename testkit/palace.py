@@ -1,5 +1,3 @@
-"""Process-local palace used by tests (no embedder, no Chroma)."""
-
 from __future__ import annotations
 
 import threading
@@ -20,8 +18,6 @@ from monkeybot.core.memory.palace import (
 
 
 class InMemoryPalace:
-    """Process-local palace used by tests (no embedder, no Chroma)."""
-
     def __init__(
         self,
         palace_path: Path,

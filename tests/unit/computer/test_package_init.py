@@ -1,5 +1,3 @@
-"""Tests for the ``computer`` package's env gate and tool registry."""
-
 from __future__ import annotations
 
 import sys
@@ -71,8 +69,6 @@ class TestToolRegistry:
         assert "computer_trash" not in computer.ALWAYS_SCOPE
 
     def test_open_app_excluded_from_always_scope(self) -> None:
-        """A single approval to launch an app shouldn't buy a standing grant —
-        app launches always ask."""
         assert "computer_open_app" not in computer.ALWAYS_SCOPE
 
     def test_is_computer_tool_name(self) -> None:

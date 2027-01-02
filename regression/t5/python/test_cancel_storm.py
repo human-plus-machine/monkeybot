@@ -1,8 +1,3 @@
-"""T5-GW-01: twenty cancels, each with one terminal event and the lock released.
-
-In-process gateway and a scripted provider. No agent process and no provider key.
-"""
-
 from __future__ import annotations
 
 import pytest

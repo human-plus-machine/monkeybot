@@ -1,5 +1,3 @@
-"""Tab resolution, create/close, and open-tab helpers."""
-
 from __future__ import annotations
 
 import logging
@@ -14,7 +12,6 @@ _LOAD_WAIT_JS = actions.LOAD_WAIT_JS
 
 
 def _focused_handle(helpers: Any) -> tabs.TabHandle:
-    """Resolve the focused tab, refreshing the registry when it has no focus yet."""
     reg = tabs.registry()
     focused = reg.focused()
     refreshed = False
@@ -38,7 +35,6 @@ def _focused_handle(helpers: Any) -> tabs.TabHandle:
 
 
 def _for_read(helpers: Any, tab: str | None) -> tabs.TabHandle:
-    """Resolve a tab for a read. Never calls switch_tab."""
     if tab is None:
         return _focused_handle(helpers)
     reg = tabs.registry()
@@ -51,7 +47,6 @@ def _for_read(helpers: Any, tab: str | None) -> tabs.TabHandle:
 
 
 def _for_action(helpers: Any, tab: str | None) -> tabs.TabHandle:
-    """Resolve a tab for an action. Focuses it first when it is not already focused."""
     if tab is None:
         return _focused_handle(helpers)
     reg = tabs.registry()
@@ -67,12 +62,8 @@ def _for_action(helpers: Any, tab: str | None) -> tabs.TabHandle:
     return handle
 
 
-# Spaces cdp-bridge uses this JSON-RPC code when the app-wide live-tab cap
-# refuses Target.createTarget. browser-harness stringifies the error object,
-# so the code survives as text. -32000 is the generic bridge error.
 APP_TAB_LIMIT_CODE = -32010
 _CDP_ERROR_CODE_RE = re.compile(r"""['"]code['"]\s*:\s*(-?\d+)""")
-_LEGACY_APP_TAB_LIMIT_RE = re.compile(r"tab limit reached \(\d+\)", re.IGNORECASE)
 _APP_TAB_LIMIT_ACTION = (
     "The Spaces app is at its live-tab cap across chats, which is separate "
     "from this chat's tab cap. Tell the user the app cannot open another tab "
@@ -81,20 +72,11 @@ _APP_TAB_LIMIT_ACTION = (
 
 
 def _is_app_tab_limit(exc: BaseException) -> bool:
-    """Spaces refuses a new tab once the app-wide live-tab cap is hit.
-
-    Prefer the stable JSON-RPC code. The legacy message is ``Tab limit reached (N)``
-    from older apps; a loose substring would match page text and review notes.
-    """
-    text = str(exc)
-    match = _CDP_ERROR_CODE_RE.search(text)
-    if match is not None and int(match.group(1)) == APP_TAB_LIMIT_CODE:
-        return True
-    return _LEGACY_APP_TAB_LIMIT_RE.search(text) is not None
+    match = _CDP_ERROR_CODE_RE.search(str(exc))
+    return match is not None and int(match.group(1)) == APP_TAB_LIMIT_CODE
 
 
 def _app_tab_limit_payload(reg: tabs.TabRegistry | None = None) -> dict[str, Any]:
-    """Same error name as the per-chat cap, with scope so the limit is not '10'."""
     registry = reg if reg is not None else tabs.registry()
     payload = registry.cap_error_payload()
     payload["scope"] = "app"
@@ -114,7 +96,6 @@ def _close_target(helpers: Any, target_id: str) -> None:
 
 
 def _blank_target_id(helpers: Any) -> str | None:
-    """Reuse the focused about:blank tab instead of stacking a New tab."""
     if not callable(getattr(helpers, "current_tab", None)):
         return None
     try:
@@ -131,7 +112,6 @@ def _blank_target_id(helpers: Any) -> str | None:
 
 
 def _create_blank_target(helpers: Any, *, focus: bool, url: str = "about:blank") -> bool:
-    """Create a tab. Returns True if ``url`` was already loaded by the helper."""
     existing = _blank_target_id(helpers)
     if existing:
         if focus:

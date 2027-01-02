@@ -1,5 +1,3 @@
-"""SQLite connection helpers and schema DDL for monkeybot persistence."""
-
 from __future__ import annotations
 
 import asyncio
@@ -10,13 +8,12 @@ from typing import Any, Final, TypeVar, cast
 
 import aiosqlite
 
+from monkeybot.core.config.store import current_env
+from monkeybot.core.persistence.sqlite_pragma import WAL_RETRY_DELAYS_MS as _WAL_RETRY_DELAYS_MS
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_DB_URL: Final[str] = "sqlite:///data/monkeybot.db"
-
-# journal_mode=WAL takes a brief exclusive lock that bypasses busy_timeout;
-# retry a few times so concurrent first-openers do not fail the connection.
-_WAL_RETRY_DELAYS_MS: Final[tuple[int, ...]] = (0, 5, 10, 25, 50, 100)
 
 OUTBOX_DDL: Final[str] = """CREATE TABLE IF NOT EXISTS memory_outbox (
     id TEXT PRIMARY KEY,
@@ -52,8 +49,6 @@ HISTORY_MESSAGE_ID_INDEX_DDL: Final[str] = (
 
 
 class TaskReentrantLock:
-    """asyncio lock the owning task may re-enter (nested store methods)."""
-
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._owner: asyncio.Task[Any] | None = None
@@ -90,7 +85,6 @@ ConnLock = asyncio.Lock | TaskReentrantLock
 
 
 def with_conn_lock(fn: F) -> F:
-    """Serialize a store method on ``self._lock`` (re-entrant for nested calls)."""
 
     async def wrapper(self: Any, *args: Any, **kwargs: Any) -> Any:
         async with self._lock:
@@ -242,6 +236,13 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
     request_id TEXT,
     claimed_at_ms INTEGER
 )""",
+    """CREATE TABLE IF NOT EXISTS session_tool_flags (
+    session_id TEXT NOT NULL,
+    flag_key TEXT NOT NULL,
+    flag_value INTEGER NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    PRIMARY KEY (session_id, flag_key)
+)""",
     """CREATE TABLE IF NOT EXISTS goal_ledger (
     entry_id TEXT PRIMARY KEY,
     thread_id TEXT NOT NULL,
@@ -328,15 +329,7 @@ SCHEMA_DDLS: Final[tuple[str, ...]] = (
 
 
 def sqlite_path_from_db_url(db_url: str | None = None) -> str:
-    """Resolve sqlite database path suitable for aiosqlite.connect().
-
-    Accepts sqlite:////absolute/path, sqlite:///relative/path, sqlite:///:memory:.
-    If db_url is None, reads ``DB_URL`` from the runtime snapshot (default DEFAULT_DB_URL).
-    Raises ValueError if scheme is not sqlite or path is empty.
-    """
     if db_url is None:
-        from monkeybot.core.config.snapshot import current_env
-
         db_url = current_env("DB_URL", DEFAULT_DB_URL)
     stripped = db_url.strip()
     if not stripped:
@@ -353,17 +346,6 @@ def sqlite_path_from_db_url(db_url: str | None = None) -> str:
 
 
 def db_owned_by_agent_root(db_url: str, agent_root: Path | None) -> bool:
-    """True when ``db_url`` resolves to a file this ``agent_root`` uniquely owns.
-
-    The default deployment (``paths.db_url: sqlite:///data/monkeybot.db``,
-    left relative) is anchored under the agent root by
-    :func:`~monkeybot.core.layout.resolve_sqlite_url`, so by construction no
-    other agent would sensibly point there too — safe to auto-claim legacy
-    rows for on migration (see :func:`backfill_legacy_agent_scope`). An
-    operator-set *absolute* path is not anchored that way and may be
-    deliberately shared across agents (the case PR #179 review reproduced a
-    real cross-agent leak against) — never safe to auto-claim.
-    """
     if agent_root is None:
         return False
     try:
@@ -371,7 +353,7 @@ def db_owned_by_agent_root(db_url: str, agent_root: Path | None) -> bool:
     except ValueError:
         return False
     if path == ":memory:":
-        return True  # ephemeral, in-process only — inherently single-owner
+        return True
     try:
         return Path(path).resolve().is_relative_to(agent_root.resolve())
     except (OSError, ValueError):
@@ -379,12 +361,6 @@ def db_owned_by_agent_root(db_url: str, agent_root: Path | None) -> bool:
 
 
 async def _set_wal_mode(conn: aiosqlite.Connection) -> None:
-    """Set WAL journal mode with a bounded retry.
-
-    The exclusive lock this pragma takes does not honor ``busy_timeout``.
-    A successful execute is enough: ``:memory:`` stays in ``memory`` mode and
-    must not be rejected for not returning ``wal``.
-    """
     last_err: aiosqlite.OperationalError | None = None
     for delay_ms in _WAL_RETRY_DELAYS_MS:
         if delay_ms:
@@ -399,7 +375,6 @@ async def _set_wal_mode(conn: aiosqlite.Connection) -> None:
 
 
 async def configure_connection(conn: aiosqlite.Connection) -> None:
-    """PRAGMA busy_timeout=5000; journal_mode=WAL (retried); foreign_keys=ON; synchronous=NORMAL."""
     await conn.execute("PRAGMA busy_timeout=5000")
     await _set_wal_mode(conn)
     await conn.execute("PRAGMA foreign_keys=ON")
@@ -407,7 +382,6 @@ async def configure_connection(conn: aiosqlite.Connection) -> None:
 
 
 async def _connection_db_path(conn: aiosqlite.Connection) -> str:
-    """Resolve main DB path for logging (``:memory:`` when no file path)."""
     cursor = await conn.execute("PRAGMA database_list")
     rows = await cursor.fetchall()
     await cursor.close()
@@ -424,7 +398,6 @@ async def _log_legacy_schema_error(conn: aiosqlite.Connection) -> None:
 
 
 async def apply_schema(conn: aiosqlite.Connection) -> None:
-    """Create tables/indexes; refuse legacy conversation_history shapes."""
     for ddl in SCHEMA_DDLS:
         await conn.execute(ddl)
     await conn.commit()
@@ -456,14 +429,6 @@ async def _column_names(conn: aiosqlite.Connection, table: str) -> set[str]:
 
 
 async def _ensure_session_branches_shape(conn: aiosqlite.Connection) -> None:
-    """Rebuild a pre-row-id ``session_branches`` table, then index the active branch.
-
-    The first branch schema stored ``fork_row_index`` and ``fork_fingerprint``
-    and used ``PRIMARY KEY (session_id, branch_id)``. ``CREATE TABLE IF NOT
-    EXISTS`` leaves that table in place, and SQLite cannot change its primary
-    key with ``ALTER TABLE``. The active-branch index names ``agent_scope``,
-    so it has to be created after the rebuild.
-    """
     names = await _column_names(conn, "session_branches")
     if names and "agent_scope" not in names:
         await _rebuild_legacy_session_branches(conn)
@@ -472,14 +437,6 @@ async def _ensure_session_branches_shape(conn: aiosqlite.Connection) -> None:
 
 
 async def _rebuild_legacy_session_branches(conn: aiosqlite.Connection) -> None:
-    """Copy lineage into the current table. Old fork positions are not row ids.
-
-    A branch forked at a known position loses its parent link: with a NULL
-    ``fork_row_id`` it would read as a fork before the first row and anchor
-    its navigator on the first message. The shape is checked again under
-    ``BEGIN IMMEDIATE`` so a gateway sharing the file that already rebuilt
-    the table is not rebuilt over.
-    """
     await conn.execute("BEGIN IMMEDIATE")
     try:
         if "agent_scope" in await _column_names(conn, "session_branches"):
@@ -510,7 +467,6 @@ async def _rebuild_legacy_session_branches(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_turn_usage_estimated_column(conn: aiosqlite.Connection) -> None:
-    """Add ``estimated_prompt_tokens`` when upgrading an existing DB."""
     names = await _column_names(conn, "turn_usage")
     if "estimated_prompt_tokens" in names:
         return
@@ -521,7 +477,6 @@ async def _ensure_turn_usage_estimated_column(conn: aiosqlite.Connection) -> Non
 
 
 async def _ensure_turn_usage_cache_columns(conn: aiosqlite.Connection) -> None:
-    """Add cache token columns when upgrading an existing DB."""
     names = await _column_names(conn, "turn_usage")
     for col in ("cache_read_tokens", "cache_creation_tokens"):
         if col in names:
@@ -531,7 +486,6 @@ async def _ensure_turn_usage_cache_columns(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_turn_usage_provider_column(conn: aiosqlite.Connection) -> None:
-    """Add ``provider`` column when upgrading an existing DB."""
     names = await _column_names(conn, "turn_usage")
     if "provider" in names:
         return
@@ -540,7 +494,6 @@ async def _ensure_turn_usage_provider_column(conn: aiosqlite.Connection) -> None
 
 
 async def _ensure_subagent_runs_claim_columns(conn: aiosqlite.Connection) -> None:
-    """Add worker claim columns when upgrading an existing DB."""
     names = await _column_names(conn, "subagent_runs")
     if "worker_id" not in names:
         await conn.execute("ALTER TABLE subagent_runs ADD COLUMN worker_id TEXT")
@@ -550,12 +503,6 @@ async def _ensure_subagent_runs_claim_columns(conn: aiosqlite.Connection) -> Non
 
 
 async def _ensure_conversation_history_agent_scope_column(conn: aiosqlite.Connection) -> bool:
-    """Add ``agent_scope`` when upgrading an existing DB. Returns True if it was just added.
-
-    The scoped index is created here, after the column exists, rather than in
-    ``SCHEMA_DDLS``, which runs first and would fail referencing a column not
-    yet on a pre-existing table.
-    """
     names = await _column_names(conn, "conversation_history")
     column_added = "agent_scope" not in names
     if column_added:
@@ -567,9 +514,6 @@ async def _ensure_conversation_history_agent_scope_column(conn: aiosqlite.Connec
         except aiosqlite.OperationalError as exc:
             if "duplicate column name" not in str(exc):
                 raise
-            # Two gateways opened this same shared file concurrently and both
-            # saw the column missing; the other one's ALTER already committed
-            # between our check and this statement — fine, it exists now.
     await conn.execute(
         """CREATE INDEX IF NOT EXISTS idx_history_scope_thread
         ON conversation_history(agent_scope, thread_id, created_at DESC, id DESC)"""
@@ -579,34 +523,12 @@ async def _ensure_conversation_history_agent_scope_column(conn: aiosqlite.Connec
 
 
 async def backfill_legacy_agent_scope(conn: aiosqlite.Connection, agent_scope: str) -> None:
-    """Claim pre-migration rows (``agent_scope = ''``) for ``agent_scope``.
-
-    Covers ``conversation_history`` and ``session_branches``. Rebuilt branch
-    rows are inserted unscoped and stay invisible to a scoped store until this
-    runs.
-
-    Idempotent — the UPDATE simply matches zero rows once nothing is left
-    unscoped, so callers should invoke this on every ``open()``, not just
-    once after a schema change. Gating it on "did this call just add the
-    column" instead is a bug: when another process's ``apply_schema()`` adds
-    the column first (e.g. an unscoped worker sharing the same DB_URL), the
-    scoped owner's own call sees the column already present and would never
-    claim its legacy rows. Call only when :func:`db_owned_by_agent_root`
-    confirms this SQLite file is uniquely owned by the agent about to claim
-    it — see that function and ``docs/migrations/agent-scope-namespacing.md``
-    for why unconditional auto-claiming (rejected in PR #179 review) is
-    unsafe for a file that could be shared, but is correct here where
-    ownership is unambiguous.
-    """
     if not agent_scope:
         return
     await conn.execute(
         "UPDATE conversation_history SET agent_scope = ? WHERE agent_scope = ''",
         (agent_scope,),
     )
-    # Rebuilt pre-row-id branch rows land with agent_scope '' and stay invisible
-    # to a scoped store until claimed, same as legacy history. A branch whose
-    # thread history belongs to another agent is left for that agent.
     if "agent_scope" in await _column_names(conn, "session_branches"):
         await conn.execute(
             """UPDATE session_branches SET agent_scope = ?
@@ -622,21 +544,6 @@ async def backfill_legacy_agent_scope(conn: aiosqlite.Connection, agent_scope: s
 
 
 async def warn_if_legacy_unscoped_history(conn: aiosqlite.Connection) -> None:
-    """Log once if pre-migration (``agent_scope = ''``) rows remain.
-
-    Unreachable via ``list_threads``/``load``/``reset`` from any agent-scoped
-    store until an operator runs, per thread_id (see
-    ``docs/migrations/agent-scope-namespacing.md``)::
-
-        UPDATE conversation_history SET agent_scope = '<agent-id>'
-        WHERE thread_id = '<thread-id>' AND agent_scope = '';
-
-    Also warns about unscoped ``session_branches`` rows (left by the
-    pre-row-id rebuild), which no scoped branch store lists until claimed::
-
-        UPDATE session_branches SET agent_scope = '<agent-id>'
-        WHERE session_id = '<session-id>' AND agent_scope = '';
-    """
     cur = await conn.execute(
         "SELECT EXISTS(SELECT 1 FROM conversation_history WHERE agent_scope = '')"
     )
@@ -665,7 +572,6 @@ async def warn_if_legacy_unscoped_history(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_outbox_agent_id_column(conn: aiosqlite.Connection) -> None:
-    """Add agent_id on memory_outbox when upgrading an existing DB."""
     names = await _column_names(conn, "memory_outbox")
     if not names:
         return
@@ -675,7 +581,6 @@ async def _ensure_outbox_agent_id_column(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_history_memory_columns(conn: aiosqlite.Connection) -> None:
-    """Add turn_id / message_id on conversation_history for the memory outbox."""
     names = await _column_names(conn, "conversation_history")
     if not names:
         return
@@ -688,7 +593,6 @@ async def _ensure_history_memory_columns(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_history_row_id_column(conn: aiosqlite.Connection) -> None:
-    """Add ``row_id`` on conversation_history when upgrading an existing DB."""
     names = await _column_names(conn, "conversation_history")
     if not names or "row_id" in names:
         return
@@ -701,7 +605,6 @@ async def _ensure_history_row_id_column(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_goal_ledger_source_row_column(conn: aiosqlite.Connection) -> None:
-    """Add ``source_row_id`` on goal_ledger when upgrading an existing DB."""
     names = await _column_names(conn, "goal_ledger")
     if not names or "source_row_id" in names:
         return
@@ -714,7 +617,6 @@ async def _ensure_goal_ledger_source_row_column(conn: aiosqlite.Connection) -> N
 
 
 async def _ensure_outbox_palace_id_column(conn: aiosqlite.Connection) -> None:
-    """Add palace_id on memory_outbox when upgrading an existing DB."""
     names = await _column_names(conn, "memory_outbox")
     if not names:
         return
@@ -727,7 +629,6 @@ async def _ensure_outbox_palace_id_column(conn: aiosqlite.Connection) -> None:
 
 
 async def _ensure_scheduled_loop_kind_columns(conn: aiosqlite.Connection) -> None:
-    """Migrate scheduled-loop kind fields and enforce one open goal per session."""
     names = await _column_names(conn, "scheduled_loops")
     if not names:
         return
@@ -826,12 +727,6 @@ async def _ensure_swarm_member_agent_columns(conn: aiosqlite.Connection) -> None
 
 
 async def open_connection(db_url: str | None = None) -> aiosqlite.Connection:
-    """Open aiosqlite connection, configure WAL, return ready connection.
-
-    ``isolation_level=None`` (autocommit) so manual ``BEGIN IMMEDIATE`` in
-    ``append_with_outbox`` / ``reset`` cannot nest inside an implicit
-    sqlite3 transaction. Same reason as ``observability/sqlite_exporter``.
-    """
     path = sqlite_path_from_db_url(db_url)
     if path != ":memory:":
         Path(path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)

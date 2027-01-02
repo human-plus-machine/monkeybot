@@ -1,5 +1,3 @@
-"""Tests for the immutable RuntimeConfig snapshot and ConfigStore (hot-reload Step 1)."""
-
 from __future__ import annotations
 
 import os
@@ -99,7 +97,6 @@ def test_pinned_env_beats_yaml_on_build_and_reload(
     assert reloaded.revision == first_revision + 1
     assert reloaded.model.name == "yaml-after-reload"
     assert reloaded.gateway.port == "2222"
-    # YAML-only model keys are not copied to process env; PORT pin is not rewritten.
     assert os.environ.get("MODEL_NAME") == "from-env"
     assert os.environ.get("PORT") == "2222"
 
@@ -401,8 +398,6 @@ def test_subagent_settings_included_in_snapshot_and_diff(
     assert pinned.subagent_settings.timeout_sec == 30.0
     assert pinned.subagent_settings.max_turns == 5
     assert pinned.subagent_settings.vertex_google_search is True
-    # A turn holding the pinned snapshot keeps its subagent settings even
-    # after the file changes and the store reloads to a new revision.
     assert get_subagent_settings(config=pinned).max_turns == 5
 
     yaml_path.write_text(
@@ -592,7 +587,6 @@ def test_retired_coding_enabled_warns_and_is_ignored(
     )
     apply_monkeybot_runtime_env(config_path=yaml_path, agent_root=tmp_path)
     assert "coding.enabled is retired" in caplog.text
-    # The retired flag must not turn the rest of the section off.
     assert get_config_store().current().coding.verification_gate.enabled is True
 
 
@@ -651,8 +645,14 @@ def test_invalid_verifier_section_does_not_abort_apply(
     cfg = get_config_store().current()
     assert cfg.verifier.enabled is False
     assert "Ignoring invalid verifier section" in caplog.text
+    assert any("verifier:" in w for w in cfg.warnings)
     with pytest.raises(ConfigError, match="verifier.enabled must be true or false"):
         get_verifier_config()
+
+    yaml_path.write_text("model:\n  provider: fake\nverifier:\n  enabled: true\n", encoding="utf-8")
+    reloaded, diff = get_config_store().reload(config_path=yaml_path, agent_root=tmp_path)
+    assert reloaded.warnings == ()
+    assert diff.warnings == ()
 
 
 def test_effective_max_turns_uses_pinned_snapshot(
@@ -713,7 +713,6 @@ def test_legacy_subagents_list_does_not_abort_apply(
 def test_duplicate_subagent_names_abort_snapshot_load(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Duplicate persona names must fail closed — not last-write-wins."""
     monkeypatch.chdir(tmp_path)
     yaml_path = _write_yaml(
         tmp_path,
@@ -814,7 +813,8 @@ def test_layout_export_overlays_resolved_paths(
     assert current_env("SKILLS_PATH") == str(layout.skills_path)
     assert current_env("AGENT_MD") == str(layout.agent_md_path)
     assert current_env("DB_URL") == layout.db_url
-    assert current_env("SKILLS_PATH") == os.environ["SKILLS_PATH"]
+    assert os.environ.get("SKILLS_PATH") is None
+    assert os.environ.get("AGENT_MD") is None
     assert cfg.paths.skills_path == str(layout.skills_path)
     assert cfg.paths.agent_md == str(layout.agent_md_path)
     assert cfg.paths.db_url == layout.db_url
@@ -1054,7 +1054,6 @@ def test_wsp_defaults_and_included_in_snapshot_and_diff(
 def test_invalid_wsp_section_fails_closed(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, section: str
 ) -> None:
-    """A typo must not silently turn a safety control off: load fails, reload keeps the old."""
     from monkeybot.core.config.settings import get_wsp_config
 
     monkeypatch.chdir(tmp_path)
@@ -1075,3 +1074,21 @@ def test_invalid_wsp_section_fails_closed(
     kept = get_config_store().current().wsp
     assert kept.python_screen.enabled is True
     assert kept.memory_guard.limit_mb == 256
+
+
+def test_config_store_module_has_no_internal_runtime_imports() -> None:
+    import ast
+    import sys
+
+    store_path = (
+        Path(__file__).resolve().parents[4] / "src" / "monkeybot" / "core" / "config" / "store.py"
+    )
+    tree = ast.parse(store_path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            top = node.module.split(".")[0]
+            assert top in sys.stdlib_module_names or top == "__future__", node.module
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                top = alias.name.split(".")[0]
+                assert top in sys.stdlib_module_names, alias.name

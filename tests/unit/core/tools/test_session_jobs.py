@@ -1,5 +1,3 @@
-"""Session-owned background commands survive the turn that started them."""
-
 from __future__ import annotations
 
 import asyncio
@@ -356,3 +354,25 @@ async def test_settled_local_job_releases_proc_handle(tmp_path: Path) -> None:
     killed = await jobs.kill(job.job_id)
     assert killed.status is JobStatus.EXITED
     await jobs.aclose("done")
+
+
+@pytest.mark.asyncio
+async def test_wait_for_exit_uses_exit_event_without_hanging_on_wait() -> None:
+    from unittest.mock import MagicMock
+
+    from monkeybot.core.tools.session_jobs import wait_for_exit
+
+    never_done = asyncio.Event()
+    proc = MagicMock()
+    proc.returncode = None
+
+    async def _hang() -> int:
+        await never_done.wait()
+        return 0
+
+    proc.wait = _hang
+    exited = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    loop.call_later(0.02, exited.set)
+    timed_out = await wait_for_exit(proc, timeout=5.0, exited=exited)
+    assert timed_out is False

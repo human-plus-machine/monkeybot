@@ -1,5 +1,3 @@
-"""Phase 6 integration: observability stories 1–3 wired end-to-end."""
-
 from __future__ import annotations
 
 import asyncio
@@ -32,8 +30,8 @@ from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
 from testkit.context import _ctx_with_task
 from testkit.history import FakeHistory
 from testkit.inspectors import AllowInspector
-from testkit.mcp import TraceNoMCP as _NoMCP
-from testkit.memory import trace_mem_sub as _mem_sub
+from testkit.mcp import NoMCP as _NoMCP
+from testkit.memory import make_memory_subsystem as _mem_sub
 from testkit.provider import FakeProvider
 
 
@@ -62,7 +60,6 @@ def _w3c_textmap() -> None:
 
 @pytest.mark.t2
 def test_observability_public_api_exports_stories_1_through_3() -> None:
-    """Story 1 init/spans, Story 2 propagation, Story 3 contract helpers share one package."""
     required = {
         "init_observability",
         "shutdown_observability",
@@ -132,7 +129,6 @@ async def gateway_client_otel(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> AsyncIterator[tuple[AsyncClient, InMemorySpanExporter]]:
-    """ASGI client with OTel enabled and in-memory span export."""
     exporter = InMemorySpanExporter()
 
     def _memory_processor(_kind: str) -> SimpleSpanProcessor:
@@ -196,7 +192,6 @@ async def gateway_client_otel(
 async def test_gateway_e2e_simple_reply_emits_nested_spans(
     gateway_client_otel: tuple[AsyncClient, InMemorySpanExporter],
 ) -> None:
-    """Gateway startup (Story 1) + loop run (Story 1) on one chat turn."""
     client, exporter = gateway_client_otel
     from monkeybot.gateway.sse.app import app
 
@@ -235,7 +230,6 @@ async def test_integrated_run_task_subagent_shares_parent_trace_id(
     monkeypatch: pytest.MonkeyPatch,
     otel_memory_exporter: Any,
 ) -> None:
-    """Story 1 loop spans + Story 2 inject/extract across tool task → subagent worker."""
     from monkeybot.core.subagents import subagent_worker
 
     mem_root = tmp_path / "mem"

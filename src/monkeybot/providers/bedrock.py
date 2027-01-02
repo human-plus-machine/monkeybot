@@ -1,5 +1,3 @@
-"""AWS Bedrock provider (Claude via Anthropic SDK; other models via Converse)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -39,8 +37,6 @@ _CONVERSE_EFFORT_WARNED: set[str] = set()
 
 
 class BedrockProvider:
-    """Bedrock models via Anthropic (Claude) or Converse (Grok, Nova, Llama, …)."""
-
     @property
     def name(self) -> str:
         return "bedrock"
@@ -56,6 +52,7 @@ class BedrockProvider:
         temperature: float | None = None,
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        thinking_budget: int | None = None,
     ) -> None:
         self._aws_region = (
             (aws_region or "").strip()
@@ -71,6 +68,7 @@ class BedrockProvider:
         self._temperature = sampling.temperature
         self._max_tokens = sampling.max_tokens
         self._reasoning_effort = sampling.reasoning_effort
+        self._thinking_budget = thinking_budget
         self._runtime: Any = None
         self._runtime_lock = asyncio.Lock()
 
@@ -83,7 +81,6 @@ class BedrockProvider:
         return cached_sdk_client(
             ("bedrock-anthropic", region),
             lambda: AsyncAnthropicBedrock(aws_region=region),
-            # Read by the constructor when not passed in.
             fingerprint=sdk_env("ANTHROPIC_BEDROCK_", "AWS_BEARER_TOKEN_BEDROCK"),
         )
 
@@ -165,9 +162,6 @@ class BedrockProvider:
         thinking_budget: int | None = None,
         hints: ProviderCallHints | None = None,
     ) -> AsyncIterator[ProviderEvent]:
-        # thinking_budget is not forwarded: Converse has no budget field, and the
-        # Claude path sends reasoning_effort instead of a manual budget.
-        del thinking_budget
         size = await request_bytes_sliced(messages, tools)
         messages = trim_message_media_for_byte_budget(
             messages, tools, provider=self.name, known_bytes=size
@@ -178,16 +172,13 @@ class BedrockProvider:
             else self._max_tokens
         )
         if not uses_anthropic_bedrock(model):
-            if self._reasoning_effort and model not in _CONVERSE_EFFORT_WARNED:
-                _CONVERSE_EFFORT_WARNED.add(model)
-                _log.warning(
-                    "reasoning_effort is ignored on the Bedrock Converse path %s",
-                    kv(
-                        provider="bedrock",
-                        model=model,
-                        reasoning_effort=self._reasoning_effort,
-                    ),
-                )
+            suppress = suppress_thinking_for_auxiliary_call(messages, tools)
+            effective_effort = None if suppress else self._reasoning_effort
+            effective_budget = (
+                None
+                if suppress
+                else (thinking_budget if thinking_budget is not None else self._thinking_budget)
+            )
             _log.info(
                 "Bedrock dispatch %s",
                 kv(provider="bedrock", model=model, path="converse"),
@@ -200,7 +191,24 @@ class BedrockProvider:
                 max_tokens=output_tokens,
                 temperature=self._temperature,
                 cache_retention=retention,
+                thinking_budget=effective_budget,
+                reasoning_effort=effective_effort,
+                provider=self.name,
             )
+            if (
+                (effective_effort or effective_budget is not None)
+                and "additionalModelRequestFields" not in kwargs
+                and model not in _CONVERSE_EFFORT_WARNED
+            ):
+                _CONVERSE_EFFORT_WARNED.add(model)
+                _log.warning(
+                    "reasoning_effort is ignored on the Bedrock Converse path %s",
+                    kv(
+                        provider="bedrock",
+                        model=model,
+                        reasoning_effort=effective_effort,
+                    ),
+                )
             client = await self._runtime_client()
             async for event in iter_converse_stream(
                 client,

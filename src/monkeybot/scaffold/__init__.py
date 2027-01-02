@@ -1,9 +1,3 @@
-"""Compatibility shim — scaffolding lives in ``monkeybot_cli.scaffold``.
-
-Docker images and older imports still use ``monkeybot.scaffold.run_new``. Prefer
-``from monkeybot_cli.scaffold import run_new`` in new code.
-"""
-
 from __future__ import annotations
 
 try:

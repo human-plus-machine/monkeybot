@@ -1,5 +1,3 @@
-"""Deterministic in-loop progress tracker. Computes suspicion, not verdicts."""
-
 from __future__ import annotations
 
 import json
@@ -34,7 +32,6 @@ from monkeybot.core.verifier.port import EvidenceBundle
 logger = logging.getLogger(__name__)
 
 _THREAD_STATE_CAP = 256
-_BUDGET_FRACTION = 0.5
 
 
 @dataclass
@@ -45,7 +42,6 @@ class _ThreadTrack:
     request_id: str = ""
     research_calls: int = 0
     empty_search_streak: int = 0
-    no_text_turns: int = 0
     inner_turn: int = 0
     emitted_this_turn: bool = False
     seen_tool: bool = False
@@ -56,8 +52,6 @@ class _ThreadTrack:
 
 
 class ProgressTracker:
-    """Write-side observer. Cold record → no accumulation signal."""
-
     def __init__(
         self,
         mailbox: VerdictMailbox,
@@ -72,10 +66,12 @@ class ProgressTracker:
         self._judge = judge
         self._by_thread: OrderedDict[str, _ThreadTrack] = OrderedDict()
 
-    def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.POST_TOOL, self.on_post_tool)
-        manager.register(HookEvent.AFTER_PROVIDER_RESPONSE, self.on_after_provider)
-        manager.register(HookEvent.POST_TURN, self.on_post_turn)
+    def register(self, manager: HookManager, *, priority: int = 0) -> None:
+        manager.register(HookEvent.POST_TOOL, self.on_post_tool, priority=priority)
+        manager.register(
+            HookEvent.AFTER_PROVIDER_RESPONSE, self.on_after_provider, priority=priority
+        )
+        manager.register(HookEvent.POST_TURN, self.on_post_turn, priority=priority)
 
     async def on_post_tool(self, payload: HookPayload) -> None:
         try:
@@ -119,12 +115,6 @@ class ProgressTracker:
         return state
 
     def fork_thread(self, source_thread: str, target_thread: str) -> None:
-        """Start ``target_thread`` with ``source_thread``'s workspace knowledge.
-
-        File reads and write counts carry over because a history rewrite does
-        not revert the workspace. Turn-scoped counters start fresh, or the new
-        branch would inherit suspicion from turns it dropped.
-        """
         source = self._by_thread.get(source_thread)
         if source is None:
             self._by_thread.pop(target_thread, None)
@@ -140,7 +130,6 @@ class ProgressTracker:
             self._by_thread.popitem(last=False)
 
     def reset_conversation_state(self, thread_id: str) -> None:
-        """Clear turn-scoped counters on ``thread_id``; workspace knowledge stays."""
         state = self._by_thread.get(thread_id)
         if state is None:
             return
@@ -254,43 +243,14 @@ class ProgressTracker:
 
     def _observe_provider(self, payload: HookPayload) -> None:
         state = self._state(payload.thread_id)
-        warm = state.seen_provider
         state.inner_turn = payload.inner_turn or state.inner_turn
         state.emitted_this_turn = False
-        call_tokens = 0
         if payload.usage:
             call_tokens = int(payload.usage.get("input_tokens") or 0) + int(
                 payload.usage.get("output_tokens") or 0
             )
             if self._judge is not None and call_tokens:
                 self._judge.note_agent_tokens(payload.thread_id, payload.request_id, call_tokens)
-        text = (payload.assistant_text or "").strip()
-        has_tools = bool(payload.tool_requests)
-        if has_tools and not text:
-            state.no_text_turns += 1
-        else:
-            state.no_text_turns = 0
-        # budget_burn / no_progress fire on healthy long tool loops. Log only
-        # until a later phase proves precision; do not put them on the mailbox.
-        if warm and state.no_text_turns >= self._config.suspicion_threshold:
-            logger.info(
-                "progress_tracker signal %s",
-                kv(
-                    thread_id=payload.thread_id,
-                    signals="no_progress",
-                    mailbox=False,
-                ),
-            )
-        window = payload.ctx.context_window_tokens
-        if warm and window > 0 and call_tokens >= int(window * _BUDGET_FRACTION):
-            logger.info(
-                "progress_tracker signal %s",
-                kv(
-                    thread_id=payload.thread_id,
-                    signals="budget_burn",
-                    mailbox=False,
-                ),
-            )
         state.seen_provider = True
 
     def _observe_turn_end(self, payload: HookPayload) -> None:
@@ -329,8 +289,6 @@ class ProgressTracker:
                     if keyed.match_key == constraint.match_key:
                         count = n
                         break
-                # A correction entry is the user stating the rule. Touching that
-                # path is the repeat. A goal constraint with no correction stays a touch.
                 if count >= 1:
                     signals.append("repeat_correction")
                 else:
@@ -414,7 +372,6 @@ def _tracked_path(path: str) -> str:
 
 
 def _is_created_write(payload: HookPayload) -> bool:
-    """True when write_file created a file that did not exist before this call."""
     if payload.tool_name != "write_file" or payload.tool_error:
         return False
     raw = payload.tool_result
@@ -428,7 +385,6 @@ def _is_created_write(payload: HookPayload) -> bool:
 
 
 def _is_empty_web_search(payload: HookPayload) -> bool:
-    """True when ``web_search`` succeeded with zero results."""
     if payload.tool_name != "web_search" or payload.tool_error:
         return False
     raw = payload.tool_result

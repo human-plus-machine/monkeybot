@@ -1,5 +1,3 @@
-"""Helpers for starting the combined (SSE + realtime) gateway from the CLI."""
-
 from __future__ import annotations
 
 import asyncio
@@ -10,7 +8,11 @@ from pathlib import Path
 
 import httpx
 
-from monkeybot_cli.process_tree import popen_kwargs_for_platform, stop_process_group_async
+from monkeybot_cli.process_tree import (
+    assign_process_to_job,
+    popen_kwargs_for_platform,
+    stop_process_group_async,
+)
 from monkeybot_cli.runtime_python import (
     COMBINED_GATEWAY_MODULE,
     gateway_argv,
@@ -21,7 +23,6 @@ logger = logging.getLogger(__name__)
 
 
 def _find_workspace_dir(start: Path | None = None) -> Path | None:
-    """Find the directory containing ``monkeybot_config/monkeybot.yaml``."""
     start = start or Path.cwd()
     for path in [start, *start.parents]:
         if (path / "monkeybot_config" / "monkeybot.yaml").exists():
@@ -30,7 +31,6 @@ def _find_workspace_dir(start: Path | None = None) -> Path | None:
 
 
 def _load_dotenv(workspace_dir: Path) -> None:
-    """Load workspace ``.env`` into the current process environment."""
     env_file = workspace_dir / ".env"
     if not env_file.exists():
         return
@@ -51,7 +51,6 @@ def _http_base_from_ws_url(url: str) -> str:
 
 
 async def _is_gateway_healthy(url: str, timeout: float = 2.0) -> bool:
-    """Return True if ``GET {http_base}/health`` succeeds."""
     base = _http_base_from_ws_url(url)
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
@@ -63,7 +62,6 @@ async def _is_gateway_healthy(url: str, timeout: float = 2.0) -> bool:
 
 
 async def _wait_for_gateway(url: str, max_wait: float = 30.0) -> bool:
-    """Poll health until ready or timeout."""
     deadline = asyncio.get_event_loop().time() + max_wait
     while asyncio.get_event_loop().time() < deadline:
         if await _is_gateway_healthy(url):
@@ -73,7 +71,6 @@ async def _wait_for_gateway(url: str, max_wait: float = 30.0) -> bool:
 
 
 def _url_is_local(url: str) -> bool:
-    """Return True if the URL points to localhost/127.0.0.1."""
     parsed = urllib.parse.urlparse(url)
     host = (parsed.hostname or "").lower()
     return host in {"localhost", "127.0.0.1", "::1"}
@@ -84,7 +81,6 @@ async def start_gateway_if_needed(
     *,
     start: bool = True,
 ) -> asyncio.subprocess.Process | None:
-    """Start a local combined gateway if requested and not already healthy."""
     if not start:
         return None
     if not _url_is_local(url):
@@ -121,6 +117,7 @@ async def start_gateway_if_needed(
         stderr=None,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
 
     if not await _wait_for_gateway(url):
         await stop_process_group_async(proc)
@@ -131,12 +128,6 @@ async def start_gateway_if_needed(
 
 
 async def stop_gateway(proc: asyncio.subprocess.Process | None) -> None:
-    """Terminate a gateway subprocess started by :func:`start_gateway_if_needed`.
-
-    The leader's exit is not enough: a shim can die on SIGTERM while a
-    grandchild is still listening. ``stop_process_group_async`` signals the
-    group and escalates if anything remains.
-    """
     if proc is None:
         return
     await stop_process_group_async(proc)

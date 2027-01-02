@@ -1,12 +1,13 @@
-"""One lock-coordinated MemPalace writer per agent palace."""
-
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import sys
+import threading
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 from monkeybot.core.memory.observability import (
     Timer,
@@ -15,19 +16,97 @@ from monkeybot.core.memory.observability import (
     memory_span,
 )
 from monkeybot.core.memory.outbox import OutboxRow, OutboxStore, is_permanent_error
-from monkeybot.core.memory.palace import PalacePort
+from monkeybot.core.memory.palace import MemPalaceAdapter, PalacePort
 
 logger = logging.getLogger(__name__)
 
 _STOP_TIMEOUT_S = 10.0
-# Dedicated pool so a hung embedder is not joined via asyncio.to_thread's default
-# executor at interpreter exit. Never shut down.
-_UPSERT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="memory-palace-upsert")
+
+
+class _RemoteUpsertError(RuntimeError):
+    def __init__(self, error_class: str, message: str) -> None:
+        super().__init__(message)
+        self.error_class = error_class
+
+
+class _SubprocessUpsertClient:
+    def __init__(self, palace: MemPalaceAdapter) -> None:
+        self._palace = palace
+        self._proc: asyncio.subprocess.Process | None = None
+        self._lock = asyncio.Lock()
+
+    async def _ensure_started(self) -> asyncio.subprocess.Process:
+        proc = self._proc
+        if proc is not None and proc.returncode is None:
+            return proc
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "monkeybot.core.memory.upsert_worker",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        init_payload = {
+            "palace_path": str(self._palace.palace_path),
+            "agent_name": self._palace._agent_name,
+            "backend": self._palace.backend,
+            "embedding_model": self._palace.embedding_model,
+        }
+        assert proc.stdin is not None
+        proc.stdin.write((json.dumps(init_payload, ensure_ascii=False) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+        self._proc = proc
+        return proc
+
+    async def upsert(self, row: OutboxRow) -> float:
+        async with self._lock:
+            proc = await self._ensure_started()
+            assert proc.stdin is not None
+            assert proc.stdout is not None
+            req = {
+                "id": row.id,
+                "content": row.content or "",
+                "metadata": row.metadata(),
+            }
+            proc.stdin.write((json.dumps(req, ensure_ascii=False) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+            raw = await proc.stdout.readline()
+            if not raw:
+                await self.terminate()
+                raise RuntimeError("memory upsert worker exited unexpectedly")
+            resp: dict[str, Any] = json.loads(raw.decode("utf-8"))
+            if not resp.get("ok"):
+                raise _RemoteUpsertError(
+                    str(resp.get("error_class") or "RuntimeError"),
+                    str(resp.get("error") or "memory upsert failed"),
+                )
+            return float(resp.get("wait_ms") or 0.0)
+
+    async def terminate(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is None:
+            return
+        if proc.returncode is None:
+            if proc.stdin is not None:
+                with contextlib.suppress(OSError):
+                    proc.stdin.close()
+            with contextlib.suppress(ProcessLookupError):
+                proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=0.5)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                with contextlib.suppress(TimeoutError, ProcessLookupError):
+                    await asyncio.wait_for(proc.wait(), timeout=1.0)
+        elif proc.stdin is not None:
+            with contextlib.suppress(OSError):
+                proc.stdin.close()
 
 
 class MemoryWriter:
-    """Drains the durable outbox into the per-agent palace."""
-
     def __init__(
         self,
         *,
@@ -52,6 +131,9 @@ class MemoryWriter:
         self._in_flight = 0
         self._idle = asyncio.Event()
         self._idle.set()
+        self._subprocess_client: _SubprocessUpsertClient | None = (
+            _SubprocessUpsertClient(palace) if isinstance(palace, MemPalaceAdapter) else None
+        )
 
     def start(self) -> None:
         if self._task is None or self._task.done():
@@ -63,11 +145,6 @@ class MemoryWriter:
         self._wake.set()
 
     async def drain(self, *, timeout_s: float = 5.0) -> int:
-        """Flush pending rows until empty or timeout. Pending rows survive timeout.
-
-        The budget covers the in-flight embed. A hung embedder is abandoned and
-        its claimed rows return to ``pending``. The worker thread may still run.
-        """
         loop = asyncio.get_running_loop()
         deadline = loop.time() + max(0.1, timeout_s)
         flushed = 0
@@ -91,11 +168,6 @@ class MemoryWriter:
         return flushed
 
     async def stop(self, *, timeout_s: float = _STOP_TIMEOUT_S) -> None:
-        """Finish the in-flight write if it completes within ``timeout_s``.
-
-        A hung embedder must not block gateway shutdown forever. After the
-        timeout the writer task is abandoned; the worker thread may still run.
-        """
         self._stopped = True
         self._wake.set()
         task = self._task
@@ -111,6 +183,8 @@ class MemoryWriter:
                 with contextlib.suppress(asyncio.CancelledError, TimeoutError):
                     await asyncio.wait_for(task, timeout=0.2)
         self._task = None
+        if self._subprocess_client is not None:
+            await self._subprocess_client.terminate()
         with contextlib.suppress(TimeoutError):
             await asyncio.wait_for(self._idle.wait(), timeout=0.2)
         log_event("writer_stop", memory_status="ok", memory_backend=self._backend)
@@ -170,7 +244,9 @@ class MemoryWriter:
                     memory_lock_wait_ms=round(wait_ms, 1),
                 )
             except Exception as exc:
-                error_class = type(exc).__name__
+                error_class = (
+                    exc.error_class if isinstance(exc, _RemoteUpsertError) else type(exc).__name__
+                )
                 permanent = is_permanent_error(error_class)
                 logger.warning(
                     "memory writer upsert failed id=%s permanent=%s: %r",
@@ -194,16 +270,47 @@ class MemoryWriter:
         return committed
 
     async def _upsert_async(self, row: OutboxRow) -> float:
-        """Run the palace upsert off the event loop.
-
-        Uses a dedicated executor (never shut down) so a hung embedder is not
-        joined via ``asyncio.to_thread``'s default executor at interpreter exit.
-        """
+        if self._subprocess_client is not None:
+            with memory_span(
+                "monkeybot.memory.writer.flush",
+                **{
+                    "memory.backend": self._backend,
+                    "memory.embedding_model": self._embedding_model,
+                    "memory.operation": "flush",
+                    "memory.batch_size": 1,
+                },
+            ) as span:
+                if row.traceparent:
+                    link_to_traceparent(span, row.traceparent)
+                return await self._subprocess_client.upsert(row)
         loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(_UPSERT_EXECUTOR, self._upsert_one, row)
+        future: asyncio.Future[float] = loop.create_future()
+
+        def _worker() -> None:
+            try:
+                result = self._upsert_one(row)
+            except BaseException as exc:
+
+                def _fail(err: BaseException = exc) -> None:
+                    if not future.done():
+                        future.set_exception(err)
+
+                if not future.done():
+                    loop.call_soon_threadsafe(_fail)
+            else:
+
+                def _succeed(val: float = result) -> None:
+                    if not future.done():
+                        future.set_result(val)
+
+                if not future.done():
+                    loop.call_soon_threadsafe(_succeed)
+
+        thread = threading.Thread(target=_worker, name="memory-palace-upsert", daemon=True)
+        thread.start()
+        return await future
 
     def _upsert_one(self, row: OutboxRow) -> float:
-        """Lock ownership lives in this worker thread for the duration of the upsert."""
         lock_timer = Timer()
         with self._palace.acquire_write_lock():
             wait_ms = lock_timer.ms()

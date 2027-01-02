@@ -1,5 +1,3 @@
-"""Safe memory spans and structured logs (no verbatim content)."""
-
 from __future__ import annotations
 
 import logging

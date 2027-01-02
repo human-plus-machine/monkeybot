@@ -1,13 +1,8 @@
-"""Self-checks for the live preflight (regression/t4/preflight.py). No network, no real key.
-
-Every provider here is a local stand-in; the key files are temporary and hold made-up values.
-The real repo-root .env is never read: ``ENV_FILE`` points into ``tmp_path`` in every test.
-"""
-
 from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 from typing import Any
@@ -26,23 +21,15 @@ from regression.t4.preflight import (
 )
 from regression.t4.report import main
 
-FAKE_KEY = "fake-key-0123456789abcdef"  # not a real key; never leaves this process
-_DEFAULT_ENV_FILE = preflight.ENV_FILE  # captured before any test patches it; never opened
+FAKE_KEY = "fake-key-0123456789abcdef"
+_DEFAULT_ENV_FILE = preflight.ENV_FILE
 
 
 @pytest.fixture(autouse=True)
 def _no_ambient_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
-    """No key in the environment and no key file anywhere the code could look.
-
-    Any spelling of the key name is removed too: deepeval's pytest plugin loads ``<cwd>/.env``
-    into the environment at startup, so a lowercase ``ollama_api_key`` can be ambient here.
-    """
-    import os
-
-    monkeypatch.setenv(KEY_VAR, "placeholder")
-    monkeypatch.delenv(KEY_VAR)  # registers the restore; also undoes ensure_key's export
     for name in [n for n in os.environ if n.upper() == KEY_VAR]:
-        monkeypatch.delenv(name)
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv(KEY_VAR, raising=False)
     monkeypatch.delenv("MONKEYBOT_AGENT_CONFIG", raising=False)
     missing = tmp_path / "no-such.env"
     monkeypatch.setattr(preflight, "ENV_FILE", missing)
@@ -51,8 +38,6 @@ def _no_ambient_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 
 
 class _Stream:
-    """A provider whose ``stream`` yields scripted events or raises."""
-
     def __init__(self, events: Sequence[Any] = (), *, error: Exception | None = None) -> None:
         self.events = list(events)
         self.error = error
@@ -332,7 +317,6 @@ def test_the_agent_model_comes_from_the_agent_project() -> None:
 def test_the_cli_exits_2_with_the_message_and_a_run_error(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    # main() sets this default for a live run; the monkeypatch restores it afterwards.
     monkeypatch.setenv("MONKEYBOT_AGENT_CONFIG", str(preflight.AGENT_CONFIG))
     code = main(["--suite", "smoke", "--ledger-dir", str(tmp_path / "ledger")])
     captured = capsys.readouterr()

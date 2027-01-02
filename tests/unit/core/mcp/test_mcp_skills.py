@@ -1,5 +1,3 @@
-"""Unit tests for Skills over MCP (``io.modelcontextprotocol/skills``) and ``deferTools``."""
-
 from __future__ import annotations
 
 import hashlib
@@ -7,6 +5,7 @@ import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
@@ -42,25 +41,28 @@ def _make_fake_skills_session(
         input_schema={"type": "object", "properties": {"workspace_id": {"type": "string"}}},
     )
 
-    async def _list_skills() -> dict[str, object]:
-        return {
-            "skills": [
-                {
-                    "uri": "skill://spaces/space-todos",
-                    "name": "space-todos",
-                    "description": "Manage space to-dos",
-                    "files": [
-                        {
-                            "path": "SKILL.md",
-                            "uri": "skill://spaces/space-todos/SKILL.md",
-                            "mimeType": "text/markdown",
-                            "size": len(skill_markdown.encode("utf-8")),
-                            "digest": digest,
-                        }
-                    ],
-                }
-            ]
-        }
+    skill_payload: dict[str, object] = {
+        "uri": "skill://spaces/space-todos",
+        "name": "space-todos",
+        "description": "Manage space to-dos",
+        "files": [
+            {
+                "path": "SKILL.md",
+                "uri": "skill://spaces/space-todos/SKILL.md",
+                "mimeType": "text/markdown",
+                "size": len(skill_markdown.encode("utf-8")),
+                "digest": digest,
+            }
+        ],
+    }
+
+    async def _send_request(req: Any, _adapter: Any = None) -> dict[str, object]:
+        method = getattr(req, "method", None)
+        if method == "skills/list":
+            return {"skills": [skill_payload]}
+        if method == "skills/get":
+            return {"skill": skill_payload}
+        raise ValueError(f"Unexpected MCP request method: {method}")
 
     async def _read_resource(uri: str) -> SimpleNamespace:
         assert uri == "skill://spaces/space-todos/SKILL.md"
@@ -78,7 +80,7 @@ def _make_fake_skills_session(
         server_capabilities=caps,
         initialize=AsyncMock(return_value=None),
         list_tools=AsyncMock(return_value=SimpleNamespace(tools=[tool])),
-        list_skills=_list_skills,
+        send_request=_send_request,
         read_resource=AsyncMock(side_effect=_read_resource),
     )
 
@@ -182,14 +184,12 @@ async def test_defer_tools_exposes_skills_and_unhides_on_skill_read(tmp_path: Pa
         mcp_visibility=visibility,
     )
 
-    # Skills appear in TurnContext and ## Skills prompt, while spaces__* tools stay hidden.
     assert any(s.name == "space-todos" and s.mcp_server == "spaces" for s in ctx.skills)
     assert visibility.is_hidden("spaces")
     assert not any(t.name.startswith("spaces__") for t in ctx.tools)
     prompt = compose_system_prompt(ctx)
     assert "- space-todos — Manage space to-dos" in prompt
 
-    # Reading skills/space-todos/SKILL.md routes through MCP, verifies digest, and unhides spaces.
     executor = CoreToolExecutor(
         workspace_root=workspace,
         memory=None,
@@ -209,7 +209,6 @@ async def test_defer_tools_exposes_skills_and_unhides_on_skill_read(tmp_path: Pa
     assert "space_todos_list" in payload["content"]
     assert "now active" in payload["note"]
 
-    # Re-building context on the next turn keeps spaces visible (seeded only once per session).
     ctx2 = await build_context(
         thread_id="t1",
         request_id="r2",
@@ -226,7 +225,6 @@ async def test_defer_tools_exposes_skills_and_unhides_on_skill_read(tmp_path: Pa
     assert not visibility.is_hidden("spaces")
     assert any(t.name == "spaces__space_todos_list" for t in ctx2.tools)
 
-    # list_skills surfaces source="mcp" metadata.
     listed_res = await executor.execute(
         call=ToolCall(call_id="c2", name="list_skills", args={}),
         ctx=ctx2,
@@ -235,7 +233,6 @@ async def test_defer_tools_exposes_skills_and_unhides_on_skill_read(tmp_path: Pa
     assert listed_payload["skills"][0]["source"] == "mcp"
     assert listed_payload["skills"][0]["server"] == "spaces"
 
-    # enable_mcp also returns skills metadata alongside tools.
     enable_res = await executor.execute(
         call=ToolCall(call_id="c3", name="enable_mcp", args={"name": "spaces"}),
         ctx=ctx2,

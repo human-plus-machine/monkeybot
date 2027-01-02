@@ -1,17 +1,3 @@
-"""
-Comprehensive tests for Terminal Executor.
-
-This test suite ensures 100% coverage of security-critical paths in the
-Terminal Executor, including:
-    - Command allowlist validation
-    - Path allowlist validation
-    - Timeout handling with process cleanup
-    - Output truncation
-    - Error handling
-
-Security tests are marked with SECURITY comment for easy identification.
-"""
-
 import asyncio
 
 import pytest
@@ -36,25 +22,14 @@ from monkeybot.core.tools.terminal import (
 
 @pytest.fixture
 def executor():
-    """Create a terminal executor instance for testing."""
     return TerminalExecutor()
 
 
 @pytest.fixture
 def test_data_dir(tmp_path):
-    """
-    Create temporary test data directory.
-
-    Creates a directory structure that mimics the allowed paths:
-        tmp_path/
-            data/
-                memory/
-                    test.txt
-    """
     data_dir = tmp_path / "data" / "memory"
     data_dir.mkdir(parents=True)
 
-    # Create a test file
     test_file = data_dir / "test.txt"
     test_file.write_text("Hello from test file")
 
@@ -62,16 +37,8 @@ def test_data_dir(tmp_path):
 
 
 class TestTerminalExecutorSecurity:
-    """
-    Security-focused tests for Terminal Executor.
-
-    These tests verify that the security boundary is properly enforced.
-    ALL tests in this class must pass for the system to be secure.
-    """
-
     @pytest.mark.asyncio
     async def test_allowed_command_succeeds(self, executor):
-        """SECURITY: Test that allowed command executes successfully."""
         result = await executor.execute("echo", ["Hello World"])
 
         assert isinstance(result, ExecutionResult)
@@ -81,8 +48,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_blocked_command_raises_security_error(self, executor):
-        """SECURITY: Test that blocked command raises SecurityError."""
-        # Test various dangerous commands
         dangerous_commands = ["rm", "curl", "wget", "sudo", "chmod", "chown"]
 
         for cmd in dangerous_commands:
@@ -93,8 +58,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_allowed_path_succeeds(self, executor, test_data_dir):
-        """SECURITY: Test that command with allowed path succeeds."""
-        # Create test file in allowed directory (using test-data which is in ALLOWED_PATHS)
         test_file = test_data_dir / "test-data" / "test.txt"
         test_file.parent.mkdir(parents=True, exist_ok=True)
         test_file.write_text("Hello from allowed path")
@@ -106,8 +69,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_blocked_path_raises_security_error(self, executor):
-        """SECURITY: Test that command with blocked path raises SecurityError."""
-        # Test various system paths that should be blocked
         dangerous_paths = [
             "/etc/passwd",
             "/etc/shadow",
@@ -124,15 +85,11 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_path_traversal_blocked(self, executor):
-        """SECURITY: Test that path traversal attempts are blocked."""
-        # Attempt to use path traversal to access unauthorized files
-        # These paths start with allowed prefixes but try to escape
         traversal_attempts = [
-            "./unauthorized/path/file.txt",  # Not in allowed paths
-            "/etc/passwd",  # System file
+            "./unauthorized/path/file.txt",
+            "/etc/passwd",
         ]
 
-        # These should be blocked by the allowlist check
         for path in traversal_attempts:
             with pytest.raises(SecurityError) as exc_info:
                 await executor.execute("cat", [path])
@@ -169,7 +126,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_temp_roots_are_not_implicitly_allowed(self, tmp_path):
-        """SECURITY: /tmp is a real palace location, never a blanket exemption."""
         secret = tmp_path / "memory" / "private.txt"
         secret.parent.mkdir(parents=True)
         secret.write_text("PRIVATE-CONTENT", encoding="utf-8")
@@ -181,7 +137,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_temp_directory_is_allowed_when_explicitly_listed(self, tmp_path):
-        """Callers that need a temp directory opt in by listing it."""
         secret = tmp_path / "notes.txt"
         secret.write_text("explicitly allowed", encoding="utf-8")
         executor = TerminalExecutor(allowed_path_prefixes=[str(tmp_path)])
@@ -206,8 +161,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_relative_prefixes_anchor_to_workspace_root_not_external_cwd(self, tmp_path):
-        """SECURITY: When workspace_root is set, relative prefixes (./src/, ../memory/)
-        resolve against workspace_root, not against an external granted cwd."""
         workspace = tmp_path / "agent" / "workspace"
         (workspace / "src").mkdir(parents=True)
         (workspace / "sub").mkdir(parents=True)
@@ -226,12 +179,10 @@ class TestTerminalExecutorSecurity:
             workspace_root=workspace,
         )
 
-        # From a workspace subdir, ../src/main.py still resolves inside workspace/src.
         res = await executor.execute("cat", ["../src/main.py"], cwd=workspace / "sub")
         assert res.exit_code == 0
         assert "ws" in res.stdout
 
-        # From an external granted cwd, ../memory/ must NOT unlock <granted>/../memory.
         with pytest.raises(SecurityError, match="not allowed"):
             await executor.execute(
                 "cat",
@@ -240,7 +191,6 @@ class TestTerminalExecutorSecurity:
                 extra_allowed_paths=[granted],
             )
 
-        # And ./src/ must NOT exempt <granted>/src/.env from credential screening.
         with pytest.raises(SecurityError, match="protected credential path"):
             await executor.execute(
                 "cat",
@@ -251,8 +201,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_subdirectory_of_allowed_path_succeeds(self, executor, test_data_dir):
-        """SECURITY: Test that subdirectories of allowed paths are accessible."""
-        # Create nested directory structure
         nested_dir = test_data_dir / "test-data" / "nested" / "deep" / "path"
         nested_dir.mkdir(parents=True, exist_ok=True)
         nested_file = nested_dir / "file.txt"
@@ -265,8 +213,6 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_command_with_no_path_arguments_succeeds(self, executor):
-        """SECURITY: Test that commands with no path arguments work."""
-        # Commands with only flags/values (no paths) should work
         result = await executor.execute("python3", ["--version"])
 
         assert result.exit_code == 0
@@ -274,37 +220,26 @@ class TestTerminalExecutorSecurity:
 
     @pytest.mark.asyncio
     async def test_empty_arguments_succeeds(self, executor):
-        """SECURITY: Test that commands with empty arguments work."""
-        # ls with no arguments should work (doesn't access filesystem via args)
         result = await executor.execute("ls", [])
 
         assert result.exit_code == 0
 
     @pytest.mark.asyncio
     async def test_git_allowed_and_version_runs(self, executor):
-        """SECURITY: git is on the allowlist and runs (requires git in PATH)."""
         result = await executor.execute("git", ["--version"])
         assert result.exit_code == 0
         assert "git version" in result.stdout.lower()
 
     @pytest.mark.asyncio
     async def test_gh_allowed_and_version_runs(self, executor):
-        """SECURITY: gh is on the allowlist and runs (requires GitHub CLI in PATH)."""
         result = await executor.execute("gh", ["--version"])
         assert result.exit_code == 0
         assert "gh version" in result.stdout.lower()
 
 
 class TestTerminalExecutorExecution:
-    """
-    Functional tests for Terminal Executor.
-
-    These tests verify correct execution behavior for valid commands.
-    """
-
     @pytest.mark.asyncio
     async def test_successful_command_returns_output(self, executor):
-        """Test that successful command returns stdout."""
         result = await executor.execute("echo", ["Hello World"])
 
         assert result.exit_code == 0
@@ -313,15 +248,12 @@ class TestTerminalExecutorExecution:
 
     @pytest.mark.asyncio
     async def test_failed_command_returns_error(self, executor):
-        """Test that failed command returns non-zero exit code."""
-        # Python with invalid syntax should exit with error
         result = await executor.execute("python3", ["-c", "import sys; sys.exit(1)"])
 
         assert result.exit_code == 1
 
     @pytest.mark.asyncio
     async def test_command_with_stderr(self, executor):
-        """Test that command writing to stderr is captured."""
         result = await executor.execute(
             "python3", ["-c", "import sys; sys.stderr.write('Error message\\n')"]
         )
@@ -330,7 +262,6 @@ class TestTerminalExecutorExecution:
 
     @pytest.mark.asyncio
     async def test_command_with_multiple_arguments(self, executor):
-        """Test that commands with multiple arguments work."""
         result = await executor.execute(
             "python3", ["-c", "import sys; print('arg1'); print('arg2')"]
         )
@@ -341,7 +272,6 @@ class TestTerminalExecutorExecution:
 
     @pytest.mark.asyncio
     async def test_execute_uses_workspace_cwd(self, executor, tmp_path, monkeypatch):
-        """Commands resolve workspace-relative paths when cwd differs from workspace root."""
         agent_dir = tmp_path / "agent"
         workspace = agent_dir / "workspace"
         target = workspace / "skills" / "probe.txt"
@@ -387,9 +317,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute("echo", ["hi"], cwd=workspace)
         assert seen_env["GOOGLE_APPLICATION_CREDENTIALS"] == str(creds.resolve())
 
@@ -418,9 +350,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute("echo", ["hi"], cwd=workspace)
         import os
         import sys
@@ -454,9 +388,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute("bash", ["-c", "echo safe"], cwd=tmp_path)
 
         assert "MEMPALACE_PALACE_PATH" not in seen_env
@@ -485,9 +421,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         await executor.execute(
             "mempalace",
             ["search", "query"],
@@ -521,9 +459,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         monkeypatch.setattr(
             "monkeybot.core.tools.terminal.shutil.which",
             lambda name, path=None: "/opt/bin/mempalace" if name == "mempalace" else None,
@@ -551,9 +491,11 @@ class TestTerminalExecutorExecution:
             proc.stdout.read = AsyncMock(return_value=b"")
             proc.stderr.read = AsyncMock(return_value=b"")
             proc.wait = AsyncMock(return_value=0)
-            return proc
+            done = asyncio.Event()
+            done.set()
+            return proc, done
 
-        monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+        monkeypatch.setattr("monkeybot.core.tools.terminal._spawn_subprocess", fake_exec)
         monkeypatch.setattr("monkeybot.core.tools.terminal.shutil.which", lambda *a, **k: None)
         await executor.execute("mempalace", ["search", "q"], cwd=tmp_path)
         assert seen[0][0] == sys.executable
@@ -580,15 +522,8 @@ class TestTerminalExecutorExecution:
 
 
 class TestTerminalExecutorTimeout:
-    """
-    Timeout handling tests for Terminal Executor.
-
-    These tests verify that long-running processes are properly killed.
-    """
-
     @pytest.mark.asyncio
     async def test_timeout_kills_process(self, executor):
-        """Test that timeout kills long-running process."""
         from monkeybot.core.tools.terminal import CommandTimeoutError
 
         with pytest.raises(CommandTimeoutError) as exc_info:
@@ -599,7 +534,6 @@ class TestTerminalExecutorTimeout:
 
     @pytest.mark.asyncio
     async def test_cancel_kills_process(self, executor):
-        """Cancelling the execute task kills the child, including a jailed grandchild."""
         import os
         import subprocess
 
@@ -647,7 +581,6 @@ class TestTerminalExecutorTimeout:
 
     @pytest.mark.asyncio
     async def test_timeout_preserves_partial_stdout(self, executor):
-        """Drained stdout/stderr from before kill are attached to the error."""
         from monkeybot.core.tools.terminal import CommandTimeoutError
 
         with pytest.raises(CommandTimeoutError) as exc_info:
@@ -666,11 +599,8 @@ class TestTerminalExecutorTimeout:
 
     @pytest.mark.asyncio
     async def test_execute_does_not_hang_when_grandchild_holds_pipe(self, executor):
-        """Child exit with a pipe-holding descendant must error, not report success."""
         from monkeybot.core.tools.terminal import CommandTimeoutError
 
-        # Parent prints and exits; forked child keeps the PIPE open for 60s.
-        # Unbounded stdout.read() would hang until the child exits.
         with pytest.raises(CommandTimeoutError) as exc_info:
             await asyncio.wait_for(
                 executor.execute(
@@ -695,8 +625,6 @@ class TestTerminalExecutorTimeout:
 
     @pytest.mark.asyncio
     async def test_fast_command_does_not_timeout(self, executor):
-        """Test that fast commands complete before timeout."""
-        # Set generous timeout for fast command
         result = await executor.execute("echo", ["Fast command"], timeout=5)
 
         assert result.exit_code == 0
@@ -704,10 +632,8 @@ class TestTerminalExecutorTimeout:
 
     @pytest.mark.asyncio
     async def test_custom_timeout_value(self, executor):
-        """Test that custom timeout values are respected."""
-        # Command that sleeps 2 seconds should succeed with 3s timeout
         result = await executor.execute(
-            "python3", ["-c", "import time; time.sleep(2); print('Done')"], timeout=3
+            "python3", ["-c", "import time; time.sleep(0.1); print('Done')"], timeout=2
         )
 
         assert result.exit_code == 0
@@ -715,37 +641,24 @@ class TestTerminalExecutorTimeout:
 
 
 class TestTerminalExecutorOutputTruncation:
-    """
-    Output truncation tests for Terminal Executor.
-
-    These tests verify that large outputs don't cause memory issues.
-    """
-
     @pytest.mark.asyncio
     async def test_large_stdout_truncated(self, executor):
-        """Test that large stdout is truncated to 1MB."""
-        # Generate 2MB of output
         result = await executor.execute("python3", ["-c", "print('x' * (2 * 1024 * 1024))"])
 
-        # Should be truncated to ~1MB
-        assert len(result.stdout) <= 1024 * 1024 + 200  # Small buffer for message
+        assert len(result.stdout) <= 1024 * 1024 + 200
         assert "[Output truncated" in result.stdout
 
     @pytest.mark.asyncio
     async def test_large_stderr_truncated(self, executor):
-        """Test that large stderr is truncated to 1MB."""
-        # Generate 2MB of error output
         result = await executor.execute(
             "python3", ["-c", "import sys; sys.stderr.write('x' * (2 * 1024 * 1024))"]
         )
 
-        # Should be truncated to ~1MB
-        assert len(result.stderr) <= 1024 * 1024 + 200  # Small buffer for message
+        assert len(result.stderr) <= 1024 * 1024 + 200
         assert "[Output truncated" in result.stderr
 
     @pytest.mark.asyncio
     async def test_small_output_not_truncated(self, executor):
-        """Test that small outputs are not truncated."""
         result = await executor.execute("echo", ["Small output"])
 
         assert result.exit_code == 0
@@ -754,15 +667,8 @@ class TestTerminalExecutorOutputTruncation:
 
 
 class TestTerminalExecutorEdgeCases:
-    """
-    Edge case tests for Terminal Executor.
-
-    These tests verify handling of unusual but valid inputs.
-    """
-
     @pytest.mark.asyncio
     async def test_command_with_special_characters_in_output(self, executor):
-        """Test that special characters in output are handled correctly."""
         result = await executor.execute("echo", ["Special chars: !@#$%^&*()[]{}"])
 
         assert result.exit_code == 0
@@ -770,16 +676,13 @@ class TestTerminalExecutorEdgeCases:
 
     @pytest.mark.asyncio
     async def test_command_with_unicode_output(self, executor):
-        """Test that unicode output is decoded correctly."""
         result = await executor.execute("python3", ["-c", "print('Unicode: 你好世界 🚀')"])
 
         assert result.exit_code == 0
-        # Unicode should be in output (or replaced if not valid UTF-8)
         assert "Unicode" in result.stdout
 
     @pytest.mark.asyncio
     async def test_command_with_empty_output(self, executor):
-        """Test that commands with no output work correctly."""
         result = await executor.execute("python3", ["-c", "pass"])
 
         assert result.exit_code == 0
@@ -788,10 +691,8 @@ class TestTerminalExecutorEdgeCases:
 
     @pytest.mark.asyncio
     async def test_execution_result_dataclass(self, executor):
-        """Test that ExecutionResult is a proper dataclass."""
         result = await executor.execute("echo", ["test"])
 
-        # Test dataclass properties
         assert hasattr(result, "stdout")
         assert hasattr(result, "stderr")
         assert hasattr(result, "exit_code")
@@ -801,15 +702,7 @@ class TestTerminalExecutorEdgeCases:
 
 
 class TestTerminalExecutorConstants:
-    """
-    Tests for security constants configuration.
-
-    These tests document and verify the security configuration.
-    """
-
     def test_allowed_commands_list(self):
-        """Test that ALLOWED_COMMANDS contains expected commands."""
-        # Document expected commands
         expected_commands = [
             "cat",
             "ls",
@@ -829,8 +722,6 @@ class TestTerminalExecutorConstants:
             assert cmd in ALLOWED_COMMANDS, f"Expected command '{cmd}' not in ALLOWED_COMMANDS"
 
     def test_allowed_paths_list(self):
-        """Test that ALLOWED_PATHS contains expected paths."""
-        # Document expected paths
         expected_paths = [
             "../memory/",
             "../memory",
@@ -847,21 +738,20 @@ class TestTerminalExecutorConstants:
             assert path in ALLOWED_PATHS, f"Expected path '{path}' not in ALLOWED_PATHS"
 
     def test_no_dangerous_commands_in_allowlist(self):
-        """Test that dangerous commands are not in allowlist."""
         dangerous_commands = [
             "rm",
             "rmdir",
-            "del",  # Deletion
+            "del",
             "curl",
-            "wget",  # Network access
+            "wget",
             "sudo",
-            "su",  # Privilege escalation
+            "su",
             "chmod",
-            "chown",  # Permission changes
+            "chown",
             "kill",
-            "killall",  # Process manipulation
+            "killall",
             "eval",
-            "exec",  # Code execution
+            "exec",
         ]
 
         for cmd in dangerous_commands:
@@ -875,8 +765,6 @@ class TestTerminalExecutorConstants:
     reason=f"host cannot isolate filesystems: {isolation_support().detail}",
 )
 class TestTerminalExecutorFilesystemIsolation:
-    """A hidden directory must be unreachable however the child spells the path."""
-
     @pytest.fixture
     def hidden_secret(self, tmp_path):
         secret_dir = tmp_path / "memory"
@@ -956,8 +844,6 @@ class TestTerminalExecutorFilesystemIsolation:
 
 
 class TestTerminalExecutorIsolationFallback:
-    """Isolation is never silently assumed."""
-
     @pytest.mark.asyncio
     async def test_unavailable_isolation_refuses_to_run(self, tmp_path, monkeypatch):
         palace = tmp_path / "memory"
@@ -1016,8 +902,6 @@ class TestTerminalExecutorIsolationFallback:
 
 
 class TestTerminalExecutorRestricted:
-    """`restricted()` narrows policy without mutating the caller's executor."""
-
     def test_restricted_copy_leaves_original_untouched(self, tmp_path):
         original = TerminalExecutor(
             allowed_commands=["cat", "mempalace"], allowed_path_prefixes=["../memory", "./skills"]
@@ -1054,7 +938,6 @@ class TestTerminalExecutorRestricted:
 
 
 def test_build_skill_runtime_env_prepends_gateway_python_bin(tmp_path, monkeypatch) -> None:
-    """bash -c python3 must see the gateway venv before system python."""
     import os
     import sys
     from pathlib import Path
@@ -1097,10 +980,6 @@ def test_process_group_helpers_skip_on_windows(monkeypatch) -> None:
     reason=f"host cannot isolate filesystems: {isolation_support().detail}",
 )
 class TestTerminalExecutorJailRoots:
-    """End-to-end: TerminalExecutor.execute(jail_roots=...) actually confines
-    the child process, exercised through the real subprocess path (not the
-    fs_isolation unit tests, which call jailed_argv directly)."""
-
     @pytest.fixture
     def home_and_workspace(self, tmp_path):
         home = tmp_path / "home"
@@ -1114,10 +993,6 @@ class TestTerminalExecutorJailRoots:
 
     @pytest.mark.asyncio
     async def test_jailed_command_cannot_read_outside_workspace(self, home_and_workspace):
-        """allowed_path_prefixes deliberately widened to include the secret's
-        literal path — the argv pre-flight (_validate_paths) would otherwise
-        reject it before the jail is ever reached. This isolates the jail as
-        the thing actually blocking the read, not the pre-flight screen."""
         home, workspace, secret = home_and_workspace
         executor = TerminalExecutor(
             allowed_commands=["cat"], allowed_path_prefixes=[".", str(secret)]
@@ -1142,8 +1017,6 @@ class TestTerminalExecutorJailRoots:
 
     @pytest.mark.asyncio
     async def test_home_expansion_escape_is_closed_end_to_end(self, home_and_workspace):
-        """The exact reported bug: bash -c with $HOME expanded at exec time,
-        which no argv-string screening can catch. Must be blocked by the jail."""
         home, workspace, secret = home_and_workspace
         executor = TerminalExecutor(allowed_commands=["bash"], allowed_path_prefixes=["."])
         roots = JailRoots(deny=(home,), read_write=(workspace,))
@@ -1161,8 +1034,6 @@ class TestTerminalExecutorJailRoots:
 
     @pytest.mark.asyncio
     async def test_no_jail_roots_is_unaffected(self, home_and_workspace):
-        """Omitting jail_roots (the default) must behave exactly as before —
-        callers that never opt in are untouched by this feature."""
         home, workspace, secret = home_and_workspace
         executor = TerminalExecutor(allowed_commands=["cat"], allowed_path_prefixes=["."])
 
@@ -1173,11 +1044,6 @@ class TestTerminalExecutorJailRoots:
 
     @pytest.mark.asyncio
     async def test_shared_write_survives_hidden_paths_merge(self, home_and_workspace):
-        """Regression test: `_isolate_jail` used to rebuild `JailRoots`
-        without carrying `shared_write` over, so anything staging through
-        `TMPDIR`/`mktemp` broke as soon as `hidden_paths` (memory-off) was
-        also set — even though the caller-supplied `jail_roots` had a
-        `shared_write` entry."""
         home, workspace, _ = home_and_workspace
         shared = home.parent / "shared-tmp"
         shared.mkdir()
@@ -1200,13 +1066,6 @@ class TestTerminalExecutorJailRoots:
 
     @pytest.mark.asyncio
     async def test_hidden_path_nested_in_workspace_stays_hidden(self, home_and_workspace):
-        """Regression test: folding `hidden_paths` into plain `deny` let a
-        memory palace configured to live *inside* the workspace
-        (`MEMORY_PATH`/`MEMORY_STORAGE_URI` pointing there) be re-exposed by
-        the workspace's own `read_write` grant, since `read_write` is
-        deliberately allowed to win over `deny` when nested inside it.
-        `hidden_paths` must win over `read_write` too — see `JailRoots`'
-        `always_deny`."""
         home, workspace, _ = home_and_workspace
         palace = workspace / "memory-palace"
         palace.mkdir()
@@ -1229,8 +1088,6 @@ class TestTerminalExecutorJailRoots:
 class TestTerminalExecutorJailUnavailableFallback:
     @pytest.mark.asyncio
     async def test_jail_requested_but_unavailable_fails_open(self, tmp_path, monkeypatch):
-        """Unlike the memory-hide mechanism, an unavailable jail must not
-        block execution — see _isolate_jail's docstring for why."""
         monkeypatch.setattr(
             terminal_module,
             "isolation_support",
@@ -1273,8 +1130,6 @@ class TestTerminalExecutorJailUnavailableFallback:
 
 
 class TestWorkspaceRelativePrefix:
-    """``./`` as an allowed prefix admits the working tree and nothing above it."""
-
     @pytest.fixture
     def workspace_executor(self):
         return TerminalExecutor(

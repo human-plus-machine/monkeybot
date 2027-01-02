@@ -1,5 +1,3 @@
-"""Stamp and row-id matching for history.reset."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import Message

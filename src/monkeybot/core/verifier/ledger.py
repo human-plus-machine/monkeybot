@@ -1,10 +1,8 @@
-"""Goal ledger: enqueue-only hooks, per-thread classifier worker, ResolvedIntent cache."""
-
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, replace
 
@@ -42,15 +40,11 @@ _IDLE_SLOT_S = 16.0
 _IDLE_CEILING_S = 64.0
 _RECORD_INTENTS = (Intent.CORRECTION, Intent.ANSWER, Intent.NOISE)
 _TERMINAL_STATUSES = (Status.SATISFIED, Status.SUPERSEDED, Status.ABANDONED)
-# Status a classified row stamps onto the row it relates to (see _apply_classification).
 _RELATED_STATUS = {
     Intent.PREEMPT: Status.DEFERRED,
     Intent.SCOPE_CHANGE: Status.SUPERSEDED,
     Intent.NEW_GOAL: Status.SUPERSEDED,
 }
-# History rewrites hold the session's turn lock, so they wait only briefly for
-# queued classifications; one still running is left out of the carry-over.
-_REWRITE_DRAIN_S = 2.0
 
 
 def _queue_unfinished(queue: asyncio.Queue[_Job]) -> int:
@@ -59,7 +53,6 @@ def _queue_unfinished(queue: asyncio.Queue[_Job]) -> int:
 
 
 def _all_idle_timeout_s(queues: tuple[asyncio.Queue[_Job], ...]) -> float:
-    """Per-queue max unfinished work, not a sum across idle historical queues."""
     depth = max((_queue_unfinished(queue) for queue in queues), default=0)
     return min(_IDLE_CEILING_S, max(1, depth) * _IDLE_SLOT_S)
 
@@ -79,11 +72,6 @@ class _Job:
 def statuses_without_dropped(
     kept: Sequence[GoalEntry], dropped: Sequence[GoalEntry]
 ) -> list[tuple[str, Status]]:
-    """Status fixes for kept rows that a dropped row superseded or deferred.
-
-    Such a row gets the status its own intent and the kept rows after it imply.
-    Classification changes another row's status only through ``_RELATED_STATUS``.
-    """
     touched = {
         row.relates_to for row in dropped if row.relates_to and row.intent in _RELATED_STATUS
     }
@@ -104,12 +92,6 @@ def statuses_without_dropped(
 def _split_at_dropped(
     entries: Sequence[GoalEntry], dropped_row_ids: Collection[str]
 ) -> tuple[list[GoalEntry], list[GoalEntry]]:
-    """Entries before the first one classified from a dropped row, and the rest.
-
-    Jobs run in admit order, so seq follows message order and everything from
-    that entry on came from the dropped part of the conversation. Entries for
-    compacted rows reference ids in neither set and stay kept.
-    """
     ordered = sorted(entries, key=lambda row: row.seq)
     cut = next(
         (i for i, row in enumerate(ordered) if row.source_row_id in dropped_row_ids),
@@ -118,9 +100,15 @@ def _split_at_dropped(
     return ordered[:cut], ordered[cut:]
 
 
-class GoalLedger:
-    """Authoritative intent store. Hooks only enqueue; classification is owned here."""
+def _split_jobs_at_dropped(jobs: Sequence[_Job], dropped_row_ids: Collection[str]) -> list[_Job]:
+    cut = next(
+        (i for i, job in enumerate(jobs) if job.source_row_id in dropped_row_ids),
+        len(jobs),
+    )
+    return [job for job in jobs[:cut] if job.source_row_id not in dropped_row_ids]
 
+
+class GoalLedger:
     def __init__(
         self,
         store: GoalLedgerStore,
@@ -136,17 +124,33 @@ class GoalLedger:
         self._thread_cap = max(1, thread_cap)
         self._worker_idle_timeout_s = worker_idle_timeout_s
         self._queues: dict[str, asyncio.Queue[_Job]] = {}
+        self._queued: dict[str, deque[_Job]] = {}
+        self._in_flight: dict[str, _Job] = {}
+        self._in_flight_committed: dict[str, bool] = {}
         self._workers: dict[str, asyncio.Task[None]] = {}
         self._pending: dict[str, int] = {}
         self._cache: OrderedDict[str, ResolvedIntent] = OrderedDict()
-        # Queued jobs to skip: rows a truncate removed, and jobs admitted
-        # before a clear (older generation). Both reset once a queue drains.
         self._dropped_rows: dict[str, set[str]] = {}
         self._generations: dict[str, int] = {}
         self._closed = False
 
-    def register(self, manager: HookManager) -> None:
-        manager.register(HookEvent.USER_MESSAGE, self.on_user_message)
+    def register(
+        self,
+        manager: HookManager,
+        *,
+        priority: int = 0,
+        settle: bool = False,
+        settle_timeout_s: float = 5.0,
+    ) -> None:
+        if not settle:
+            manager.register(HookEvent.USER_MESSAGE, self.on_user_message, priority=priority)
+            return
+
+        async def _on_user_message_settled(payload: HookPayload) -> None:
+            await self.on_user_message(payload)
+            await self.wait_idle(payload.thread_id, timeout_s=settle_timeout_s)
+
+        manager.register(HookEvent.USER_MESSAGE, _on_user_message_settled, priority=priority)
 
     async def on_user_message(self, payload: HookPayload) -> None:
         text = (payload.user_message or "").strip()
@@ -160,6 +164,14 @@ class GoalLedger:
             source_row_id=payload.user_row_id,
         )
 
+    def _enqueue_job(self, job: _Job) -> None:
+        thread_id = job.thread_id
+        queue = self._ensure_worker(thread_id)
+        self._pending[thread_id] = self._pending.get(thread_id, 0) + 1
+        self._queued.setdefault(thread_id, deque()).append(job)
+        self._touch_pending_view(thread_id)
+        queue.put_nowait(job)
+
     def admit(
         self,
         thread_id: str,
@@ -169,14 +181,10 @@ class GoalLedger:
         channel: Channel | None,
         source_row_id: str | None = None,
     ) -> None:
-        """Enqueue a ledger write. Returns without waiting on the classifier."""
         if self._closed or not verbatim.strip():
             return
         binding = current_verifier_binding()
-        queue = self._ensure_worker(thread_id)
-        self._pending[thread_id] = self._pending.get(thread_id, 0) + 1
-        self._touch_pending_view(thread_id)
-        queue.put_nowait(
+        self._enqueue_job(
             _Job(
                 thread_id=thread_id,
                 verbatim=verbatim.strip(),
@@ -220,12 +228,6 @@ class GoalLedger:
         await asyncio.wait_for(queue.join(), timeout=timeout_s)
 
     async def wait_all_idle(self) -> int:
-        """Wait until every admitted job is persisted and the cache is refreshed.
-
-        Timeout is the deepest single queue times one classifier slot, capped so
-        a wedged worker cannot hold the reload lock indefinitely. Returns the
-        number of unfinished jobs observed at the start of the wait.
-        """
         queues = tuple(self._queues.values())
         if not queues:
             return 0
@@ -237,33 +239,67 @@ class GoalLedger:
         return jobs
 
     def snapshot_views(self) -> OrderedDict[str, ResolvedIntent]:
-        """Copy resolved views without exposing the live cache object."""
         return OrderedDict(self._cache)
 
     def restore_views(self, views: OrderedDict[str, ResolvedIntent]) -> int:
-        """Install resolved views and enforce ``_thread_cap``. Returns kept count."""
         self._cache = OrderedDict(views)
         self._trim_cache()
         return len(self._cache)
 
-    async def _drain_for_rewrite(self, thread_id: str) -> None:
-        try:
-            await self.wait_idle(thread_id, timeout_s=_REWRITE_DRAIN_S)
-        except TimeoutError:
-            logger.warning(
-                "goal_ledger rewrite drain timed out %s",
-                kv(thread_id=thread_id, pending=self._pending.get(thread_id, 0)),
-            )
+    async def _cancel_and_collect_pending(
+        self, thread_id: str, *, expected_generation: int | None = None
+    ) -> list[_Job]:
+        gen = (
+            self._generations.get(thread_id, 0)
+            if expected_generation is None
+            else expected_generation
+        )
+        in_flight = self._in_flight.get(thread_id)
+        committed = self._in_flight_committed.get(thread_id, False)
+        queued_snapshot = list(self._queued.get(thread_id) or ())
+        worker = self._workers.pop(thread_id, None)
+        queue = self._queues.pop(thread_id, None)
+        if worker is not None and not worker.done():
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.warning(
+                    "goal_ledger worker cancelled with error %s",
+                    kv(thread_id=thread_id),
+                    exc_info=True,
+                )
+        committed = committed or self._in_flight_committed.pop(thread_id, False)
+        self._in_flight.pop(thread_id, None)
+        self._queued.pop(thread_id, None)
+        if queue is not None:
+            while not queue.empty():
+                try:
+                    queue.get_nowait()
+                    queue.task_done()
+                except asyncio.QueueEmpty:
+                    break
+        collected: list[_Job] = []
+        if in_flight is not None and not committed and in_flight.generation == gen:
+            dropped = self._dropped_rows.get(thread_id, set())
+            if in_flight.source_row_id is None or in_flight.source_row_id not in dropped:
+                collected.append(in_flight)
+        dropped = self._dropped_rows.get(thread_id, set())
+        for job in queued_snapshot:
+            if job.generation == gen and (
+                job.source_row_id is None or job.source_row_id not in dropped
+            ):
+                collected.append(job)
+        self._pending.pop(thread_id, None)
+        self._dropped_rows.pop(thread_id, None)
+        return collected
 
     async def copy_branch(
         self, source_thread: str, target_thread: str, dropped_row_ids: Collection[str]
     ) -> int:
-        """Copy the rows a branch keeps from ``source_thread`` onto ``target_thread``.
-
-        Status changes that left-out rows made to copied rows are undone on
-        the copies. ``source_thread`` itself is unchanged.
-        """
-        await self._drain_for_rewrite(source_thread)
+        pending_jobs = await self._cancel_and_collect_pending(source_thread)
         kept, dropped = _split_at_dropped(
             await self._store.list_entries(source_thread), dropped_row_ids
         )
@@ -274,6 +310,13 @@ class GoalLedger:
         ]
         if copies:
             await self._store.insert_entries(copies)
+        source_gen = self._generations.get(source_thread, 0)
+        for job in pending_jobs:
+            self._enqueue_job(replace(job, generation=source_gen))
+        kept_jobs = _split_jobs_at_dropped(pending_jobs, dropped_row_ids)
+        target_gen = self._generations.get(target_thread, 0)
+        for job in kept_jobs:
+            self._enqueue_job(replace(job, thread_id=target_thread, generation=target_gen))
         await self._refresh_view(target_thread)
         logger.info(
             "goal_ledger branch copy %s",
@@ -283,35 +326,40 @@ class GoalLedger:
                 copied=len(copies),
                 left_out=len(dropped),
                 restored=len(fixes),
+                replayed=len(kept_jobs),
             ),
         )
         return len(copies)
 
     async def drop_rows(self, thread_id: str, dropped_row_ids: Collection[str]) -> int:
-        """Remove the rows a truncate dropped, undoing their status changes.
-
-        Classifications still queued for a dropped row are skipped when they run.
-        """
         if not dropped_row_ids:
             return 0
-        if self._pending.get(thread_id):
-            self._dropped_rows.setdefault(thread_id, set()).update(dropped_row_ids)
-        await self._drain_for_rewrite(thread_id)
+        prior_gen = self._generations.get(thread_id, 0)
+        pending_jobs = await self._cancel_and_collect_pending(
+            thread_id, expected_generation=prior_gen
+        )
+        next_gen = prior_gen + 1
+        self._generations[thread_id] = next_gen
+        kept_jobs = _split_jobs_at_dropped(
+            [replace(j, generation=next_gen) for j in pending_jobs],
+            dropped_row_ids,
+        )
         kept, dropped = _split_at_dropped(
             await self._store.list_entries(thread_id), dropped_row_ids
         )
-        if not dropped:
-            return 0
-        deleted = await self._store.truncate_entries(
-            thread_id, dropped[0].seq, status_updates=statuses_without_dropped(kept, dropped)
-        )
+        deleted = 0
+        if dropped:
+            deleted = await self._store.truncate_entries(
+                thread_id, dropped[0].seq, status_updates=statuses_without_dropped(kept, dropped)
+            )
+        for job in kept_jobs:
+            self._enqueue_job(job)
         await self._refresh_view(thread_id)
         return deleted
 
     async def clear_thread(self, thread_id: str) -> int:
-        """Delete every row on ``thread_id`` and skip its queued classifications."""
         self._generations[thread_id] = self._generations.get(thread_id, 0) + 1
-        await self._drain_for_rewrite(thread_id)
+        await self._cancel_and_collect_pending(thread_id)
         deleted = await self._store.truncate_entries(thread_id, 0)
         self._cache.pop(thread_id, None)
         return deleted
@@ -328,6 +376,9 @@ class GoalLedger:
             task.cancel()
         self._workers.clear()
         self._queues.clear()
+        self._queued.clear()
+        self._in_flight.clear()
+        self._in_flight_committed.clear()
         self._pending.clear()
         self._dropped_rows.clear()
 
@@ -367,6 +418,11 @@ class GoalLedger:
                     continue
             else:
                 job = await queue.get()
+            queued = self._queued.get(thread_id)
+            if queued:
+                queued.popleft()
+            self._in_flight[thread_id] = job
+            self._in_flight_committed[thread_id] = False
             try:
                 if self._closed:
                     return
@@ -381,13 +437,17 @@ class GoalLedger:
                     exc_info=True,
                 )
             finally:
-                pending = self._pending.get(thread_id, 0) - 1
-                if pending <= 0:
-                    self._pending.pop(thread_id, None)
-                    self._dropped_rows.pop(thread_id, None)
-                    self._generations.pop(thread_id, None)
-                else:
-                    self._pending[thread_id] = pending
+                is_current = self._workers.get(thread_id) is asyncio.current_task()
+                if is_current:
+                    self._in_flight.pop(thread_id, None)
+                    self._in_flight_committed.pop(thread_id, None)
+                    pending = self._pending.get(thread_id, 0) - 1
+                    if pending <= 0:
+                        self._pending.pop(thread_id, None)
+                        self._dropped_rows.pop(thread_id, None)
+                        self._generations.pop(thread_id, None)
+                    else:
+                        self._pending[thread_id] = pending
                 try:
                     if not self._closed:
                         await self._refresh_view(thread_id)
@@ -423,7 +483,6 @@ class GoalLedger:
                     exc_info=True,
                 )
                 result = fail_open_classification(open_entries)
-            # A rewrite may have dropped this row while the classifier ran.
             if self._is_stale(job):
                 return
             await self._apply_classification(job, result, entries)
@@ -447,6 +506,7 @@ class GoalLedger:
             source_row_id=job.source_row_id,
         )
         await self._store.commit_classified(entry)
+        self._in_flight_committed[job.thread_id] = True
 
     async def _apply_classification(
         self,
@@ -517,6 +577,7 @@ class GoalLedger:
             source_row_id=job.source_row_id,
         )
         stamped = await self._store.commit_classified(entry, status_updates=status_updates)
+        self._in_flight_committed[job.thread_id] = True
         await self._prune(job.thread_id)
         typed = sum(1 for c in constraints if c.kind != ConstraintKind.FREE_TEXT)
         logger.info(

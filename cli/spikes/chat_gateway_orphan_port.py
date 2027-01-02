@@ -1,21 +1,3 @@
-"""Spike: does `monkeybot chat` leave a gateway grandchild holding the port?
-
-The direct child is a shim, the same shape as ``uv run python``. On SIGTERM the
-shim exits without signaling its child. The grandchild binds ``PORT`` and is
-the process that would make the next ``monkeybot chat`` fail with
-"port already in use".
-
-This drives the real ``run_chat`` teardown:
-
-- ``/bye`` and a normal session return go through ``run_chat``'s ``finally``
-- Ctrl-C is a ``KeyboardInterrupt`` from the session, same ``finally``
-- startup failure is the health-check miss path, which returns before that
-  ``finally``
-
-Exit 0 means every case released the port. Exit 1 means at least one orphan
-still holds it. Exit 2 means the scenario never armed (setup error).
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -94,11 +76,6 @@ def _free_port() -> int:
 
 
 def _listening(port: int) -> bool:
-    """True when a process accepts TCP connections on ``port``.
-
-    ``SO_REUSEADDR`` plus ``bind()`` is not a listen check on macOS: a second
-    bind can succeed while another process is already accepting.
-    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.settimeout(0.3)
         try:
@@ -171,11 +148,9 @@ def _run_case(
     )
 
     async def _session_returns(*_args: object, **_kwargs: object) -> int:
-        # /bye and a normal session return both leave run_chat through finally.
         return 0
 
     async def _session_interrupted(*_args: object, **_kwargs: object) -> int:
-        # Ctrl-C is caught around asyncio.run(_plain_chat_session).
         raise KeyboardInterrupt
 
     def _health_fails_once_listening(
@@ -248,8 +223,6 @@ def _run_case(
         return "setup-error", (
             f"{kind}/{child_signal}: run_chat returned {code}, expected {expected}"
         )
-    # The teardown under test has already returned. A short poll only absorbs
-    # SIGKILL reaping; it must not be long enough to hide a live orphan.
     deadline = time.monotonic() + 1.0
     while time.monotonic() < deadline:
         if not _pid_alive(grandchild_pid) and not _listening(port):
@@ -281,10 +254,6 @@ def _reap(pidfile: Path) -> None:
 
 
 def _probe_uv_run() -> str:
-    """Report whether `uv run python` forwards one SIGTERM to its child.
-
-    This does not decide the chat bug. It checks the example in the report.
-    """
     uv = shutil_which("uv")
     if uv is None:
         return "uv-probe: skipped (uv not on PATH)"
@@ -352,7 +321,6 @@ def shutil_which(name: str) -> str | None:
 
 
 def run_cases() -> int:
-    """Run the chat teardown cases. 0 means every port was released."""
     cases: list[tuple[CaseKind, ChildSignal]] = [
         ("bye", "die"),
         ("interrupt", "die"),

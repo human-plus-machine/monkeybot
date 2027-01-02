@@ -1,5 +1,3 @@
-"""monkeybot trace — list and digest session transcripts."""
-
 from __future__ import annotations
 
 import argparse
@@ -36,7 +34,6 @@ def _transcripts_root(workspace: Path) -> Path:
 
 
 def _resolve_target(raw: str | None, workspace: Path) -> Path | None:
-    """Session directory from an id, a directory, or a transcript.ndjson path."""
     if raw:
         candidate = Path(raw).expanduser()
         if candidate.is_file() and candidate.name == TRANSCRIPT_FILENAME:

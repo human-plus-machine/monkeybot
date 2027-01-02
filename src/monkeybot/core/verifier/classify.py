@@ -1,5 +1,3 @@
-"""Classifier port and JSON parser for incremental goal-ledger updates."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +9,7 @@ from collections.abc import Sequence
 from contextlib import aclosing
 from typing import Any, Protocol, cast
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.llm.provider import Done, Message, Provider, TextDelta, UsageEvent
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.persistence.goal_ledger import (
@@ -129,20 +127,12 @@ def parse_classification(raw: str) -> Classification | None:
 
 
 def fail_open_classification(open_entries: Sequence[GoalEntry]) -> Classification:
-    """Persist the verbatim without inventing constraints if the model fails.
-
-    Callers pass currently-active human entries. Any non-empty list means an
-    open goal exists, so we record the utterance as an answer rather than a
-    new goal.
-    """
     if open_entries:
         return Classification(intent=Intent.ANSWER, relates_to=None, constraints=())
     return Classification(intent=Intent.NEW_GOAL, relates_to=None, constraints=())
 
 
 class ProviderClassifier:
-    """One small provider call per human input. Never raises to the caller."""
-
     def __init__(
         self,
         provider: ProviderRef,
@@ -234,7 +224,7 @@ async def collect_verifier_stream(
         agent_md="",
         memory_index=[],
         skills=[],
-        tools=[],
+        tools=ActiveToolSet(),
         user_id=None,
         parent_run_id=None,
         model=model,

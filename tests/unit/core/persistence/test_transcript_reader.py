@@ -1,5 +1,3 @@
-"""Resolve stubbed transcripts and build a retro digest."""
-
 from __future__ import annotations
 
 import json
@@ -318,7 +316,6 @@ async def test_prompt_diff_round_trips_dash_and_plus_lines(
 
 def test_diff_from_old_writer_is_flagged_not_misapplied() -> None:
     base = "\n".join(["a", "b", "---", "c", "d"])
-    # Old writers filtered out the removed "----" line along with the file header.
     old_writer_diff = ["@@ -2,3 +2,2 @@", " b", " c"]
     with pytest.raises(ValueError, match="expected 3 / 2"):
         apply_unified_diff(base, old_writer_diff)
@@ -404,9 +401,46 @@ async def test_task_result_links_child_written_by_real_writers(tmp_path: Path) -
 
 def test_clipped_task_result_still_links_child() -> None:
     started = {"tool": "task"}
-    clipped = {"result": '{"ok": true, "child_thread_id": "subagent:p:x1", "final_message": "…'}
-    assert _task_child(started, clipped) == ("subagent:p:x1", None)
+    clipped = {
+        "child_thread_id": "subagent:p:x1",
+        "subagent_type": "explore",
+        "result": '{"ok": true, "child_thread_id": "subagent:p:x1", "final_message": "…',
+    }
+    assert _task_child(started, clipped) == ("subagent:p:x1", "explore")
     assert _task_child({"tool": "grep"}, clipped) is None
+
+    unstructured_clipped = {
+        "result": '{"ok": true, "child_thread_id": "subagent:p:x1", "final_message": "…'
+    }
+    assert _task_child(started, unstructured_clipped) is None
+
+
+@pytest.mark.asyncio
+async def test_writer_persists_task_child_fields_on_tool_result(tmp_path: Path) -> None:
+    from monkeybot.core.runtime.events import ToolCallResult
+
+    writer = TranscriptWriter("p-meta", workspace_root=tmp_path)
+    await writer.write_event(
+        ToolCallResult(
+            request_id="r1",
+            tool="task",
+            call_id="c1",
+            result=json.dumps(
+                {
+                    "ok": True,
+                    "child_thread_id": "subagent:p:m1",
+                    "subagent_type": "explore",
+                    "final_message": "done",
+                }
+            ),
+        )
+    )
+    records = load_records(writer.session_dir / "transcript.ndjson")
+    rec = next(r for r in records if r.get("type") == "ToolCallResult")
+    assert rec["child_thread_id"] == "subagent:p:m1"
+    assert rec["subagent_type"] == "explore"
+    clipped = {**rec, "result": '{"ok": true, "truncated'}
+    assert _task_child({"tool": "task"}, clipped) == ("subagent:p:m1", "explore")
 
 
 def test_queued_task_error_still_links_child() -> None:

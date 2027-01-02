@@ -1,10 +1,3 @@
-"""Tests for browser_mcp.dom_indexing (indexed DOM interaction glue).
-
-These test the Python-side wiring (asset loading, chunked injection, expression
-building) against a fake `helpers.js`, not real DOM behavior -- the vendored JS
-itself is exercised by hand against a live browser.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,22 +16,12 @@ def _reset_registry() -> None:
 
 
 def _fake_helpers(*, present: bool = False, tree: dict | None = None):
-    """Simulate helpers.js for inject + getTree.
-
-    First presence probe returns ``present``. After chunked inject, subsequent
-    ``!!window.__bmcp`` probes return True. ``getTree`` returns ``tree``.
-    No ``cdp`` / ``add_init_script`` so hasattr checks take the chunked path.
-    """
     state = {"injected": present}
 
     def js(expression: str):
         if expression == "!!window.__bmcp":
             return state["injected"]
-        if expression == "window.__bmcpChunks = []":
-            return None
-        if expression.startswith("window.__bmcpChunks.push("):
-            return None
-        if "atob(window.__bmcpChunks.join" in expression or "(0, eval)(src)" in expression:
+        if "__bmcpBuildDomTree" in expression and "if (window.__bmcp) return;" in expression:
             state["injected"] = True
             return None
         if expression.startswith("window.__bmcp.getTree("):
@@ -77,11 +60,7 @@ def _cdp_helpers(*, target_id: str = "t1"):
         return {}
 
     def js(expression: str):
-        if expression == "window.__bmcpChunks = []":
-            return None
-        if expression.startswith("window.__bmcpChunks.push("):
-            return None
-        if "atob(window.__bmcpChunks.join" in expression or "(0, eval)(src)" in expression:
+        if "__bmcpBuildDomTree" in expression and "if (window.__bmcp) return;" in expression:
             return None
         if expression.startswith("window.__bmcp.getTree("):
             return {"tree": "[0]<a>x</a>", "elementCount": 1}
@@ -110,15 +89,14 @@ def test_assets_load_and_are_nonempty() -> None:
     assert len(dom_indexing._DRIVER_JS) > 500
 
 
-def test_driver_source_exceeds_single_ipc_safe_chunk() -> None:
-    """Regression: a single helpers.js(full_script) blows the 64 KiB IPC line limit."""
-    assert len(dom_indexing._DRIVER_SOURCE) > dom_indexing._INJECT_CHUNK_CHARS
+def test_wrapped_driver_source_fits_single_ipc_request() -> None:
+    from browser_harness import _ipc
 
-
-def test_b64_chunks_stay_under_limit() -> None:
-    chunks = dom_indexing._b64_chunks(dom_indexing._DRIVER_SOURCE)
-    assert len(chunks) >= 2
-    assert all(len(c) <= dom_indexing._INJECT_CHUNK_CHARS for c in chunks)
+    wrapped = dom_indexing._wrapped_driver_source()
+    assert len(json.dumps({"source": wrapped}).encode("utf-8")) < _ipc.MAX_REQUEST_BYTES
+    assert "if (window.__bmcp) return;" in wrapped
+    assert "__bmcpBuildDomTree" in wrapped
+    assert "eval(" not in wrapped
 
 
 def _get_tree_payload(exprs: list[str]) -> dict:
@@ -137,24 +115,22 @@ def test_get_elements_skips_inject_when_driver_present() -> None:
     exprs = [c.args[0] for c in helpers.js.call_args_list]
     assert exprs[0] == "!!window.__bmcp"
     assert _get_tree_payload(exprs)["viewportOnly"] is True
-    assert not any("__bmcpChunks" in e for e in exprs)
+    assert not any("__bmcpBuildDomTree" in e for e in exprs)
     assert result["tree"] == "[0]<button>Go</button>"
     assert result["elementCount"] == 1
 
 
-def test_get_elements_chunk_injects_then_calls_getTree() -> None:
+def test_get_elements_injects_in_one_call_then_calls_getTree() -> None:
     helpers = _fake_helpers(
         present=False, tree={"tree": "[0]<button>Go</button>", "elementCount": 1}
     )
     result = dom_indexing.get_elements(helpers, viewport_only=True)
     exprs = [c.args[0] for c in helpers.js.call_args_list]
+    assert len(exprs) == 3
     assert exprs[0] == "!!window.__bmcp"
-    assert "window.__bmcpChunks = []" in exprs
-    assert any(e.startswith("window.__bmcpChunks.push(") for e in exprs)
-    assert any("atob(window.__bmcpChunks.join" in e for e in exprs)
+    assert "__bmcpBuildDomTree" in exprs[1]
+    assert "if (window.__bmcp) return;" in exprs[1]
     assert _get_tree_payload(exprs)["viewportOnly"] is True
-    # No single call should carry the full ~60KB source.
-    assert all(len(e) < 40_000 for e in exprs)
     assert result["tree"] == "[0]<button>Go</button>"
     assert result["elementCount"] == 1
 
@@ -180,7 +156,7 @@ def test_get_rect_sends_short_followup_without_reinjecting_driver() -> None:
     helpers.js.return_value = {"x": 10, "y": 20}
     result = dom_indexing.get_rect(helpers, 35)
     (expression,), _ = helpers.js.call_args
-    assert "__bmcpChunks" not in expression
+    assert "__bmcpBuildDomTree" not in expression
     assert "window.__bmcp.getRect(35)" in expression
     assert result == {"x": 10, "y": 20}
 
@@ -196,7 +172,7 @@ def test_get_rects_defaults_to_no_scroll() -> None:
     helpers.js.return_value = payload
     result = dom_indexing.get_rects(helpers)
     (expression,), _ = helpers.js.call_args
-    assert "__bmcpChunks" not in expression
+    assert "__bmcpBuildDomTree" not in expression
     assert "window.__bmcp.getRects(null, " in expression
     assert '"scroll": false' in expression
     assert '"full": false' in expression
@@ -230,7 +206,7 @@ def test_get_input_info_passes_index_without_reinjecting_driver() -> None:
     helpers.js.return_value = {"selector": '[data-bmcp-idx="12"]', "tagName": "input"}
     dom_indexing.get_input_info(helpers, 12)
     (expression,), _ = helpers.js.call_args
-    assert "__bmcpChunks" not in expression
+    assert "__bmcpBuildDomTree" not in expression
     assert "window.__bmcp.getInputInfo(12)" in expression
 
 
@@ -240,7 +216,7 @@ def test_select_option_escapes_and_passes_arguments() -> None:
     result = dom_indexing.select_option(helpers, 7, 'Option "A"')
     (expression,), _ = helpers.js.call_args
     assert "window.__bmcp.selectOption(7" in expression
-    assert '\\"A\\"' in expression  # json.dumps escapes embedded quotes
+    assert '\\"A\\"' in expression
     assert result is True
 
 
@@ -263,26 +239,24 @@ def test_get_rect_reraises_unrelated_runtime_errors() -> None:
     assert not isinstance(exc_info.value, dom_indexing.ElementNotFoundError)
 
 
-def test_register_driver_issues_chunk_plus_join_cdp_calls() -> None:
+def test_register_driver_issues_single_cdp_call() -> None:
     helpers = _cdp_helpers()
     dom_indexing._register_driver_for_new_documents(helpers)
     methods = [m for m, _ in helpers._cdp_calls]
-    chunks = dom_indexing._b64_chunks(dom_indexing._DRIVER_SOURCE)
-    assert methods == ["Page.addScriptToEvaluateOnNewDocument"] * (len(chunks) + 1)
-    for _, source in helpers._cdp_calls:
-        assert len(source) < 60_000
-        assert "if (window.__bmcp) return;" in source
-        assert source.strip().startswith("(function(){")
-    assert helpers.js.call_count >= 2  # current-document inject
+    assert methods == ["Page.addScriptToEvaluateOnNewDocument"]
+    (_, source) = helpers._cdp_calls[0]
+    assert "if (window.__bmcp) return;" in source
+    assert "__bmcpBuildDomTree" in source
+    assert source.strip().startswith("(function(){")
+    assert helpers.js.call_count == 1
 
 
 def test_register_driver_is_once_per_target() -> None:
     helpers = _cdp_helpers()
     dom_indexing._register_driver_for_new_documents(helpers)
-    first = helpers.cdp.call_count
-    assert first == len(dom_indexing._b64_chunks(dom_indexing._DRIVER_SOURCE)) + 1
+    assert helpers.cdp.call_count == 1
     dom_indexing._register_driver_for_new_documents(helpers)
-    assert helpers.cdp.call_count == first
+    assert helpers.cdp.call_count == 1
 
 
 def test_register_driver_again_after_clear() -> None:
@@ -403,11 +377,7 @@ def test_get_elements_reports_inject_error() -> None:
     def js(expression: str):
         if expression == "!!window.__bmcp":
             return False
-        if expression == "window.__bmcpChunks = []":
-            return None
-        if expression.startswith("window.__bmcpChunks.push("):
-            return None
-        if "atob(window.__bmcpChunks.join" in expression:
+        if "__bmcpBuildDomTree" in expression and "if (window.__bmcp) return;" in expression:
             return None
         if expression.startswith("window.__bmcp.getTree("):
             raise RuntimeError("window.__bmcp is not defined")

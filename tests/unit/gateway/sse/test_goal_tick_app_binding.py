@@ -1,12 +1,3 @@
-"""Goal ticks must use the FastAPI app that opened storage.
-
-Desktop dev serves the realtime app. Its lifespan runs SSE startup on that
-app, so ``state.storage`` lives there. An unbound loop port falls back to the
-SSE module app and raises ``'State' object has no attribute 'storage'``.
-
-regression_of: goal-tick-serving-app
-"""
-
 from __future__ import annotations
 
 from unittest.mock import MagicMock

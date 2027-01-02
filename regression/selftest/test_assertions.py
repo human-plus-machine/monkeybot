@@ -1,5 +1,3 @@
-"""§5.3.1 assertion keys: one positive and one negative each, plus load-time rules."""
-
 from __future__ import annotations
 
 import json
@@ -773,11 +771,6 @@ def test_nested_verifier_key_in_the_wrong_mode_is_rejected(
     )
 
 
-# Live-runner assertions (``regression/t4/assertions.py`` over ``EvalRun``). Moved in
-# P4-01; the helpers carry an ``_eval_`` prefix so they do
-# not shadow the ``RunView`` helpers above.
-
-
 def _eval_scenario(assertions: dict) -> Scenario:
     return Scenario(id="s", messages=["hi"], assertions=assertions)
 
@@ -855,8 +848,6 @@ def test_tool_errors_count_ignores_success_on_a_different_tool() -> None:
 
 
 def test_tool_errors_count_multi_error_mixed_resolution() -> None:
-    # First read_file error is resolved by the later successful read_file call; the
-    # write_file error has no later successful write_file call, so it stays unresolved.
     run = _eval_run(
         [
             ToolCallRecord(tool="read_file", args_summary="bad/path.md", error="not found"),
@@ -867,16 +858,38 @@ def test_tool_errors_count_multi_error_mixed_resolution() -> None:
     assert run.tool_errors_count() == 1
 
 
-def test_tool_errors_count_forgives_by_tool_name_not_args() -> None:
-    # Documents the coarse matching semantics: a later success on the same tool
-    # forgives a prior error even against different args (different file paths).
-    run = _eval_run(
+def test_tool_errors_count_forgives_only_same_canonical_target() -> None:
+    same_path = _eval_run(
         [
-            ToolCallRecord(tool="write_file", args_summary="a.txt", error="disk full"),
-            ToolCallRecord(tool="write_file", args_summary="b.txt"),
+            ToolCallRecord(tool="read_file", args={"path": "./a.txt"}, error="not found"),
+            ToolCallRecord(tool="read_file", args={"path": "a.txt"}),
         ]
     )
-    assert run.tool_errors_count() == 0
+    assert same_path.tool_errors_count() == 0
+
+    other_path = _eval_run(
+        [
+            ToolCallRecord(tool="write_file", args={"path": "a.txt"}, error="disk full"),
+            ToolCallRecord(tool="write_file", args={"path": "b.txt"}),
+        ]
+    )
+    assert other_path.tool_errors_count() == 1
+
+    same_command = _eval_run(
+        [
+            ToolCallRecord(tool="run_command", args={"argv": ["pytest", "-q"]}, error="fail"),
+            ToolCallRecord(tool="run_command", args={"command": "pytest", "args": ["-q"]}),
+        ]
+    )
+    assert same_command.tool_errors_count() == 0
+
+    other_command = _eval_run(
+        [
+            ToolCallRecord(tool="run_command", args={"argv": ["pytest"]}, error="fail"),
+            ToolCallRecord(tool="run_command", args={"argv": ["ruff"]}),
+        ]
+    )
+    assert other_command.tool_errors_count() == 1
 
 
 def test_max_latency_ms() -> None:

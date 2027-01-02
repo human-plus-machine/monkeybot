@@ -1,9 +1,3 @@
-"""Drive ``driver: gateway`` scenarios through the in-process SSE app.
-
-One session, ``POST /reply`` per message, then the streaming reader. SSE steps
-``disconnect_sse`` and ``reconnect_sse`` run here. The loop driver rejects them.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -40,22 +34,17 @@ _FRAME_TIMEOUT_S = 20.0
 _SKIP_EVENT_TYPES = frozenset({"ActiveRequests", "ping", "comment"})
 
 
-class GatewayDriverError(RuntimeError):
-    """The gateway driver cannot run this scenario, or the stream stalled."""
+class GatewayDriverError(RuntimeError): ...
 
 
 @dataclass
 class GatewayRun:
-    """Events read from the SSE stream, and the view invariants saw."""
-
     events: list[object]
     view: RunView
 
 
 @dataclass
 class _DueSteps:
-    """Fire each SSE step once, on the nth matching event."""
-
     steps: list[Step]
     _pending: list[Step] = field(init=False)
     _counts: dict[tuple[str, str, str], int] = field(default_factory=dict)
@@ -86,8 +75,6 @@ class _DueSteps:
 
 
 class _Connection:
-    """One ``GET /events`` body, parsed as frames arrive."""
-
     def __init__(self, stream: StreamingAsgiResponse) -> None:
         self._stream = stream
         self._parser = SseParser()
@@ -113,15 +100,12 @@ class _Connection:
 
 
 class _Link:
-    """The live SSE connection. Steps replace it on reconnect."""
-
     def __init__(self, connection: _Connection) -> None:
         self.connection = connection
         self.replay_for: str | None = None
 
 
 async def run_scenario(scenario: Scenario) -> GatewayRun:
-    """Run one gateway scenario. A failed invariant or assertion raises."""
     _reject(scenario)
     config, env = _scenario_document(scenario)
     async with open_gateway(script=_script_text(scenario), config=config, env=env) as gateway:
@@ -309,7 +293,6 @@ async def _apply(
     event: object,
     sse_replay: dict[str, list[str]],
 ) -> bool:
-    """Run SSE steps for ``event``. True when the live connection was replaced."""
     replaced = False
     for step in due.take(event):
         if isinstance(step, DisconnectSseStep):
@@ -384,7 +367,6 @@ def _record(
 
 
 def _frame_wire(frame: SseFrame) -> str:
-    """Rebuild the SSE bytes the gateway wrote for one frame."""
     lines: list[str] = []
     if frame.id is not None:
         lines.append(f"id: {frame.id}")
@@ -432,11 +414,6 @@ def _require_ok(response: Any) -> None:
 
 
 def _cancel_probe(gateway: GatewaySession, session_id: str) -> None:
-    """Drop the lock-check turn so shutdown does not wait it out.
-
-    The HTTP status is already recorded. The probe exists to show the turn
-    lock was released; its script is not part of the scenario.
-    """
     registry = getattr(gateway.app.state, "registry", None)
     bus = None if registry is None else registry.get(session_id)
     if bus is not None:

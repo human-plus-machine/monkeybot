@@ -9,6 +9,7 @@ messages:
 config:
   env:
     MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    MONKEYBOT_SUBAGENT_TAPE: echo
     AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
   subagents:
     personas:
@@ -23,7 +24,7 @@ script:
     call_id: c1
     name: task
     args:
-      task: echo
+      task: echo envelope
       subagent_type: researcher
   - type: done
 - - type: text

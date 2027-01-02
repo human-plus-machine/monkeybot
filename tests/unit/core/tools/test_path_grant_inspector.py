@@ -1,5 +1,3 @@
-"""Tests for PathGrantInspector — open home reads, ask-per-folder writes."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -40,8 +38,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake_home = tmp_path / "home"
     fake_home.mkdir()
     monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    # Path.expanduser() reads $HOME directly (not Path.home()), so a tilde
-    # path only resolves against the fake home when this is set too.
     monkeypatch.setenv("HOME", str(fake_home))
     return fake_home
 
@@ -295,3 +291,24 @@ class TestWriteGrants:
         assert d.kind == "deny"
         assert d.error_code == "credential_denied"
         assert "not-a-real-secret" not in (d.message or "")
+
+    @pytest.mark.asyncio
+    async def test_injected_home_dir_overrides_process_home(self, tmp_path: Path) -> None:
+        custom_home = tmp_path / "custom-home"
+        custom_home.mkdir()
+        workspace = custom_home / "ws"
+        workspace.mkdir()
+        outside = tmp_path / "elsewhere"
+        outside.mkdir()
+        (custom_home / "notes.txt").write_text("ok", encoding="utf-8")
+        (outside / "notes.txt").write_text("no", encoding="utf-8")
+
+        insp = PathGrantInspector(workspace_root=workspace, home_dir=custom_home)
+        allowed = await insp.check(
+            InspectorToolCall("1", "read_file", {"path": str(custom_home / "notes.txt")}), _ctx()
+        )
+        denied = await insp.check(
+            InspectorToolCall("2", "read_file", {"path": str(outside / "notes.txt")}), _ctx()
+        )
+        assert allowed.kind == "allow"
+        assert denied.kind == "deny"

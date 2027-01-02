@@ -1,9 +1,3 @@
-"""Self-checks for the live runner's failure-ledger records and the T4-GW-01 invariant.
-
-The gateway is a mocked transport and the model is never called. The run JSON the invariant
-is checked against is regression/selftest/recorded/t4_run_smoke_sample.json.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -44,9 +38,7 @@ def _client(body: bytes) -> httpx.AsyncClient:
 
 async def _collect(body: bytes) -> TurnResult:
     async with _client(body) as client:
-        result, error = await _collect_turn_output(
-            client, "http://agent.test", "sess", "req", "hi", duplicate_grace_sec=0.05
-        )
+        result, error = await _collect_turn_output(client, "http://agent.test", "sess", "req", "hi")
     assert error is None
     return result
 
@@ -94,9 +86,7 @@ def test_a_harness_error_does_not_end_the_turn_before_turn_complete() -> None:
                 _turn_complete(),
             )
         ) as client:
-            return await _collect_turn_output(
-                client, "http://agent.test", "sess", "req", "hi", duplicate_grace_sec=0.05
-            )
+            return await _collect_turn_output(client, "http://agent.test", "sess", "req", "hi")
 
     result, error = asyncio.run(run())
     assert error is None
@@ -115,9 +105,7 @@ def test_an_error_with_no_turn_complete_is_the_failure() -> None:
                 }
             )
         ) as client:
-            return await _collect_turn_output(
-                client, "http://agent.test", "sess", "req", "hi", duplicate_grace_sec=0.05
-            )
+            return await _collect_turn_output(client, "http://agent.test", "sess", "req", "hi")
 
     result, error = asyncio.run(run())
     assert error == "Doom loop detected: tool 'read_file' called identically 3 times"
@@ -138,8 +126,6 @@ def test_the_runner_counts_a_duplicate_turn_complete() -> None:
 
 
 class _Chunks(httpx.AsyncByteStream):
-    """A body delivered in separate chunks, like a live SSE stream."""
-
     def __init__(self, parts: list[bytes]) -> None:
         self._parts = parts
 
@@ -149,23 +135,28 @@ class _Chunks(httpx.AsyncByteStream):
             await asyncio.sleep(0.01)
 
 
-def test_the_runner_counts_a_duplicate_that_arrives_in_a_later_chunk() -> None:
-    parts = [_sse(_turn_complete()), _sse(_turn_complete())]
+def test_session_bus_suppresses_duplicate_turn_complete() -> None:
+    import json
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        if request.method == "POST":
-            return httpx.Response(200, json={"ok": True})
-        return httpx.Response(200, stream=_Chunks(parts))
+    from monkeybot.gateway.sse.session_bus import SessionBus
 
-    async def run() -> TurnResult:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            result, error = await _collect_turn_output(
-                client, "http://agent.test", "sess", "req", "hi", duplicate_grace_sec=0.5
-            )
-        assert error is None
-        return result
+    async def run() -> list[str]:
+        bus = SessionBus(created_at_ms=0, agent_md=None)
+        frames, q = await bus.subscribe(None)
+        assert frames == []
+        await bus.publish_data(
+            json.dumps({"type": "TurnComplete", "request_id": "req", "usage": {}})
+        )
+        await bus.publish_data(
+            json.dumps({"type": "TurnComplete", "request_id": "req", "usage": {}})
+        )
+        out: list[str] = []
+        while not q.empty():
+            out.append(q.get_nowait())
+        await bus.unsubscribe(q)
+        return out
 
-    assert asyncio.run(run()).turn_completes == 2
+    assert len(asyncio.run(run())) == 1
 
 
 def test_late_events_after_turn_complete_do_not_change_the_turn() -> None:

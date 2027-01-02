@@ -1,5 +1,3 @@
-"""Tests for optional TranscriptWriter capture in monkeybot.core.runtime.loop.run."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -226,8 +224,6 @@ async def test_run_with_transcript_writer_captures_agent_events(tmp_path: Path) 
 
     lines = _read_lines(writer.path)
     types = [line["type"] for line in lines]
-    # Loop only writes provider request/response directly; AgentEvent teeing to the
-    # transcript happens at the gateway layer (GatewayLoopPort.start_turn), not here.
     assert "ProviderRequest" in types
     assert "ProviderResponse" in types
     assert len(events) > 0
@@ -237,7 +233,6 @@ async def test_run_with_transcript_writer_captures_agent_events(tmp_path: Path) 
 async def test_run_with_transcript_writer_writes_message_deltas_on_tool_loop(
     tmp_path: Path,
 ) -> None:
-    """Each inner turn should append only new provider messages, not the full history."""
     prov = FakeProvider(
         [
             [
@@ -282,7 +277,5 @@ async def test_run_with_transcript_writer_writes_message_deltas_on_tool_loop(
     types = [line["type"] for line in lines]
     first_req = types.index("ProviderRequest")
     second_req = types.index("ProviderRequest", first_req + 1)
-    # Gateway teeing is out of this test; when ToolCallResult is present it
-    # must precede the next ProviderRequest (writer invariant).
     if "ToolCallResult" in types:
         assert types.index("ToolCallResult") < second_req

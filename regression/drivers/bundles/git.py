@@ -1,5 +1,3 @@
-"""Dirty-repo fixture and the git context hooks."""
-
 from __future__ import annotations
 
 import subprocess
@@ -7,7 +5,6 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from monkeybot.core.coding.git_context_hook import GitContextHook, git_workspace_env
-from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.hooks import HookManager
 from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
 from regression.drivers.support.paths import _GIT_FIXTURE_ENV, _WORKSPACE_TOKEN
@@ -52,13 +49,6 @@ def _prepare_git_context(
     env: dict[str, str],
     hook_names: Sequence[str],
 ) -> None:
-    """Build repos the git-context hook will read, then drop the fixture env key.
-
-    ``MB_LOOP_GIT_FIXTURE=dirty`` is a dirty workspace repo. A ``GIT_DIR`` that
-    still contains ``{workspace}`` is a decoy under ``other/`` plus a different
-    dirty workspace repo. Both are created with git's repo env stripped, before
-    the scenario env is pushed, so setup itself is not retargeted.
-    """
     if "git_context" not in hook_names or workspace is None:
         env.pop(_GIT_FIXTURE_ENV, None)
         return
@@ -76,7 +66,7 @@ def _prepare_git_context(
 
 class _GitBundle(Bundle):
     order = 50
-    hooks = ("git_context", "read_ledger_compaction")
+    hooks = ("git_context",)
 
     async def prepare(self, ctx: RunCtx) -> None:
         _prepare_git_context(ctx.workspace, ctx.env, ctx.hook_names)
@@ -84,8 +74,6 @@ class _GitBundle(Bundle):
     def register(self, manager: HookManager, ctx: RunCtx) -> None:
         if "git_context" in ctx.hook_names:
             GitContextHook().register(manager)
-        if "read_ledger_compaction" in ctx.hook_names:
-            ReadLedgerCompactionHook().register(manager)
 
 
 BUNDLE = _GitBundle()

@@ -35,11 +35,16 @@ GET /swarms/{swarm_id}/members/{member_name}/transcript
 GET /swarms/{swarm_id}/overview
 GET /swarms/{swarm_id}/overview/html
 GET /usage
+GET /v1/mcp/servers/{server}/resources
+GET /v1/mcp/servers/{server}/skills
+GET /v1/mcp/servers/{server}/skills/{skill_name}
+GET /v1/mcp/servers/{server}/tools
 HEAD /docs
 HEAD /docs/oauth2-redirect
 HEAD /openapi.json
 HEAD /redoc
 POST /admin/config/reload
+POST /admin/memory/drain
 POST /api/chat-title
 POST /api/warm-prefix
 POST /goals/{goal_id}/pause
@@ -72,6 +77,8 @@ POST /swarms/{swarm_id}/members/{member_name}/kill
 POST /swarms/{swarm_id}/members/{member_name}/post
 POST /swarms/{swarm_id}/members/{member_name}/turn-event
 POST /swarms/{swarm_id}/stop
+POST /v1/mcp/servers/{server}/tools/{tool}
+POST /v1/sessions/{session_id}/mcp-app/context
 PUT /sessions/{session_id}/branches/active
 PUT /sessions/{session_id}/mode
 PUT /sessions/{session_id}/model

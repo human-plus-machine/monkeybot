@@ -1,5 +1,3 @@
-"""Context-window ring formatting for ``monkeybot chat``."""
-
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -65,7 +63,6 @@ def _ring_color(ring_numerator: int, threshold: int) -> str:
 
 
 def _ring_markup_color(ring_numerator: int, threshold: int) -> str:
-    """Rich markup color name for the same thresholds as :func:`_ring_color`."""
     if ring_numerator >= threshold:
         return "red"
     if ring_numerator >= int(threshold * 0.75):
@@ -80,7 +77,6 @@ def _ring_parts(
     context_window_tokens: int,
     summarization_threshold_tokens: int,
 ) -> tuple[str, int, int, int]:
-    """Return ``(glyph, pct_used, ring_numerator, thresh)``."""
     cap = max(1, context_window_tokens)
     ring_numerator = estimated_prompt_tokens if estimated_prompt_tokens > 0 else last_prompt_tokens
     thresh = max(
@@ -111,7 +107,6 @@ def format_context_ring(
 
 
 def format_context_ring_plain(usage: SessionUsageView | None) -> str:
-    """Ring text without ANSI (for plain / non-color contexts)."""
     if usage is None:
         return "○ 0%"
     glyph, pct_used, _, _ = _ring_parts(
@@ -124,7 +119,6 @@ def format_context_ring_plain(usage: SessionUsageView | None) -> str:
 
 
 def format_context_ring_markup(usage: SessionUsageView | None) -> str:
-    """Ring text with Rich markup colors for the Textual status bar."""
     if usage is None:
         return "[dim]○ 0%[/]"
     glyph, pct_used, ring_numerator, thresh = _ring_parts(
@@ -153,8 +147,6 @@ def format_status_line(usage: SessionUsageView | None, *, width: int) -> str:
 
 
 class UsageStore:
-    """Holds session usage for footer / plain status (no DECSTBM)."""
-
     def __init__(self) -> None:
         self._usage: SessionUsageView | None = None
 
@@ -191,7 +183,6 @@ class UsageStore:
 
 
 def format_mode_badge(mode: str | None) -> str:
-    """Rich markup mode badge for the chat status bar."""
     cleaned = (mode or "").strip()
     if not cleaned:
         return ""
@@ -199,7 +190,6 @@ def format_mode_badge(mode: str | None) -> str:
 
 
 def format_voice_status(state: str, level_db: float | None = None) -> str:
-    """Rich markup voice indicator for the chat status bar."""
     labels = {
         "listening": "[green]● listening[/]",
         "muted": "[dim]◌ muted[/]",
@@ -209,7 +199,6 @@ def format_voice_status(state: str, level_db: float | None = None) -> str:
     base = labels.get(state, f"[dim]{state}[/]")
     if level_db is None:
         return base
-    # Map -40..0 dBFS to 0..4 bars
     bars = max(0, min(4, int((level_db + 40) / 10)))
     meter = "▁▂▃▄▅"[bars] if bars < 5 else "▅"
     return f"{base} [dim]{meter}[/]"

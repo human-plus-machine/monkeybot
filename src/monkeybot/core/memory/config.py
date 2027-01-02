@@ -1,16 +1,3 @@
-"""Memory capture/recall kill switch.
-
-Read from YAML only (first match wins):
-
-1. ``memory.enabled``
-2. ``memory_hook.enabled`` (legacy alias, only when ``memory.enabled`` is absent)
-3. Default ``true``
-
-``MONKEYBOT_MEMORY_HOOK_ENABLED`` is ignored. This switch disables capture,
-wake-up, and prompt teaching. It is not a sandbox: allowlisted shell commands
-can still reach a palace on disk.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -36,7 +23,6 @@ def _parse_bool(raw: object, *, field: str) -> bool:
 
 
 def resolve_memory_enabled(doc: Mapping[str, Any] | None) -> bool:
-    """Effective capture switch from a merged YAML document."""
     memory = doc.get("memory") if isinstance(doc, Mapping) else None
     if isinstance(memory, dict) and "enabled" in memory:
         return _parse_bool(memory.get("enabled"), field="memory.enabled")
@@ -47,13 +33,11 @@ def resolve_memory_enabled(doc: Mapping[str, Any] | None) -> bool:
 
 
 def memory_enabled_flag(raw: str | None) -> bool:
-    """Parse a snapshot ``memory.enabled`` token. Missing means on."""
     if raw is None:
         return True
     return _parse_bool(raw, field="memory.enabled")
 
 
 def memory_enabled_from_config(config_path: str | None = None) -> bool:
-    """Whether MemPalace capture, recall, and search teaching are enabled."""
     _, doc = load_monkeybot_yaml_dict(config_path)
     return resolve_memory_enabled(doc)

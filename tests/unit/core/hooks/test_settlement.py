@@ -1,5 +1,3 @@
-"""Tests for hook settlement barrier (P1.2)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +53,6 @@ async def test_drain_settlement_timeout_logs_without_raising(
 
 @pytest.mark.asyncio
 async def test_turn_complete_waits_for_post_tool_settlement() -> None:
-    """POST_TOOL side effects finish before TurnComplete is yielded."""
     order: list[str] = []
     mgr = HookManager()
 
@@ -104,3 +101,32 @@ async def test_turn_complete_waits_for_post_tool_settlement() -> None:
     assert "post_tool_done" in order
     assert "turn_complete" in order
     assert order.index("post_tool_done") < order.index("turn_complete")
+
+
+@pytest.mark.asyncio
+async def test_register_priority_orders_handlers_and_preserves_fifo() -> None:
+    mgr = HookManager()
+    seen: list[str] = []
+
+    async def make(label: str) -> None:
+        seen.append(label)
+
+    async def h_late(_p: HookPayload) -> None:
+        await make("late")
+
+    async def h_default_1(_p: HookPayload) -> None:
+        await make("default-1")
+
+    async def h_mid(_p: HookPayload) -> None:
+        await make("mid")
+
+    async def h_default_2(_p: HookPayload) -> None:
+        await make("default-2")
+
+    mgr.register(HookEvent.PRE_TURN, h_late, priority=20)
+    mgr.register(HookEvent.PRE_TURN, h_default_1)
+    mgr.register(HookEvent.PRE_TURN, h_mid, priority=10)
+    mgr.register(HookEvent.PRE_TURN, h_default_2)
+
+    await mgr.fire(_payload(event=HookEvent.PRE_TURN))
+    assert seen == ["default-1", "default-2", "mid", "late"]

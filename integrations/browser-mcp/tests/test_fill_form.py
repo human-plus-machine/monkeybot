@@ -1,5 +1,3 @@
-"""Unit tests for fill_form, click_text, and extract contracts."""
-
 from __future__ import annotations
 
 import json

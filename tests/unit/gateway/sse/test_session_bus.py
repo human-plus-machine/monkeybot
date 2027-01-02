@@ -1,5 +1,3 @@
-"""Unit tests for SessionBus replay, heartbeats, and SSE helpers."""
-
 from __future__ import annotations
 
 import asyncio
@@ -50,10 +48,8 @@ async def test_nested_replay_lane_does_not_evict_primary() -> None:
     for i in range(5):
         await bus.publish_data(f'{{"lane":"nested","i":{i}}}', lane="nested")
     replay, _q = await bus.subscribe(0)
-    # Both primary frames survive despite nested overflow.
     assert any('"lane":"primary","i":1' in frame for frame in replay)
     assert any('"lane":"primary","i":2' in frame for frame in replay)
-    # Nested lane keeps only its last two.
     nested_frames = [f for f in replay if '"lane":"nested"' in f]
     assert len(nested_frames) == 2
     assert '"i":3' in nested_frames[0]
@@ -118,7 +114,6 @@ def test_registry_remove_unknown_session_returns_false() -> None:
 
 @pytest.mark.asyncio
 async def test_registry_remove_cleans_spill_files(tmp_path: Path) -> None:
-    """Session end removes parent and subagent spill dirs under the session namespace."""
     spill = tmp_path / ".monkeybot" / "spill" / "s-spill"
     spill.mkdir(parents=True)
     (spill / "call.txt").write_text("payload", encoding="utf-8")
@@ -144,7 +139,6 @@ async def test_registry_remove_cleans_spill_files(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_registry_sync_remove_defers_spill_cleanup(tmp_path: Path) -> None:
-    """Sync remove detaches immediately; spill cleanup runs only on remove_async."""
     spill = tmp_path / ".monkeybot" / "spill" / "s-sync"
     spill.mkdir(parents=True)
     (spill / "call.txt").write_text("payload", encoding="utf-8")
@@ -189,7 +183,6 @@ async def test_registry_remove_async_returns_transcript_dir(tmp_path: Path) -> N
 async def test_registry_remove_async_awaits_active_turn_before_returning(
     tmp_path: Path,
 ) -> None:
-    """DELETE during a running turn must wait until the turn finishes writing."""
     import json
 
     from monkeybot.core.runtime.events import TurnComplete, UsageTotals
@@ -205,7 +198,6 @@ async def test_registry_remove_async_awaits_active_turn_before_returning(
     wrote_late = asyncio.Event()
 
     async def _slow_turn() -> None:
-        # Simulate a turn that still has work after DELETE detaches the session.
         await asyncio.sleep(0.05)
         assert bus.cancel_requested_for == "r1"
         await writer.write_event(TurnComplete(request_id="r1", usage=UsageTotals(duration_ms=12)))
@@ -256,3 +248,27 @@ def test_cancel_requested_for_setter_triggers_bound_event() -> None:
     assert not cancel.is_set()
     bus.cancel_requested_for = "rid-live"
     assert cancel.is_set()
+
+
+@pytest.mark.asyncio
+async def test_session_registry_accepts_custom_event_broker_factory() -> None:
+    published: list[str] = []
+
+    class _Broker:
+        async def publish_data(self, data_json: str, *, lane: str = "primary") -> int:
+            published.append(f"{lane}:{data_json}")
+            return len(published)
+
+        async def publish_comment(self, comment_line: str) -> None:
+            published.append(comment_line)
+
+        async def subscribe(self, last_event_id: int | None):
+            return [], asyncio.Queue()
+
+        async def unsubscribe(self, queue) -> None:
+            return None
+
+    reg = SessionRegistry(event_broker_factory=lambda _sid: _Broker())
+    bus = reg.create("s-dist", agent_md=None, created_at_ms=0)
+    assert await bus.publish_data('{"ok": true}') == 1
+    assert published == ['primary:{"ok": true}']

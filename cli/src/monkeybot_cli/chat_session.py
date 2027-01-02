@@ -1,5 +1,3 @@
-"""Gateway session controller for ``monkeybot chat`` (no terminal I/O)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -39,7 +37,7 @@ from monkeybot_cli.chat_status_bar import UsageStore, parse_usage_response
 logger = logging.getLogger(__name__)
 
 EmitFn = Callable[["ChatUiEvent"], None]
-HitlReaderFn = Callable[["HitlRequest"], Any]  # async (HitlRequest) -> HitlAnswer
+HitlReaderFn = Callable[["HitlRequest"], Any]
 
 HitlKind = Literal["confirm", "elicit", "frontend_unsupported"]
 
@@ -57,7 +55,6 @@ _ARGS_PREVIEW_LIMIT = 200
 
 
 def pending_response_timeout_sec() -> float:
-    """Mirror gateway ``PENDING_RESPONSE_TIMEOUT_SEC`` (default 300)."""
     try:
         return float(os.environ.get("PENDING_RESPONSE_TIMEOUT_SEC", "300"))
     except ValueError:
@@ -65,7 +62,6 @@ def pending_response_timeout_sec() -> float:
 
 
 def format_schema_field_lines(schema: dict[str, Any]) -> list[str]:
-    """One labeled line per JSON-schema property for HITL display."""
     props = schema.get("properties")
     if not isinstance(props, dict) or not props:
         return []
@@ -95,7 +91,6 @@ def format_args_preview(arguments: dict[str, Any], *, limit: int = _ARGS_PREVIEW
 
 
 def extract_elicitation_fields(payload: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
-    """Return (message, schema) from an ActionRequiredEvent payload."""
     message = payload.get("message")
     if not isinstance(message, str) or not message.strip():
         message = None
@@ -109,7 +104,6 @@ def extract_elicitation_fields(payload: dict[str, Any]) -> tuple[str | None, dic
 
 
 def format_hitl_plain_prompt(req: "HitlRequest") -> str:
-    """Multi-line prompt for the plain (non-TTY) HITL reader."""
     parts: list[str] = [req.prompt]
     if req.kind == "confirm" and req.tool_name:
         parts.append(f"  tool: {req.tool_name}")
@@ -161,8 +155,6 @@ class _TurnState:
 
 @dataclass
 class SseFrame:
-    """One SSE data payload plus optional event id from an ``id:`` line."""
-
     data: str
     event_id: int | None = None
 
@@ -172,7 +164,6 @@ def format_http_error(operation: str, exc: BaseException) -> str:
 
 
 async def iter_sse_frames(resp: httpx.Response) -> AsyncIterator[SseFrame]:
-    """Yield SSE data frames, tracking ``id:`` lines for Last-Event-ID reconnect."""
     data_lines: list[str] = []
     event_id: int | None = None
     async for line in resp.aiter_lines():
@@ -194,15 +185,7 @@ async def iter_sse_frames(resp: httpx.Response) -> AsyncIterator[SseFrame]:
         yield SseFrame(data="\n".join(data_lines), event_id=event_id)
 
 
-async def iter_sse_lines(resp: httpx.Response) -> AsyncIterator[str]:
-    """Yield SSE data payloads (compat wrapper around :func:`iter_sse_frames`)."""
-    async for frame in iter_sse_frames(resp):
-        yield frame.data
-
-
 class ChatSessionController:
-    """Owns HTTP session + SSE turn loop. Emits UI events; never writes stdout."""
-
     turn_based: bool = True
 
     def __init__(
@@ -258,7 +241,6 @@ class ChatSessionController:
         self._emit_fn(ChatUiEvent(kind=kind, payload=payload))
 
     def set_emit(self, emit: EmitFn) -> None:
-        """Replace the UI event sink (used when the TUI takes ownership)."""
         self._emit_fn = emit
 
     def _warn(self, message: str) -> None:
@@ -275,7 +257,6 @@ class ChatSessionController:
         return body
 
     async def connect(self, resume_session_id: str | None = None) -> None:
-        """Open HTTP client (if needed), create/attach session, start SSE + backfill."""
         timeout = httpx.Timeout(connect=10.0, read=None, write=30.0, pool=10.0)
         if self._client is None:
             self._client = httpx.AsyncClient(timeout=timeout)
@@ -373,7 +354,6 @@ class ChatSessionController:
             self._emit("transcript_backfill", messages=wire)
 
     async def _consume_stream(self) -> None:
-        """Read SSE forever, reconnecting with backoff until closed or session gone."""
         assert self._client is not None and self.session_id is not None
         delay = _RECONNECT_INITIAL_DELAY
         attempts = 0
@@ -406,7 +386,6 @@ class ChatSessionController:
     async def _pump_sse_connection(
         self, *, first_connect: bool
     ) -> Literal["open", "retry", "fatal"]:
-        """Open one SSE connection and pump frames until EOF, retryable error, or fatal."""
         assert self._client is not None and self.session_id is not None
         headers: dict[str, str] = {}
         if self._last_event_id is not None:
@@ -465,7 +444,6 @@ class ChatSessionController:
 
     async def _reconnect_backoff(self, attempts: int, delay: float) -> float:
         self._reconnecting = True
-        # Keep stream_alive True so the REPL/TUI stay up during backoff.
         self._emit(
             "connection_state",
             state="reconnecting",
@@ -549,7 +527,6 @@ class ChatSessionController:
                 self._start_idle_watch()
 
     async def _dequeue_payload(self) -> str | None | Literal[False]:
-        """Return payload, None for stream end, False on poll timeout."""
         try:
             return await asyncio.wait_for(self._event_queue.get(), timeout=0.15)
         except TimeoutError:
@@ -596,7 +573,6 @@ class ChatSessionController:
         if self._turn_abort.is_set() and not state.done:
             self._abandoned.append(request_id)
             self._emit("thinking_clear")
-            # Wait briefly for cancel POST to settle so the UI message is accurate.
             if self._cancel_tasks:
                 with contextlib.suppress(TimeoutError, asyncio.TimeoutError):
                     await asyncio.wait(self._cancel_tasks, timeout=0.4)
@@ -607,7 +583,6 @@ class ChatSessionController:
             self._emit("stream_ended")
 
     def _start_idle_watch(self) -> None:
-        """Render turns the gateway starts while the prompt is idle."""
         if self._closed or self._active_request_id is not None:
             return
         task = self._idle_task
@@ -628,7 +603,6 @@ class ChatSessionController:
         self._idle_task = None
 
     async def _watch_idle(self) -> None:
-        """Show a background-subagent wake (or any other turn) the user did not send."""
         try:
             while not self._closed and self._active_request_id is None:
                 await self._play_deferred()
@@ -738,7 +712,6 @@ class ChatSessionController:
             )
             return
         if isinstance(evt, ContextSummarized):
-            # Mid-turn /usage is stale; post-compaction ContextUsage updates the ring.
             self._emit("summarized", turns=evt.turns_summarized)
             return
         if isinstance(evt, AssistantDelta):
@@ -760,8 +733,6 @@ class ChatSessionController:
             state.done = True
             return
 
-        self._maybe_thinking_trace(evt, request_id)
-
     def _on_context_usage_hint(self, *, estimated_tokens: int, context_window_tokens: int) -> None:
         self.usage.update_context_hint(
             estimated_prompt_tokens=estimated_tokens,
@@ -780,24 +751,8 @@ class ChatSessionController:
         text = evt.text or ""
         if not text:
             return
-        # Clear the transient spinner once real thinking text arrives.
         self._emit("thinking_clear")
         self._emit("thinking_block_delta", text=text)
-        if self.show_thinking:
-            self._emit("thinking_trace", text=text)
-
-    def _maybe_thinking_trace(self, evt: Any, request_id: str) -> None:
-        if not self.show_thinking:
-            return
-        evt_rid = getattr(evt, "request_id", "") or ""
-        if evt_rid != request_id:
-            return
-        kind = getattr(evt, "kind", "")
-        if kind not in ("Thinking", "ThinkingBlockDelta"):
-            return
-        text = getattr(evt, "text", "") or getattr(evt, "delta", "")
-        if text:
-            self._emit("thinking_trace", text=text)
 
     async def _emit_turn_complete(self, evt: TurnComplete) -> None:
         self._emit("thinking_clear")
@@ -1008,7 +963,6 @@ class ChatSessionController:
         self._emit("mode_changed", mode=data.get("mode"), previous_mode=None)
 
     async def get_mode(self) -> dict[str, Any]:
-        """Fetch current session mode and configured available modes."""
         if self._client is None or self.session_id is None:
             raise RuntimeError("Session not connected")
         try:
@@ -1030,7 +984,6 @@ class ChatSessionController:
         return data
 
     async def set_mode(self, mode: str) -> dict[str, Any]:
-        """Switch session operating mode while idle."""
         if self._client is None or self.session_id is None:
             raise RuntimeError("Session not connected")
         target = mode.strip()
@@ -1076,7 +1029,6 @@ class ChatSessionController:
         self._emit("commands_updated", commands=list(cmds))
 
     async def get_commands(self) -> list[dict[str, Any]]:
-        """Fetch configured declarative slash commands from the gateway."""
         if self._client is None:
             raise RuntimeError("Session not connected")
         try:
@@ -1094,7 +1046,6 @@ class ChatSessionController:
         return list(self.commands)
 
     async def list_plans(self) -> dict[str, Any]:
-        """Fetch workspace markdown plans and the session's active plan."""
         if self._client is None or self.session_id is None:
             raise RuntimeError("Session not connected")
         try:
@@ -1108,7 +1059,6 @@ class ChatSessionController:
         return data
 
     async def set_active_plan(self, path: str | None) -> dict[str, Any]:
-        """Pin or clear the session's active workspace plan."""
         if self._client is None or self.session_id is None:
             raise RuntimeError("Session not connected")
         try:
@@ -1130,7 +1080,6 @@ class ChatSessionController:
         return data
 
     async def run_command_slash(self, name: str, args: str = "") -> None:
-        """Invoke a configured declarative slash command as a turn."""
         if self._client is None or self.session_id is None:
             raise RuntimeError("Session not connected")
         if not self._stream_alive or self._reconnecting:
@@ -1224,7 +1173,6 @@ class ChatSessionController:
         self._turn_abort.clear()
 
     async def restart_session(self) -> None:
-        """Close the current gateway session and open a fresh one (same HTTP client)."""
         if self._client is None or self._closed:
             raise RuntimeError("Session not connected")
         await self._teardown_stream()
@@ -1237,7 +1185,6 @@ class ChatSessionController:
         await self._sync_commands()
 
     async def resume_session(self, session_id: str) -> None:
-        """Switch to an existing (or recreated) session id and backfill transcript."""
         if self._client is None or self._closed:
             raise RuntimeError("Session not connected")
         sid = session_id.strip()

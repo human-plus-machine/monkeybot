@@ -11,13 +11,14 @@ config:
     timeout_sec: 2
   env:
     MONKEYBOT_SUBAGENT_SCRIPT: testkit/subagent_worker.py
+    MONKEYBOT_SUBAGENT_TAPE: hang
     AGENT_MD: regression/t4/agent/monkeybot_config/AGENT.md
 script:
 - - type: tool_call
     call_id: c1
     name: task
     args:
-      task: hang
+      task: run slow job
   - type: done
 - - type: text
     text: The child timed out.

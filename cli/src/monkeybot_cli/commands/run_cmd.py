@@ -1,5 +1,3 @@
-"""monkeybot run — launch the SSE gateway as a subprocess."""
-
 from __future__ import annotations
 
 import argparse
@@ -28,6 +26,7 @@ from monkeybot_cli.process_tree import (
     IS_WINDOWS,
     KILL_TIMEOUT_SECS,
     SHUTDOWN_TIMEOUT_SECS,
+    assign_process_to_job,
     kill_process_tree,
     popen_kwargs_for_platform,
     signal_process_group,
@@ -38,15 +37,6 @@ _Handler = Callable[[int, FrameType | None], Any] | int | None
 
 
 def _cli_exit_status(rc: int | None, received: int | None) -> int:
-    """Map a child ``wait()`` status to a CLI exit code.
-
-    ``wait()`` returns a negative signal number when the child dies from a
-    signal; ``SystemExit(-15)`` becomes shell status 241. Unix convention is
-    ``128 + signal`` (143 for SIGTERM, 130 for SIGINT).
-
-    When the shim received SIGINT, return 130 even if the child exited 0 —
-    that matches the conventional Ctrl-C exit status.
-    """
     if received == signal.SIGINT:
         return 130
     if rc is None:
@@ -70,25 +60,6 @@ def run_gateway_process(
     shutdown_timeout: float = SHUTDOWN_TIMEOUT_SECS,
     kill_timeout: float = KILL_TIMEOUT_SECS,
 ) -> int:
-    """Start the gateway and forward stop signals to its process group.
-
-    Electron sends SIGTERM only to this CLI shim. ``subprocess.run`` dies on
-    that signal and leaves uvicorn holding the port. On POSIX the child is
-    started in a new session so SIGTERM/SIGINT reach the whole tree (``uv run``
-    plus the gateway grandchild), then escalate to SIGKILL if it ignores the
-    signal for ``shutdown_timeout`` seconds.
-
-    ``start_new_session`` also detaches the gateway from the terminal's
-    foreground process group (stdin reads would raise SIGTTIN). That is fine
-    for uvicorn today and required for ``killpg``.
-
-    On Windows, ``send_signal(SIGTERM)`` only terminates the immediate child;
-    grandchildren may still be orphaned.
-
-    Interactive Ctrl-C already hits the foreground process group; forwarding
-    SIGINT matters here because the child is in a new session and would
-    otherwise keep running.
-    """
     received: int | None = None
     proc: subprocess.Popen[bytes] | None = None
     signal_forwarded = False
@@ -120,6 +91,7 @@ def run_gateway_process(
             cwd=cwd,
             **popen_kwargs_for_platform(),
         )
+        assign_process_to_job(proc)
         if received is not None and not signal_forwarded:
             _signal_process_group(proc, received)
             if deadline is None:
@@ -158,8 +130,6 @@ def run_run(args: argparse.Namespace) -> int:
         env["MONKEYBOT_CONFIG"] = str(config_path)
     if args.port:
         env["PORT"] = str(args.port)
-    # --cwd intentionally pins the subprocess and runtime directory. Without
-    # it, an explicit config determines the agent root.
     agent_root = resolve_agent_root(cwd=cwd, config_path=config_path)
     if config_path is not None:
         _, cfg_doc = load_config_doc(config_path)
@@ -167,7 +137,6 @@ def run_run(args: argparse.Namespace) -> int:
             if not ensure_opensandbox_for_agent(
                 agent_root,
                 server_url=server_url_from_config(cfg_doc),
-                # Fail fast: Mac app health-checks the gateway immediately.
                 docker_wait_secs=2.0,
             ):
                 print(

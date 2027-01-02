@@ -1,5 +1,3 @@
-"""T1-SUB-02: unit tests for ToolScope parsing, filtering, and metadata."""
-
 from __future__ import annotations
 
 import dataclasses
@@ -207,7 +205,6 @@ async def test_writable_paths_inspector_enforcement_and_symlink_escape(tmp_path:
     carved = ToolScope(mode="read_only", writable_paths=(".monkeybot/plans/**/*.md",))
     ctx = dataclasses.replace(_ctx(workspace_root=ws), tool_scope=carved)
 
-    # Matching relative write/replace allowed (supports path/file_path/file aliases)
     for key in ("path", "file_path", "file"):
         d = await inspector.check(
             InspectorToolCall(
@@ -227,7 +224,6 @@ async def test_writable_paths_inspector_enforcement_and_symlink_escape(tmp_path:
     )
     assert d_replace.kind == "allow"
 
-    # Non-matching, traversal, absolute, home, missing target -> deny
     for bad_path in ("src/app.py", "../outside.md", "/etc/passwd", "~/secret.md", "C:/win.md", ""):
         denied = await inspector.check(
             InspectorToolCall(call_id="c3", name="write_file", args={"path": bad_path}),
@@ -236,7 +232,6 @@ async def test_writable_paths_inspector_enforcement_and_symlink_escape(tmp_path:
         assert denied.kind == "deny"
         assert denied.error_code == "writable_path_denied"
 
-    # Symlink escape outside workspace_root denied
     ext_link = plans_dir / "escape.md"
     ext_link.symlink_to(outside_dir / "target.md")
     d_escape = await inspector.check(
@@ -248,7 +243,6 @@ async def test_writable_paths_inspector_enforcement_and_symlink_escape(tmp_path:
     assert d_escape.kind == "deny"
     assert d_escape.error_code == "writable_path_denied"
 
-    # Symlink inside plans pointing to another workspace dir outside writable_paths denied
     internal_link = plans_dir / "app_link.md"
     internal_link.symlink_to(src_dir / "app.py")
     d_internal = await inspector.check(
@@ -260,7 +254,6 @@ async def test_writable_paths_inspector_enforcement_and_symlink_escape(tmp_path:
     assert d_internal.kind == "deny"
     assert d_internal.error_code == "writable_path_denied"
 
-    # apply_patch also checked if included in allowlist scope
     patch_ctx = dataclasses.replace(
         _ctx(workspace_root=ws),
         tool_scope=ToolScope(
@@ -277,7 +270,6 @@ async def test_writable_paths_inspector_enforcement_and_symlink_escape(tmp_path:
     assert d_patch.kind == "deny"
     assert d_patch.error_code == "writable_path_denied"
 
-    # Empty writable_paths is a no-op
     noop = await inspector.check(
         InspectorToolCall(call_id="c7", name="write_file", args={"path": "src/app.py"}),
         dataclasses.replace(_ctx(workspace_root=ws), tool_scope=ALL_TOOLS),

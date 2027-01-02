@@ -1,5 +1,3 @@
-"""Tests for TurnContext assembly and MCP tool merging."""
-
 import logging
 from pathlib import Path
 
@@ -38,7 +36,6 @@ def _memory_subsystem(mem_root: Path) -> MemorySubsystem:
     return make_memory_subsystem(mem_root)
 
 
-# Standard trusted skills fixture — regression for list_skills descriptions.
 _IMAGE_GENERATOR_SKILL_MD = """---
 name: image-generator
 description: Generate images with Vertex AI Nano Banana Pro (Gemini image models) and display them in chat.
@@ -92,7 +89,6 @@ def test_parse_skill_description(skill_md: str, folder: str, expected: str) -> N
 
 
 def test_parse_skill_description_frontmatter_not_markdown_heading() -> None:
-    """Regression: YAML description must win over ``# skill-name`` body heading."""
     desc = _parse_skill_description(_IMAGE_GENERATOR_SKILL_MD, "image-generator")
     assert desc != "# image-generator"
     assert desc != "image-generator"
@@ -126,12 +122,9 @@ def test_discover_skills_returns_frontmatter_descriptions(tmp_path: Path) -> Non
         ("---\ndescription: Deploy\ndisable-model-invocation: false\n---\n# deploy\n", False),
         ("---\ndescription: Deploy\n---\n# deploy\n", False),
         ("# deploy\nNo frontmatter.\n", False),
-        # Strict kebab-case: snake_case is ignored.
         ("---\ndescription: Deploy\ndisable_model_invocation: true\n---\n# deploy\n", False),
-        # Quoted boolean strings are parsed safely (no bool('false') == True trap).
         ('---\ndescription: Deploy\ndisable-model-invocation: "true"\n---\n# deploy\n', True),
         ('---\ndescription: Deploy\ndisable-model-invocation: "false"\n---\n# deploy\n', False),
-        # Malformed YAML falls back safely to False.
         ("---\ndescription: [unclosed\ndisable-model-invocation: true\n---\nBody line.\n", False),
     ],
 )
@@ -177,7 +170,6 @@ def test_discover_skills_reads_disable_model_invocation_flag(tmp_path: Path) -> 
 async def test_build_context_skill_names_preserves_disable_model_invocation(
     tmp_path: Path,
 ) -> None:
-    """Subagent/mode skill_names filtering keeps disable_model_invocation intact."""
     agent_md = tmp_path / "AGENT.md"
     agent_md.write_text("You are SubBot.\n", encoding="utf-8")
     skills = tmp_path / "skills"
@@ -819,7 +811,6 @@ async def test_refresh_memory_index_silent_fail_on_os_error(
 async def test_build_context_waits_for_background_mcp_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tools that appear during ``wait_until_ready`` are on the turn."""
     import asyncio
     import time
 
@@ -935,3 +926,31 @@ def test_refresh_drops_meta_tools_when_every_connected_server_is_hidden() -> Non
     assert "wiki__search" not in names
     assert "list_mcp_resources" not in names
     assert "list_dir" in names
+
+
+def test_active_tool_set_tracks_versions_and_shares_updates() -> None:
+    from monkeybot.core.context import ActiveToolSet, TurnContext
+
+    tool_a = ToolDef("list_dir", "List", {})
+    tool_b = ToolDef("read_file", "Read", {})
+    ctx = TurnContext(
+        thread_id="t",
+        request_id="r",
+        agent_md="# Agent",
+        memory_index=[],
+        skills=[],
+        tools=ActiveToolSet([tool_a]),
+        user_id=None,
+        parent_run_id=None,
+        model="fake",
+    )
+    alias = ctx.tools
+    assert isinstance(ctx.tools, ActiveToolSet)
+    assert ctx.tools.version == 0
+    assert ctx.tools == [tool_a]
+    ctx.tools.replace_all([tool_a, tool_b])
+    assert alias is ctx.tools
+    assert alias.version == 1
+    assert alias == [tool_a, tool_b]
+    assert alias[1] == tool_b
+    assert alias[:1] == [tool_a]

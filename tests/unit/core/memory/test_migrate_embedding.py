@@ -1,5 +1,3 @@
-"""Legacy embeddinggemma-300m configs are renamed to MiniLM without a re-embed."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -112,7 +110,6 @@ def test_migrate_skips_invalid_yaml(tmp_path: Path) -> None:
 
 
 def test_migrate_does_not_touch_identity_when_yaml_stays_legacy(tmp_path: Path) -> None:
-    """Identity must not move ahead of config (embedder mismatch)."""
     agent = tmp_path / "default"
     _write_agent(agent, "embeddinggemma-300m", identity="embeddinggemma-300m")
     identity_path = agent / "memory" / "mempalace" / EMBEDDER_IDENTITY_FILE

@@ -1,5 +1,3 @@
-"""Size-rejection classification, one row per provider phrase."""
-
 from __future__ import annotations
 
 import pytest

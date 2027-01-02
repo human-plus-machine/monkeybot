@@ -1,5 +1,3 @@
-"""Synchronous read of cached verdict state at the tool-inspection boundary."""
-
 from __future__ import annotations
 
 import logging
@@ -23,13 +21,6 @@ def _is_read_only(name: str, tools: Sequence[ToolDef]) -> bool:
 
 
 class VerifierInspector:
-    """Deny mutating tools when the latest capped verdict is ``block``. Fail-open.
-
-    A ``block`` is request-scoped: it expires when ``request_id`` changes so a
-    later user message is not stuck behind a stale deny. A verdict with no
-    ``request_id`` counts as expired rather than as never expiring.
-    """
-
     def __init__(self, mailbox: VerdictMailbox) -> None:
         self._mailbox = mailbox
 

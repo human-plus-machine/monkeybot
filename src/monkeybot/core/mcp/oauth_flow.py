@@ -1,22 +1,15 @@
-"""Browser OAuth for remote MCP servers (authorization code + PKCE).
-
-This is the flow Cursor uses for an MCP URL: the server answers 401, we
-discover its OAuth metadata, open the system browser, and keep the tokens so
-later connects can present them. Tokens never go in ``mcp.json``.
-"""
-
 from __future__ import annotations
 
 import asyncio
 import base64
 import contextlib
+import contextvars
 import fcntl
 import hashlib
 import json
 import logging
 import os
 import tempfile
-import weakref
 from collections.abc import AsyncGenerator, AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
@@ -37,11 +30,19 @@ _LEGACY_GRANTS = frozenset({"client_credentials", "password"})
 _CALLBACK_PATH = "/callback"
 _METADATA_PATH = "/.well-known/oauth-protected-resource"
 
-# Keyed by event loop: an asyncio.Lock that has waited on one loop cannot be
-# awaited on another.
-_TOKEN_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[Path, asyncio.Lock]] = (
-    weakref.WeakKeyDictionary()
-)
+
+class TokenLockRegistry:
+    def __init__(self) -> None:
+        self._locks: dict[Path, asyncio.Lock] = {}
+
+    def for_path(self, path: Path) -> asyncio.Lock:
+        key = path.resolve()
+        lock = self._locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._locks[key] = lock
+        return lock
+
 
 _PAGE_OK = b"<html><body><p>You can close this window and return to Spaces.</p></body></html>"
 _PAGE_FAIL = (
@@ -50,23 +51,16 @@ _PAGE_FAIL = (
 
 
 def oauth_storage_dir() -> Path | None:
-    """Directory the app set for MCP OAuth tokens, or None when unset."""
     raw = (os.environ.get(_ENV_DIR) or "").strip()
     return Path(raw) if raw else None
 
 
 def token_filename(url: str) -> str:
-    """Stable file name for one server URL. The URL itself is not the name."""
     digest = hashlib.sha256(url.strip().encode()).hexdigest()[:32]
     return f"{digest}.json"
 
 
 def server_uses_browser_oauth(spec: dict[str, Any]) -> bool:
-    """True when a remote URL should sign in through the browser.
-
-    An explicit client-credentials or password grant stays on the legacy form.
-    An ``Authorization`` header is already a credential, so it is left alone.
-    """
     url = spec.get("url")
     if not isinstance(url, str) or not url.strip():
         return False
@@ -84,7 +78,6 @@ def server_uses_browser_oauth(spec: dict[str, Any]) -> bool:
 
 
 def find_auth_error(exc: BaseException) -> MCPAuthError | None:
-    """Walk a wrapped failure (including ExceptionGroup) for ``MCPAuthError``."""
     seen: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -104,21 +97,24 @@ def find_auth_error(exc: BaseException) -> MCPAuthError | None:
 
 
 class FileTokenStorage:
-    """One JSON file per server URL, readable only by the current user."""
-
-    def __init__(self, directory: Path, url: str) -> None:
+    def __init__(
+        self,
+        directory: Path,
+        url: str,
+        *,
+        lock: asyncio.Lock | None = None,
+    ) -> None:
         self.directory = directory
         self.url = url.strip()
         self.path = directory / token_filename(self.url)
+        self._lock = lock if lock is not None else asyncio.Lock()
 
     def has_access_token(self) -> bool:
-        """True when a previous sign-in left an access token on disk."""
         data = self._read()
         tokens = data.get("tokens") if isinstance(data, dict) else None
         return isinstance(tokens, dict) and bool(str(tokens.get("access_token") or "").strip())
 
     async def get_tokens(self) -> Any | None:
-        """Load ``OAuthToken`` or return None when this server has never signed in."""
         from mcp.shared.auth import OAuthToken
 
         data = self._read()
@@ -128,14 +124,12 @@ class FileTokenStorage:
         return OAuthToken.model_validate(raw)
 
     async def set_tokens(self, tokens: Any) -> None:
-        """Persist tokens without dropping the client registration beside them."""
         data = self._read()
         data["server_url"] = self.url
         data["tokens"] = tokens.model_dump(mode="json")
         self._write(data)
 
     async def get_client_info(self) -> Any | None:
-        """Load the dynamic-client registration, if one was stored."""
         from mcp.shared.auth import OAuthClientInformationFull
 
         data = self._read()
@@ -145,7 +139,6 @@ class FileTokenStorage:
         return OAuthClientInformationFull.model_validate(raw)
 
     async def set_client_info(self, client_info: Any) -> None:
-        """Persist the client registration returned by the authorization server."""
         data = self._read()
         data["server_url"] = self.url
         data["client_info"] = client_info.model_dump(mode="json")
@@ -159,7 +152,6 @@ class FileTokenStorage:
         token_endpoint: str | None,
         resource: str | None,
     ) -> None:
-        """Store a finished sign-in in one write. A corrupt file is replaced."""
         async with self._locked():
             try:
                 data = self._read()
@@ -175,7 +167,6 @@ class FileTokenStorage:
             self._write(data)
 
     def remember_refresh_target(self, *, token_endpoint: str | None, resource: str | None) -> None:
-        """Remember where a later connect can refresh this server's token."""
         data = self._read()
         if token_endpoint:
             data["token_endpoint"] = token_endpoint
@@ -185,13 +176,6 @@ class FileTokenStorage:
         self._write(data)
 
     async def refresh_access_token(self, stale_access_token: str | None = None) -> str | None:
-        """Exchange a stored refresh token.
-
-        Returns the new access token, or None when nothing is stored to refresh.
-        When the stored access token no longer matches ``stale_access_token``,
-        another caller already refreshed, and that token is returned instead.
-        A failed exchange raises ``MCPAuthError``.
-        """
         async with self._locked():
             return await self._refresh_locked(stale_access_token)
 
@@ -213,7 +197,6 @@ class FileTokenStorage:
         request_headers = {"Content-Type": "application/x-www-form-urlencoded"}
         secret = str(client.get("client_secret") or "").strip()
         if secret and client.get("token_endpoint_auth_method") == "client_secret_basic":
-            # RFC 6749 section 2.3.1: form-encode the id and secret before Basic.
             credentials = f"{quote(client_id, safe='')}:{quote(secret, safe='')}"
             request_headers["Authorization"] = (
                 "Basic " + base64.b64encode(credentials.encode()).decode()
@@ -287,9 +270,7 @@ class FileTokenStorage:
 
     @contextlib.asynccontextmanager
     async def _locked(self) -> AsyncIterator[None]:
-        """Serialize token changes for this server across tasks and processes."""
-        locks = _TOKEN_LOCKS.setdefault(asyncio.get_running_loop(), {})
-        async with locks.setdefault(self.path, asyncio.Lock()):
+        async with self._lock:
             self._ensure_directory()
             with self.path.with_suffix(".lock").open("a+b") as handle:
                 await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_EX)
@@ -318,12 +299,6 @@ class FileTokenStorage:
 
 
 class StoredBearerAuth(httpx2.Auth):
-    """Attach a stored access token, and refresh it once on 401.
-
-    A refresh that fails raises ``MCPAuthError`` so the connect is marked
-    needs-auth. This path never opens a browser and never registers a client.
-    """
-
     requires_response_body = False
 
     def __init__(self, storage: FileTokenStorage) -> None:
@@ -356,27 +331,26 @@ def _needs_sign_in() -> MCPAuthError:
     )
 
 
-def oauth_auth_for_connect(url: str) -> StoredBearerAuth | None:
-    """Bearer auth when this URL already has tokens. Otherwise None.
-
-    Unsigned servers stay unauthenticated so a background connect does not
-    register an OAuth client or wait on a browser.
-    """
+def oauth_auth_for_connect(
+    url: str,
+    *,
+    lock_registry: TokenLockRegistry | None = None,
+) -> StoredBearerAuth | None:
     directory = oauth_storage_dir()
     if directory is None:
         return None
-    storage = FileTokenStorage(directory, url)
+    lock = (
+        lock_registry.for_path(directory / token_filename(url.strip()))
+        if lock_registry is not None
+        else None
+    )
+    storage = FileTokenStorage(directory, url, lock=lock)
     if not storage.has_access_token():
         return None
     return StoredBearerAuth(storage)
 
 
 async def looks_like_oauth_challenge(url: str) -> bool:
-    """True when a short unauthenticated probe is rejected as OAuth.
-
-    Used only after a connect that had no stored token already failed, so a
-    healthy server is not probed on every enable.
-    """
     headers, body = _initialize_call()
     try:
         async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, follow_redirects=False) as client:
@@ -389,8 +363,6 @@ async def looks_like_oauth_challenge(url: str) -> bool:
     lowered = challenge.lower()
     if "bearer" in lowered or "resource_metadata" in lowered:
         return True
-    # A 401 with no challenge still often means OAuth. Confirm the metadata URL,
-    # path-specific first (RFC 9728 section 3.1), then at the origin.
     parsed = urlparse(url)
     if not parsed.scheme or not parsed.netloc:
         return False
@@ -410,14 +382,11 @@ async def looks_like_oauth_challenge(url: str) -> bool:
 
 
 class _LoopbackCallback:
-    """One-shot ``127.0.0.1`` listener for the OAuth redirect."""
-
     def __init__(self) -> None:
         self._server: asyncio.Server | None = None
         self._future: asyncio.Future[tuple[str, str | None]] | None = None
 
     async def start(self, preferred_port: int | None = None) -> str:
-        """Bind ``preferred_port`` (or any free port) and return the redirect URI."""
         loop = asyncio.get_running_loop()
         self._future = loop.create_future()
         self._server = None
@@ -438,7 +407,6 @@ class _LoopbackCallback:
         return f"http://127.0.0.1:{port}{_CALLBACK_PATH}"
 
     async def wait(self) -> tuple[str, str | None]:
-        """Block until the browser hits the callback, or the login times out."""
         if self._future is None:
             raise MCPAuthError("mcp", "Sign-in did not start.")
         try:
@@ -499,7 +467,6 @@ def _emit(payload: dict[str, Any]) -> None:
 
 
 def _oauth_flow_message(exc: BaseException) -> str | None:
-    """A short sign-in failure from the MCP SDK, walking wrapped causes."""
     seen: set[int] = set()
     stack: list[BaseException] = [exc]
     while stack:
@@ -525,25 +492,47 @@ def _oauth_flow_message(exc: BaseException) -> str | None:
     return None
 
 
+_QUIET_SDK_LOGS: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "monkeybot_quiet_mcp_sdk_logs",
+    default=False,
+)
+
+
+class _QuietMcpLogFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not _QUIET_SDK_LOGS.get():
+            return True
+        if record.name == "mcp" or record.name.startswith("mcp."):
+            return record.levelno >= logging.CRITICAL
+        return True
+
+
+_QUIET_SDK_LOG_FILTER = _QuietMcpLogFilter()
+
+
+def _install_quiet_sdk_log_filter() -> None:
+    targets: list[logging.Filterer] = [logging.getLogger("mcp")]
+    for name, entry in list(logging.Logger.manager.loggerDict.items()):
+        if isinstance(entry, logging.Logger) and name.startswith("mcp."):
+            targets.append(entry)
+    for logger_obj in (logging.getLogger("mcp"), logging.getLogger()):
+        targets.extend(logger_obj.handlers)
+    for target in targets:
+        if _QUIET_SDK_LOG_FILTER not in target.filters:
+            target.addFilter(_QUIET_SDK_LOG_FILTER)
+
+
 @contextlib.contextmanager
 def _quiet_sdk_logs() -> Iterator[None]:
-    """Keep the MCP SDK from writing a traceback to stderr during sign-in."""
-    sdk_logger = logging.getLogger("mcp")
-    previous = sdk_logger.level
-    sdk_logger.setLevel(logging.CRITICAL)
+    _install_quiet_sdk_log_filter()
+    token = _QUIET_SDK_LOGS.set(True)
     try:
         yield
     finally:
-        sdk_logger.setLevel(previous)
+        _QUIET_SDK_LOGS.reset(token)
 
 
 class _StagedTokenStorage:
-    """SDK token storage for one sign-in.
-
-    Nothing reaches disk until ``commit``, so a cancelled or failed sign-in
-    leaves the previous one usable.
-    """
-
     def __init__(
         self, storage: FileTokenStorage, client_info: Any | None, *, keep_tokens: bool
     ) -> None:
@@ -584,10 +573,6 @@ class _StagedTokenStorage:
 def _preregistered_client(
     redirect_uri: str, client_id: str, client_secret: str | None = None
 ) -> Any:
-    """Client information for an app the user already registered with this server.
-
-    The browser flow then skips dynamic registration and uses this client.
-    """
     from mcp.shared.auth import OAuthClientInformationFull
     from pydantic import AnyUrl
 
@@ -610,7 +595,6 @@ def _redirect_uris(client_info: Any | None) -> set[str]:
 
 
 def _stored_redirect_port(client_info: Any | None) -> int | None:
-    """Loopback port of a previous sign-in, so its registration stays valid."""
     for uri in sorted(_redirect_uris(client_info)):
         parsed = urlparse(uri)
         if parsed.hostname == "127.0.0.1" and parsed.path == _CALLBACK_PATH and parsed.port:
@@ -634,13 +618,10 @@ def _stage_login(
         )
     if redirect_uri in _redirect_uris(stored_client):
         return _StagedTokenStorage(storage, stored_client, keep_tokens=True)
-    # The SDK only registers when no client is stored, and the stored one
-    # points the browser at a port that is not listening.
     return _StagedTokenStorage(storage, None, keep_tokens=False)
 
 
 def _initialize_call() -> tuple[dict[str, str], dict[str, Any]]:
-    """Headers and body for one unauthenticated MCP initialize."""
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json, text/event-stream",
@@ -680,15 +661,6 @@ async def login_mcp_server(
     client_secret: str | None = None,
     redirect_port: int | None = None,
 ) -> dict[str, Any]:
-    """Run one interactive OAuth login. Prints ``{"url": ...}`` when the browser should open.
-
-    Returns ``{"ok": True, "signed_in": True}`` after tokens are stored, or
-    ``signed_in`` false when the server accepted the connection without OAuth.
-    ``open_browser`` opens the system browser from this process. The app passes
-    false and opens the URL itself. ``redirect_port`` pins the loopback port for
-    a client registered with an exact redirect URI; otherwise the previous
-    sign-in's port is reused when free.
-    """
     from mcp.client.auth import OAuthClientProvider
     from mcp.shared.auth import AuthorizationCodeResult
 
@@ -741,7 +713,6 @@ async def _open_authorization(auth_url: str, open_browser: bool) -> None:
 
 
 async def _post_initialize(url: str, provider: Any) -> httpx2.Response:
-    """POST initialize and stay open while the user finishes the browser step."""
     headers, body = _initialize_call()
     try:
         async with httpx2.AsyncClient(

@@ -1,10 +1,3 @@
-"""YAML script events mapped onto provider events.
-
-The vocabulary is the §5.2 ``script`` row: ``text``, ``thinking``, ``tool_call``,
-``tool_input_delta``, ``grounding``, ``usage``, ``done``, ``raise``, and ``hang``.
-``raise`` is a script control, not a :class:`~monkeybot.core.llm.provider.ProviderEvent`.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -79,23 +72,10 @@ class DoneEvent(_YamlEvent):
 
 
 class HangEvent(_YamlEvent):
-    """Block the scripted call until the stream is cancelled.
-
-    Used to hold a model turn open so a promote can preempt it. The provider
-    fails the hang after a few seconds if nothing cancels it.
-    """
-
     type: Literal["hang"]
 
 
 class RaiseEvent(_YamlEvent):
-    """Stop the scripted call. ``error`` is an exception class name.
-
-    ``after`` is how many events of this call to yield before raising. When it
-    is omitted, the event's position in the call is the trigger. Nothing here
-    raises; the provider seam does.
-    """
-
     type: Literal["raise"]
     error: str = Field(min_length=1)
     after: int | None = Field(default=None, ge=0)
@@ -121,7 +101,6 @@ _EVENT_ADAPTER: TypeAdapter[ScriptEvent] = TypeAdapter(ScriptEvent)
 
 
 def parse_event(data: Mapping[str, Any]) -> ScriptEvent:
-    """Parse one YAML event object."""
     return _EVENT_ADAPTER.validate_python(data)
 
 
@@ -132,7 +111,6 @@ def _object_dict(value: Mapping[str, Any]) -> dict[str, object]:
 
 
 def to_provider_event(event: ScriptEvent) -> ProviderEvent:
-    """Map a YAML event onto the provider dataclass of the same kind."""
     if isinstance(event, TextEvent):
         return TextDelta(text=event.text)
     if isinstance(event, ThinkingEvent):

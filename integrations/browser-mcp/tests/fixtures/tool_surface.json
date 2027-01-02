@@ -613,26 +613,6 @@
       }
     },
     {
-      "name": "browser_passkey",
-      "description": "Sign in with a saved Spaces passkey without revealing any key material.\n\nCall this only when the user asked to sign in and a passkey (not a saved\npassword) is what's stored for the site. Returns {ok, loggedIn, origin,\nmode: \"passkey\"} \u2014 never any credential material.\n\nUNVERIFIED (phase 4.4): this has not been exercised against a live\nbrowser or a real passkey-enabled site \u2014 see docs/credential-broker.md\nin the Spaces repo. Prefer browser_login when a saved password exists.\n\nSigns in to the tab the user has focused, same caveat as browser_login:\npass expected_origin to make the bridge refuse a mismatched site, and\nalways check the returned origin before reporting success.",
-      "inputSchema": {
-        "properties": {
-          "expected_origin": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null
-          }
-        },
-        "type": "object"
-      }
-    },
-    {
       "name": "browser_press_key",
       "description": "Press a key. Modifiers bitfield: 1=Alt, 2=Ctrl, 4=Meta(Cmd), 8=Shift.",
       "inputSchema": {

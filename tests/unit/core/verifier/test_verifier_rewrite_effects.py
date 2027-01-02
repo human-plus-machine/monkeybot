@@ -1,5 +1,3 @@
-"""Goal ledger and progress tracker carry-over across history rewrites."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -68,7 +66,6 @@ async def store(request: pytest.FixtureRequest) -> AsyncIterator[GoalLedgerStore
 
 
 async def _seeded(store: GoalLedgerStore, *intents: Classification) -> GoalLedger:
-    """A ledger with one HUMAN entry per intent, from rows r1, r2, ... on SRC."""
     ledger = GoalLedger(store, ScriptedClassifier(list(intents)))
     for index in range(len(intents)):
         ledger.admit(
@@ -136,7 +133,6 @@ async def test_existing_goal_ledger_table_gains_source_row_id() -> None:
 @pytest.mark.asyncio
 async def test_copy_branch_keeps_entries_whose_rows_were_compacted_away(store) -> None:
     ledger = await _seeded(store, _goal(Intent.NEW_GOAL), _goal(Intent.REFINEMENT))
-    # Neither r1 nor r2 is on the thread any more; nothing was dropped.
     assert await ledger.copy_branch(SRC, DST, {"summary-tail"}) == 2
     ledger.close()
 
@@ -162,8 +158,48 @@ async def test_queued_classification_for_a_dropped_row_is_skipped() -> None:
             SRC, row, provenance=Provenance.HUMAN, channel=Channel.MESSAGE, source_row_id=row
         )
     await ledger.drop_rows(SRC, {"r2"})
+    await ledger.wait_idle(SRC)
     assert classifier.calls == ["r1"]
     assert [e.source_row_id for e in await store.list_entries(SRC)] == ["r1"]
+    ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_copy_branch_replays_pending_classifications_without_dropping() -> None:
+    import asyncio
+
+    store = InMemoryGoalLedgerStore()
+    started = asyncio.Event()
+    gate = asyncio.Event()
+
+    class _BlockingClassifier:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, str]] = []
+
+        async def classify(
+            self, verbatim: str, open_entries: list, *, thread_id: str
+        ) -> Classification:
+            self.calls.append((thread_id, verbatim))
+            if not started.is_set():
+                started.set()
+                await gate.wait()
+            return Classification(
+                intent=Intent.NEW_GOAL, relates_to=None, constraints=(), done_when=()
+            )
+
+    classifier = _BlockingClassifier()
+    ledger = GoalLedger(store, classifier)
+    for row in ("r1", "r2", "r3"):
+        ledger.admit(
+            SRC, row, provenance=Provenance.HUMAN, channel=Channel.MESSAGE, source_row_id=row
+        )
+    await started.wait()
+    await ledger.copy_branch(SRC, DST, {"r3"})
+    gate.set()
+    await ledger.wait_idle(SRC)
+    await ledger.wait_idle(DST)
+    assert [e.source_row_id for e in await store.list_entries(SRC)] == ["r1", "r2", "r3"]
+    assert [e.source_row_id for e in await store.list_entries(DST)] == ["r1", "r2"]
     ledger.close()
 
 

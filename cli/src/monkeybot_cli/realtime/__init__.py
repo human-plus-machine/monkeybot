@@ -1,5 +1,3 @@
-"""Realtime talk session controller (WebSocket gateway)."""
-
 from __future__ import annotations
 
 from monkeybot_cli.realtime.session import run_talk_session

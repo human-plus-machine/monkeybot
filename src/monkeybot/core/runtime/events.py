@@ -1,9 +1,3 @@
-"""Typed agent events with NDJSON-compatible serialization.
-
-Wire format uses discriminator ``type`` per SSE payloads; Python dataclasses use
-field ``kind`` internally. Serialization maps ``kind`` ↔ ``type``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -13,18 +7,11 @@ from typing import Any, Literal, TypeAlias, cast
 from monkeybot.core.types.interfaces import MonkeybotError
 
 
-class EventDecodeError(MonkeybotError):
-    """Invalid or unsupported AgentEvent JSON.
-
-    Incoming payloads may expose the discriminator under ``\"type\"`` (canonical
-    SSE field) or ``\"kind\"`` as an alias.
-    """
+class EventDecodeError(MonkeybotError): ...
 
 
 @dataclass(frozen=True)
 class UsageTotals:
-    """Token and cost rollup attached to TurnComplete."""
-
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
@@ -72,6 +59,7 @@ class ToolCallResult:
     call_id: str = ""
     error_kind: str | None = None
     duration_ms: int | None = None
+    mcp_app: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -82,24 +70,20 @@ class TurnComplete:
     trace_id: str | None = None
 
 
+ERROR_CODE_MAX_TURNS = "max_turns"
+ERROR_CODE_SUBAGENT_CRASHED = "subagent_crashed"
+
+
 @dataclass(frozen=True)
 class Error:
     kind: Literal["Error"] = "Error"
     request_id: str = ""
     error: str = ""
+    error_code: str | None = None
 
 
 @dataclass(frozen=True)
 class HarnessIntervention:
-    """Transcript-only record of a harness guard. Not published on the SSE wire.
-
-    ``intervention`` is one of ``doom_loop``, ``truncated_batch``, ``truncated_text``,
-    ``truncated_thinking``, ``empty_completion``, ``post_tool_empty``, ``background_jobs_nudge``,
-    ``compaction_fallback``, ``max_turns``, ``verifier_replan``, ``final_answer_gate``,
-    ``provider_retry``, ``provider_resume``, ``stream_stall``,
-    ``context_overflow_recovery``.
-    """
-
     kind: Literal["HarnessIntervention"] = "HarnessIntervention"
     request_id: str = ""
     intervention: str = ""
@@ -125,8 +109,6 @@ class ContextSummarized:
 
 @dataclass(frozen=True)
 class ContextUsage:
-    """Live current prompt size for context meters (not peak, not a summarization signal)."""
-
     kind: Literal["ContextUsage"] = "ContextUsage"
     request_id: str = ""
     estimated_tokens: int = 0
@@ -137,12 +119,6 @@ class ContextUsage:
 
 @dataclass(frozen=True)
 class PromptSection:
-    """One prompt section's size. ``cap_chars`` is omitted on the wire when there is no cap.
-
-    ``chars`` counts the bytes that section contributes to the system prompt,
-    including its heading. ``est_tokens`` is characters // 4, not a provider count.
-    """
-
     name: str
     chars: int
     est_tokens: int
@@ -151,8 +127,6 @@ class PromptSection:
 
 @dataclass(frozen=True)
 class SystemPromptSnapshot:
-    """Full system message text sent to the provider on this inner-loop iteration (playground / debug)."""
-
     kind: Literal["SystemPromptSnapshot"] = "SystemPromptSnapshot"
     request_id: str = ""
     inner_turn: int = 0
@@ -168,21 +142,12 @@ class ImageBlock:
     request_id: str = ""
     image_id: str = ""
     mime_type: str = ""
-    # Base64 pixels when no durable workspace path is available.
     data: str = ""
-    # Workspace-relative path; preferred over data for UI clients.
     path: str = ""
 
 
 @dataclass(frozen=True)
 class FileBlock:
-    """SSE payload for a non-image document (PDF) loaded from disk.
-
-    Clients should load from ``path``. ``data`` is accepted on decode for
-    older payloads but is never serialized — PDFs are not downscaled the
-    way ``ImageBlock`` previews are.
-    """
-
     kind: Literal["FileBlock"] = "FileBlock"
     request_id: str = ""
     file_id: str = ""
@@ -194,11 +159,6 @@ class FileBlock:
 
 @dataclass(frozen=True)
 class FileChange:
-    """One workspace file the agent just created, edited, moved, or deleted.
-
-    Bodies are not on the wire. Clients load them from the changes API.
-    """
-
     kind: Literal["FileChange"] = "FileChange"
     request_id: str = ""
     change_id: str = ""
@@ -284,8 +244,6 @@ class SystemNotificationEvent:
 
 @dataclass(frozen=True)
 class ConfigReloaded:
-    """Live-only: gateway applied a new ``RuntimeConfig`` revision (not a restart)."""
-
     kind: Literal["ConfigReloaded"] = "ConfigReloaded"
     request_id: str = ""
     revision: int = 0
@@ -297,13 +255,6 @@ class ConfigReloaded:
 
 @dataclass(frozen=True)
 class GroundingEvent:
-    """Provider-native web-search grounding metadata (e.g. Gemini ``google_search``).
-
-    Additive: distinct from the harness's ``web_search`` custom tool (``ToolCallStarted``/
-    ``ToolCallResult``); this surfaces citations from a provider-hosted search invoked
-    server-side during the model call.
-    """
-
     kind: Literal["GroundingEvent"] = "GroundingEvent"
     request_id: str = ""
     sources: list[dict[str, str]] = field(default_factory=list)
@@ -312,8 +263,6 @@ class GroundingEvent:
 
 @dataclass(frozen=True)
 class AttachmentDescriptorEvent:
-    """Frozen attachment metadata for playground UI (not persisted as a ContentBlock)."""
-
     kind: Literal["AttachmentDescriptor"] = "AttachmentDescriptor"
     request_id: str = ""
     attachment_id: str = ""
@@ -324,13 +273,6 @@ class AttachmentDescriptorEvent:
 
 @dataclass(frozen=True)
 class UserSteered:
-    """User text injected mid-turn at a safe loop boundary (steer queue).
-
-    ``request_id`` is the in-flight turn that received the injection.
-    ``queued_request_id`` is the original follow-up id when this steer was
-    promoted from the FIFO; empty for ``POST /steer``.
-    """
-
     kind: Literal["UserSteered"] = "UserSteered"
     request_id: str = ""
     text: str = ""
@@ -339,14 +281,6 @@ class UserSteered:
 
 @dataclass(frozen=True)
 class QueuedInputAccepted:
-    """Steer or follow-up prompt accepted into a session admission queue.
-
-    For ``queue="steer"``, ``request_id`` is the in-flight turn — the same id
-    ``POST /steer`` publishes, not the follow-up id. Promoted follow-ups
-    correlate via ``UserSteered.queued_request_id``. For ``queue="follow_up"``,
-    ``request_id`` is the follow-up's own id.
-    """
-
     kind: Literal["QueuedInputAccepted"] = "QueuedInputAccepted"
     request_id: str = ""
     queue: Literal["steer", "follow_up"] = "follow_up"
@@ -355,8 +289,6 @@ class QueuedInputAccepted:
 
 @dataclass(frozen=True)
 class ContextEpochStarted:
-    """New context epoch opened (session start, post-compaction, or stable-source change)."""
-
     kind: Literal["ContextEpochStarted"] = "ContextEpochStarted"
     request_id: str = ""
     epoch_id: int = 0
@@ -365,33 +297,21 @@ class ContextEpochStarted:
 
 @dataclass(frozen=True)
 class SystemContextUpdated:
-    """Volatile system-context sources changed within the current epoch."""
-
     kind: Literal["SystemContextUpdated"] = "SystemContextUpdated"
     request_id: str = ""
     epoch_id: int = 0
     changed_sources: list[str] = field(default_factory=list)
-    # Injected body for transcript NDJSON only. ``event_to_json`` omits it;
-    # ``TranscriptWriter._debug_fields`` writes it back onto the file record.
     text: str = ""
 
 
 @dataclass(frozen=True)
 class AssistantTextStarted:
-    """Start of an assistant text block (additive; ``AssistantDelta`` still streams)."""
-
     kind: Literal["AssistantTextStarted"] = "AssistantTextStarted"
     request_id: str = ""
 
 
 @dataclass(frozen=True)
 class AssistantTextEnded:
-    """End of an assistant text block (additive).
-
-    When ``text`` is set, this is a durable settlement boundary (full block text
-    for replay). Streaming clients may still reconstruct from ``AssistantDelta``.
-    """
-
     kind: Literal["AssistantTextEnded"] = "AssistantTextEnded"
     request_id: str = ""
     text: str = ""
@@ -399,22 +319,12 @@ class AssistantTextEnded:
 
 @dataclass(frozen=True)
 class ThinkingBlockStarted:
-    """Start of a thinking/reasoning block (additive; deltas still use ThinkingBlockDelta)."""
-
     kind: Literal["ThinkingBlockStarted"] = "ThinkingBlockStarted"
     request_id: str = ""
 
 
 @dataclass(frozen=True)
 class ToolInputDeltaEvent:
-    """Incremental tool-argument JSON while the model streams a tool call (additive).
-
-    ``delta`` is a raw, opaque fragment of one streaming JSON document per
-    ``call_id`` — not valid JSON by itself. Clients must buffer fragments by
-    ``call_id`` (in arrival order) and only attempt to parse once the tool call
-    is finalized (``ToolCallStarted``); never parse an individual ``delta``.
-    """
-
     kind: Literal["ToolInputDelta"] = "ToolInputDelta"
     request_id: str = ""
     call_id: str = ""
@@ -424,10 +334,8 @@ class ToolInputDeltaEvent:
 
 @dataclass(frozen=True)
 class SubagentStarted:
-    """Lifecycle marker: nested subagent spawn beginning (parent SSE)."""
-
     kind: Literal["SubagentStarted"] = "SubagentStarted"
-    request_id: str = ""  # parent request_id
+    request_id: str = ""
     parent_call_id: str = ""
     run_id: str = ""
     child_thread_id: str = ""
@@ -438,10 +346,8 @@ class SubagentStarted:
 
 @dataclass(frozen=True)
 class SubagentEvent:
-    """Wrapper for one forwarded child AgentEvent on the parent SSE bus."""
-
     kind: Literal["SubagentEvent"] = "SubagentEvent"
-    request_id: str = ""  # parent request_id
+    request_id: str = ""
     parent_call_id: str = ""
     run_id: str = ""
     child_thread_id: str = ""
@@ -451,14 +357,6 @@ class SubagentEvent:
 
 @dataclass(frozen=True)
 class CredentialEgressBlockedEvent:
-    """Outbound text to the LLM provider (or a tool-call argument) matched a
-    registered secret or canary and was withheld (credential broker phase 5).
-
-    The matched value itself never appears here — only that a match
-    happened, and where if known. `origin` is best-effort: a canary tripped
-    by a raw environment dump has no associated site.
-    """
-
     kind: Literal["CredentialEgressBlocked"] = "CredentialEgressBlocked"
     request_id: str = ""
     scan_kind: Literal["secret", "canary"] = "secret"
@@ -467,10 +365,8 @@ class CredentialEgressBlockedEvent:
 
 @dataclass(frozen=True)
 class SubagentCompleted:
-    """Lifecycle marker: nested subagent drain finished (success/error/timeout/cancel)."""
-
     kind: Literal["SubagentCompleted"] = "SubagentCompleted"
-    request_id: str = ""  # parent request_id
+    request_id: str = ""
     parent_call_id: str = ""
     run_id: str = ""
     child_thread_id: str = ""
@@ -483,8 +379,6 @@ class SubagentCompleted:
 
 @dataclass(frozen=True)
 class VerifierVerdict:
-    """Observe-only (Phase 2) or actuating (Phase 4+) drift verdict."""
-
     kind: Literal["VerifierVerdict"] = "VerifierVerdict"
     request_id: str = ""
     verdict_id: str = ""
@@ -517,13 +411,6 @@ class VerifierVerdict:
 
 @dataclass(frozen=True)
 class HistoryRewritten:
-    """The session's active branch changed (edit, regenerate, rewind, restore, switch).
-
-    Clients reload chat history. ``request_id`` is the follow-up turn when the
-    op also starts one (edit, regenerate); otherwise it is empty. Restore never
-    starts a turn: the client lifts the dropped user message into its composer.
-    """
-
     kind: Literal["HistoryRewritten"] = "HistoryRewritten"
     request_id: str = ""
     session_id: str = ""
@@ -533,8 +420,6 @@ class HistoryRewritten:
 
 @dataclass(frozen=True)
 class SessionModeChanged:
-    """Primary session operating mode changed (e.g. default <-> plan <-> execute)."""
-
     kind: Literal["SessionModeChanged"] = "SessionModeChanged"
     request_id: str = ""
     session_id: str = ""
@@ -641,32 +526,25 @@ AgentEvent: TypeAlias = (
     | SwarmOverviewUpdated
 )
 
-# Durable vs live-only (OpenCode V2-style). Conversation history persists
-# Message/ContentBlock rows separately; this set classifies AgentEvent kinds for
-# transcript filtering and replay semantics.
-#
-# Durable = settlement / boundary events that should survive for debugging replay.
-# Everything else is live-only (streaming fragments and ephemeral UI progress).
 DURABLE_EVENT_KINDS: frozenset[str] = frozenset(
     {
-        "ToolCallStarted",  # tool input finalized (args known); history mirror = ToolRequest
-        "ToolCallResult",  # tool success/failure settlement; history mirror = ToolResponse
+        "ToolCallStarted",
+        "ToolCallResult",
         "TurnComplete",
         "Error",
         "ContextSummarized",
         "ThinkingBlockComplete",
         "RedactedThinkingBlock",
-        "AssistantTextEnded",  # when text is set, full settled prose
+        "AssistantTextEnded",
         "ToolConfirmationRequest",
         "GroundingEvent",
         "UserSteered",
-        "VerifierVerdict",  # history mirror = SystemNotification verifierVerdict
+        "VerifierVerdict",
         "QueuedInputAccepted",
         "ContextEpochStarted",
         "SystemContextUpdated",
-        "SubagentStarted",  # nested spawn boundary (parent SSE)
-        "SubagentCompleted",  # nested drain boundary (parent SSE)
-        # SubagentEvent is live-only; durable nested transcript is the child thread.
+        "SubagentStarted",
+        "SubagentCompleted",
         "CredentialEgressBlocked",
         "HistoryRewritten",
         "SessionModeChanged",
@@ -674,7 +552,6 @@ DURABLE_EVENT_KINDS: frozenset[str] = frozenset(
     }
 )
 
-# v1 allowlist of child AgentEvent kinds that may be forwarded as SubagentEvent.inner.
 SUBAGENT_FORWARD_KINDS: frozenset[str] = frozenset(
     {
         "AssistantDelta",
@@ -695,12 +572,10 @@ SUBAGENT_FORWARD_KINDS: frozenset[str] = frozenset(
 
 
 def is_durable_event(event: AgentEvent) -> bool:
-    """Return True when ``event`` is a durable settlement/boundary event."""
     return event.kind in DURABLE_EVENT_KINDS
 
 
 def is_subagent_forwardable(event: AgentEvent) -> bool:
-    """Return True when ``event.kind`` is in the v1 nested-forward allowlist (1B)."""
     return event.kind in SUBAGENT_FORWARD_KINDS
 
 
@@ -713,12 +588,6 @@ def wrap_subagent_event(
     subagent_type: str | None,
     inner: AgentEvent,
 ) -> SubagentEvent | None:
-    """Wrap ``inner`` as ``SubagentEvent`` if allowlisted; otherwise return ``None``.
-
-    Denylisted kinds (SystemPromptSnapshot, Context*, confirmations, images,
-    grounding, steer/queue, nested Subagent*, legacy Thinking, etc.) are dropped
-    by returning None — callers must not publish.
-    """
     if not is_subagent_forwardable(inner):
         return None
     return SubagentEvent(
@@ -805,7 +674,6 @@ def _str_payload(payload: dict[str, Any], key: str, *, default: str = "") -> str
 
 
 def _context_token_fields(payload: dict[str, Any]) -> tuple[int, int]:
-    """Parse ``estimated_tokens`` / ``context_window_tokens`` from a wire payload."""
     et_raw = payload.get("estimated_tokens", 0)
     cwt_raw = payload.get("context_window_tokens", 0)
     et = int(et_raw) if isinstance(et_raw, (int, float)) else 0
@@ -824,7 +692,6 @@ def _args_from_obj(raw: object | None) -> dict[str, object]:
 def _subagent_correlation_fields(
     event: SubagentStarted | SubagentEvent | SubagentCompleted,
 ) -> dict[str, object]:
-    """Shared parent-bus correlation fields for nested Subagent* wire payloads."""
     return {
         "parent_call_id": event.parent_call_id,
         "run_id": event.run_id,
@@ -834,7 +701,6 @@ def _subagent_correlation_fields(
 
 
 def _parse_subagent_type(raw: object | None) -> str | None:
-    """Parse optional ``subagent_type`` (null/missing → None; non-str → error)."""
     if raw is None:
         return None
     if isinstance(raw, str):
@@ -845,7 +711,6 @@ def _parse_subagent_type(raw: object | None) -> str | None:
 def _parse_subagent_correlation(
     payload: dict[str, Any],
 ) -> tuple[str, str, str, str | None]:
-    """Parse parent_call_id, run_id, child_thread_id, subagent_type from wire."""
     pc_raw = payload.get("parent_call_id", "")
     parent_call_id = pc_raw if isinstance(pc_raw, str) else ""
     run_raw = payload.get("run_id", "")
@@ -857,13 +722,11 @@ def _parse_subagent_correlation(
 
 
 def _story5_event_dict(event: AgentEvent) -> dict[str, object]:
-    """Build JSON-serializable dict for Story 5 SSE types (1B §4.2; snake_case keys)."""
     base: dict[str, object] = {"type": event.kind, "request_id": event.request_id}
     if isinstance(event, ImageBlock):
         out: dict[str, object] = {**base, "mime_type": event.mime_type}
         if event.image_id:
             out["image_id"] = event.image_id
-        # Prefer path so clients load from disk; omit megabyte base64 when possible.
         if event.path:
             out["path"] = event.path
         else:
@@ -1059,7 +922,6 @@ def _story5_event_dict(event: AgentEvent) -> dict[str, object]:
 
 
 def event_to_json(event: AgentEvent) -> str:
-    """Serialize ``event`` to a compact JSON line with ``type`` discriminator."""
     base: dict[str, object] = {"type": event.kind, "request_id": event.request_id}
     if isinstance(event, Thinking):
         payload = base
@@ -1075,6 +937,8 @@ def event_to_json(event: AgentEvent) -> str:
         payload = {**base, "tool": event.tool, "result": event.result, "error": event.error}
         if event.call_id:
             payload["call_id"] = event.call_id
+        if event.mcp_app is not None:
+            payload["mcp_app"] = dict(event.mcp_app)
     elif isinstance(event, FileChange):
         payload = {
             **base,
@@ -1108,6 +972,8 @@ def event_to_json(event: AgentEvent) -> str:
             payload["trace_id"] = event.trace_id
     elif isinstance(event, Error):
         payload = {**base, "error": event.error}
+        if event.error_code:
+            payload["error_code"] = event.error_code
     elif isinstance(event, HarnessIntervention):
         payload = {
             **base,
@@ -1195,7 +1061,6 @@ def event_to_json(event: AgentEvent) -> str:
 
 
 def event_from_json(raw: str) -> AgentEvent:
-    """Parse ``raw`` JSON into an AgentEvent (accepts ``type`` or alias ``kind``)."""
     try:
         decoded: Any = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -1206,7 +1071,6 @@ def event_from_json(raw: str) -> AgentEvent:
 
 
 def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
-    """Decode a parsed JSON object into an AgentEvent (accepts ``type`` or ``kind``)."""
     t = payload.get("type") or payload.get("kind")
     if t is None:
         raise EventDecodeError("missing type in AgentEvent JSON")
@@ -1273,6 +1137,8 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             if isinstance(dur_raw, (int, float)) and not isinstance(dur_raw, bool)
             else None
         )
+        mcp_app_raw = payload.get("mcp_app")
+        mcp_app = dict(mcp_app_raw) if isinstance(mcp_app_raw, dict) else None
         return ToolCallResult(
             request_id=rid,
             tool=tool,
@@ -1281,6 +1147,7 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
             call_id=call_id,
             error_kind=error_kind,
             duration_ms=duration_ms,
+            mcp_app=mcp_app,
         )
     if t == "TurnComplete":
         usage = _usage_from_obj(payload.get("usage"))
@@ -1296,7 +1163,15 @@ def _event_from_dict(payload: dict[str, Any]) -> AgentEvent:
     if t == "Error":
         err_raw = payload.get("error", "")
         err = err_raw if isinstance(err_raw, str) else ""
-        return Error(request_id=rid, error=err)
+        error_code_raw = payload.get("error_code")
+        error_code: str | None
+        if error_code_raw is None:
+            error_code = None
+        elif isinstance(error_code_raw, str) and error_code_raw:
+            error_code = error_code_raw
+        else:
+            raise EventDecodeError("Error error_code must be a non-empty string")
+        return Error(request_id=rid, error=err, error_code=error_code)
     if t == "HarnessIntervention":
         name_raw = payload.get("intervention", "")
         detail_raw = payload.get("detail", "")

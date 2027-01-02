@@ -1,5 +1,3 @@
-"""T2-FILE-27: ripgrep and the Python grep walker agree, and lookaround stays on Python."""
-
 from __future__ import annotations
 
 import shutil

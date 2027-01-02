@@ -126,10 +126,12 @@ IGNORED_EXACT = {
 }
 IGNORED_PREFIXES = ("docs/", ".github/", ".cursor/")
 GLOBAL_FILES = {
+    ".comment-ratchet.json",
     "pyproject.toml",
     "uv.lock",
     "pytest.ini",
     "conftest.py",
+    "scripts/check_comments.py",
     "scripts/ci-local.sh",
     "src/monkeybot/__init__.py",
 }
@@ -332,6 +334,9 @@ fi
 static_pairs=()
 uv run --no-sync ruff format --check . >"$work_tmp/ruff.log" 2>&1 &
 static_pairs+=("ruff:$!:$work_tmp/ruff.log")
+
+uv run --no-sync python scripts/check_comments.py >"$work_tmp/comments.log" 2>&1 &
+static_pairs+=("comments:$!:$work_tmp/comments.log")
 
 if [[ "$run_mypy" -eq 1 ]]; then
   uv run --no-sync mypy src/monkeybot testkit >"$work_tmp/mypy.log" 2>&1 &

@@ -1,5 +1,3 @@
-"""Integration tests for subagent W3C trace propagation."""
-
 from __future__ import annotations
 
 import asyncio
@@ -26,8 +24,8 @@ from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
 from monkeybot.core.tools.types import unwrap_tool_execution_result
 from monkeybot.observability.propagation import inject_traceparent
 from monkeybot.observability.spans import span_subagent, span_tool
-from testkit.mcp import TraceNoMCP as _NoMCP
-from testkit.memory import trace_mem_sub as _mem_sub
+from testkit.mcp import NoMCP as _NoMCP
+from testkit.memory import make_memory_subsystem as _mem_sub
 
 _W3C_TRACEPARENT = re.compile(r"^00-[0-9a-f]{32}-[0-9a-f]{16}-0[1-9a-f]$")
 
@@ -203,7 +201,6 @@ async def test_tool_task_spawns_in_new_session_for_process_group_kill(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Inline task must start_new_session so timeout/cancel can killpg descendants."""
     captured_kwargs: dict[str, object] = {}
 
     async def fake_create_subprocess_exec(

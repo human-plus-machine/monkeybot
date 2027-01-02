@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Generate a PNG via Gemini image models; print JSON result to stdout.
-
-Auth (first match wins):
-1. ``GEMINI_API_KEY`` or ``GOOGLE_API_KEY`` → Google AI Studio
-2. Vertex project + ADC (``GCP_PROJECT_ID`` / ``VERTEX_AI_PROJECT_ID`` /
-   ``GOOGLE_CLOUD_PROJECT`` + ``GOOGLE_APPLICATION_CREDENTIALS``)
-"""
 
 from __future__ import annotations
 
@@ -73,7 +66,6 @@ def _vertex_project_and_location(model_id: str) -> tuple[str, str]:
 
 
 def _prepare_google_application_credentials() -> None:
-    """Resolve ADC credentials file path (same contract as :class:`GeminiProvider`)."""
     raw = os.environ.get("GOOGLE_APPLICATION_CREDENTIALS", "").strip()
     if not raw:
         raw = os.environ.get("GCP_AUTH_FILE", "").strip()
@@ -90,7 +82,6 @@ def _prepare_google_application_credentials() -> None:
 
 
 def _response_parts(response: object) -> list[object]:
-    """Collect content parts from a GenerateContentResponse (top-level or candidate)."""
     top = getattr(response, "parts", None)
     if isinstance(top, list) and top:
         return top
@@ -105,7 +96,6 @@ def _response_parts(response: object) -> list[object]:
 
 
 def _image_bytes_from_response(response: object) -> bytes | None:
-    """Extract image bytes from a ``google.genai`` ``GenerateContentResponse``."""
     for part in _response_parts(response):
         inline = getattr(part, "inline_data", None)
         if inline is None:
@@ -141,7 +131,9 @@ def _build_client(model_id: str) -> object:
 
     key = _api_key()
     if key:
-        return genai.Client(api_key=key)
+        if os.environ.get("GOOGLE_GENAI_API_VERSION"):
+            return genai.Client(api_key=key)
+        return genai.Client(api_key=key, http_options={"api_version": "v1beta"})
 
     project, location = _vertex_project_and_location(model_id)
     _prepare_google_application_credentials()

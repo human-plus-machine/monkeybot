@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.mcp.mcp_client``. Uses injectable hooks; no real ``mcp`` subprocess."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,21 +29,16 @@ from monkeybot.core.mcp.mcp_client import (
 
 
 class _SessionACM:
-    """Async context manager that yields ``session_impl``."""
-
     def __init__(self, session_impl: SimpleNamespace, *, on_enter: AsyncMock | None = None):
-        """Store the session backing object and optional enter hook."""
         self._sess = session_impl
         self._on_enter = on_enter
 
     async def __aenter__(self) -> SimpleNamespace:
-        """Expose the MCP session surrogate."""
         if self._on_enter is not None:
             await self._on_enter()
         return self._sess
 
     async def __aexit__(self, *_exc: object) -> bool | None:
-        """Close transports (no-op for tests)."""
         return None
 
 
@@ -56,15 +49,12 @@ class _CrashHooks:
         args: list[str],
         env: dict[str, str] | None,
     ) -> SimpleNamespace:
-        """Raise if invoked (missing config paths must short-circuit)."""
         raise AssertionError("connect should never run without mcp.json on disk")
 
     def stdio_client(self, params: object):  # noqa: ANN202
-        """Raise if invoked."""
         raise AssertionError("connect should never run without mcp.json on disk")
 
     def client_session(self, read_stream: object, write_stream: object) -> _SessionACM:
-        """Raise if invoked."""
         raise AssertionError("connect should never run without mcp.json on disk")
 
 
@@ -92,39 +82,29 @@ def _stub_hooks(session: SimpleNamespace) -> mc.MCPStdioHooks:
     return _Hooks()
 
 
-@pytest.mark.parametrize(
-    "streams",
-    [
-        ("read", "write"),
-        ("read", "write", "get_session_id"),
-    ],
-    ids=["2-tuple", "3-tuple"],
-)
-def test_unpack_streamable_http_streams_accepts_mcp_tuple_shapes(
-    streams: tuple[object, ...],
-) -> None:
-    assert mc._unpack_streamable_http_streams(streams) == ("read", "write")
+def test_unpack_streamable_http_streams_accepts_two_tuple() -> None:
+    assert mc._unpack_streamable_http_streams(("read", "write")) == ("read", "write")
 
 
 @pytest.mark.parametrize(
     "streams",
     [
         ("only",),
+        ("read", "write", "get_session_id"),
         ("a", "b", "c", "d"),
         ["read", "write"],
         "rw",
         None,
     ],
-    ids=["1-tuple", "4-tuple", "list", "str", "none"],
+    ids=["1-tuple", "3-tuple", "4-tuple", "list", "str", "none"],
 )
 def test_unpack_streamable_http_streams_rejects_invalid_shapes(streams: object) -> None:
-    with pytest.raises(TypeError, match="2-tuple or 3-tuple"):
+    with pytest.raises(TypeError, match="2-tuple"):
         mc._unpack_streamable_http_streams(streams)
 
 
 @pytest.mark.asyncio
 async def test_connect_prefixes_tool_names() -> None:
-    """``connect`` returns ``server__tool`` ``ToolDef`` names."""
     from monkeybot.core.context.tool_output_policy import (
         resolve_tool_budget,
         reset_tool_output_policy_cache_for_tests,
@@ -154,7 +134,6 @@ async def test_connect_prefixes_tool_names() -> None:
 
 @pytest.mark.asyncio
 async def test_call_tool_returns_string() -> None:
-    """``call_tool`` flattens text content to a bare string."""
     listing = SimpleNamespace(
         tools=[SimpleNamespace(name="read_file", description="", inputSchema={})]
     )
@@ -187,7 +166,6 @@ async def test_call_tool_returns_string() -> None:
 
 @pytest.mark.asyncio
 async def test_disconnect_removes_tools() -> None:
-    """Disconnected servers drop out of ``all_tools``; repeat disconnect is tolerated."""
     from monkeybot.core.context.tool_output_policy import (
         resolve_tool_budget,
         reset_tool_output_policy_cache_for_tests,
@@ -217,12 +195,6 @@ async def test_disconnect_removes_tools() -> None:
 
 @pytest.mark.asyncio
 async def test_disconnect_calls_browser_stop_before_teardown() -> None:
-    """A server exposing ``browser_stop`` gets it called before the transport closes.
-
-    Regression test for H1: disconnecting a cloud-browser MCP server (e.g.
-    browser-harness) must stop the remote session, not just kill the local
-    stdio subprocess, or billing keeps accruing after the agent stops talking.
-    """
     listing = SimpleNamespace(
         tools=[SimpleNamespace(name="browser_stop", description="stop", inputSchema={})]
     )
@@ -242,7 +214,6 @@ async def test_disconnect_calls_browser_stop_before_teardown() -> None:
 
 @pytest.mark.asyncio
 async def test_disconnect_skips_browser_stop_when_tool_absent() -> None:
-    """Servers without a ``browser_stop`` tool are unaffected (no spurious call_tool)."""
     listing = SimpleNamespace(
         tools=[SimpleNamespace(name="read_file", description="d", inputSchema={})]
     )
@@ -262,7 +233,6 @@ async def test_disconnect_skips_browser_stop_when_tool_absent() -> None:
 async def test_disconnect_tolerates_browser_stop_failure(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A hung/erroring ``browser_stop`` call is logged, not raised, and teardown proceeds."""
     listing = SimpleNamespace(
         tools=[SimpleNamespace(name="browser_stop", description="stop", inputSchema={})]
     )
@@ -283,7 +253,6 @@ async def test_disconnect_tolerates_browser_stop_failure(
 
 @pytest.mark.asyncio
 async def test_disconnect_suppresses_anyio_cancel_scope_teardown_noise() -> None:
-    """Ctrl+C / uvicorn shutdown can trigger MCP streamable_http + AnyIO teardown races."""
     listing = SimpleNamespace(
         tools=[SimpleNamespace(name="only", description="x", inputSchema={"type": "object"})]
     )
@@ -307,7 +276,6 @@ async def test_disconnect_suppresses_anyio_cancel_scope_teardown_noise() -> None
 
 @pytest.mark.asyncio
 async def test_load_from_config_streamable_http_url(tmp_path: Path) -> None:
-    """``url`` entries are catalogued; connect happens via ``connect_from_catalog``."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -333,7 +301,6 @@ async def test_load_from_config_streamable_http_url(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_load_from_config_catalogs_every_listed_server(tmp_path: Path) -> None:
-    """Any server listed under mcpServers is catalogued (delete the entry to remove it)."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -360,7 +327,6 @@ async def test_load_from_config_catalogs_every_listed_server(tmp_path: Path) -> 
 
 @pytest.mark.asyncio
 async def test_load_from_config_missing_file_noop(tmp_path: Path) -> None:
-    """Missing config paths do nothing."""
     bogus = tmp_path / "no_such.json"
 
     client = MCPClient(hooks=_CrashHooks())
@@ -372,7 +338,6 @@ async def test_load_from_config_missing_file_noop(tmp_path: Path) -> None:
 async def test_load_from_config_catalogs_without_connecting(
     tmp_path: Path,
 ) -> None:
-    """Listed servers are catalogued only; none are connected until enable_mcp."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -395,7 +360,6 @@ async def test_load_from_config_catalogs_without_connecting(
 
 @pytest.mark.asyncio
 async def test_connect_replaces_existing_server() -> None:
-    """Reconnecting replaces prior tools and exits old stacks cleanly."""
     sess = SimpleNamespace()
     sess.initialize = AsyncMock()
 
@@ -418,7 +382,6 @@ async def test_connect_replaces_existing_server() -> None:
 
 
 def test_split_prefixed_tool_longest_server_wins() -> None:
-    """``ab__t`` must match server ``ab``, not ``a``."""
     client = MCPClient(hooks=_CrashHooks())
     client._servers["a"] = object()  # type: ignore[attr-defined]
     client._servers["ab"] = object()  # type: ignore[attr-defined]
@@ -564,7 +527,6 @@ async def test_mcp_auth_async_auth_flow_retries_on_401() -> None:
 
 @pytest.mark.asyncio
 async def test_connect_from_catalog_propagates_mcp_auth_error(tmp_path: Path) -> None:
-    """Auth failures surface on enable/connect_from_catalog, not on catalog load."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -702,30 +664,22 @@ async def test_mcp_auth_concurrent_stampede_prevention() -> None:
             },
         )
 
-        # Pre-prime with initial token
         token = await h._get_token()
         assert token == "tok-1"
         assert refreshes == 1
 
-        # Simulate 3 concurrent tasks that already have request carrying tok-1 and receive 401
         import asyncio
 
-        # Step 1: Initialize generators
         gens = [
             h.async_auth_flow(httpx.Request("GET", "https://mcp.example/sse")) for _ in range(3)
         ]
 
-        # Step 2: Extract the initial request for all of them first.
-        # Since self.access_token is tok-1 and no lock is held for refreshing,
-        # all of them will successfully fetch tok-1 without blocking.
         p_reqs = []
         for g in gens:
             p_req = await anext(g)
             assert p_req.headers.get("Authorization") == "Bearer tok-1"
             p_reqs.append(p_req)
 
-        # Step 3: Concurrently send the 401 response back to all three generators.
-        # This forces them to concurrently compete for the lock to refresh the token.
         async def send_401(g: Any, p_req: httpx.Request) -> httpx.Request:
             resp = httpx.Response(401, request=p_req)
             retried_req = await g.asend(resp)
@@ -733,8 +687,6 @@ async def test_mcp_auth_concurrent_stampede_prevention() -> None:
 
         results = await asyncio.gather(*(send_401(g, p_req) for g, p_req in zip(gens, p_reqs)))
 
-        # Under Double-Checked Locking, only 1 new refresh POST should be made,
-        # and all three retried requests should have "Bearer tok-2" (not tok-3 or tok-4)
         assert refreshes == 2
         for r_req in results:
             assert r_req.headers.get("Authorization") == "Bearer tok-2"
@@ -742,7 +694,6 @@ async def test_mcp_auth_concurrent_stampede_prevention() -> None:
 
 @pytest.mark.asyncio
 async def test_load_from_config_always_catalog_only_until_enable(tmp_path: Path) -> None:
-    """All listed servers stay catalog-only until ``connect_from_catalog`` / enable_mcp."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -785,7 +736,6 @@ async def test_load_from_config_always_catalog_only_until_enable(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_load_from_config_skips_enabled_false(tmp_path: Path) -> None:
-    """``enabled: false`` keeps a server out of the catalog (not model-connectable)."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -814,7 +764,6 @@ async def test_load_from_config_skips_enabled_false(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_load_from_config_autoconnect_connects_at_startup(tmp_path: Path) -> None:
-    """``autoConnect: true`` restores eager startup connect for that server."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -964,7 +913,6 @@ async def test_list_and_read_resources() -> None:
 async def test_connect_from_catalog_noop_when_spec_unchanged(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Re-enable with identical mcp.json must not tear down the live session."""
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9222")
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
@@ -1005,7 +953,6 @@ async def test_connect_from_catalog_noop_when_spec_unchanged(
 async def test_connect_from_catalog_reconnects_when_env_changes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Late-bound BU_CDP_URL in mcp.json must force disconnect + reconnect."""
     monkeypatch.setenv("BU_CDP_URL", "")
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
@@ -1035,7 +982,7 @@ async def test_connect_from_catalog_reconnects_when_env_changes(
     await client.load_from_config(cfg)
     await client.connect_from_catalog("browser")
     first_rec = client._servers["browser"]
-    assert first_rec.tools  # connected
+    assert first_rec.tools
 
     monkeypatch.setenv("BU_CDP_URL", "http://127.0.0.1:9333")
     again = await client.connect_from_catalog("browser")
@@ -1326,7 +1273,6 @@ async def test_apply_catalog_diff_empty_servers_object_disconnects(tmp_path: Pat
 
 
 def _slow_session(*, delay: float = 0.1) -> SimpleNamespace:
-    """Session whose handshake waits, so parallel connects are visible."""
 
     async def _initialize() -> None:
         await asyncio.sleep(delay)
@@ -1379,15 +1325,22 @@ def _cmdline(pid: int) -> str:
 
 @pytest.mark.asyncio
 async def test_autoconnect_servers_connect_in_parallel(tmp_path: Path) -> None:
-    """Three handshakes of 0.1s overlap; the batch finishes under twice that."""
     cfg = tmp_path / "mcp.json"
     _autoconnect_config(cfg, ["a", "b", "c"])
-    client = MCPClient(hooks=_stub_hooks(_slow_session(delay=0.1)))
-    started = time.perf_counter()
-    await client.load_from_config(cfg, raise_on_error=True)
-    elapsed = time.perf_counter() - started
+    barrier = asyncio.Barrier(3)
+    arrivals = 0
+
+    async def _initialize() -> None:
+        nonlocal arrivals
+        arrivals += 1
+        await barrier.wait()
+
+    sess = _slow_session(delay=0)
+    sess.initialize = _initialize
+    client = MCPClient(hooks=_stub_hooks(sess))
+    await asyncio.wait_for(client.load_from_config(cfg, raise_on_error=True), timeout=5)
     try:
-        assert elapsed < 0.2
+        assert arrivals == 3
         assert sorted(client._servers) == ["a", "b", "c"]
         assert {tool.name for tool in client.all_tools()} == {"a__ping", "b__ping", "c__ping"}
     finally:
@@ -1396,7 +1349,6 @@ async def test_autoconnect_servers_connect_in_parallel(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_load_from_config_wait_false_returns_before_connect(tmp_path: Path) -> None:
-    """Background autoConnect stays ``connecting`` until ``wait_until_ready``."""
     cfg = tmp_path / "mcp.json"
     _autoconnect_config(cfg, ["fixture"])
     release = asyncio.Event()
@@ -1423,7 +1375,6 @@ async def test_load_from_config_wait_false_returns_before_connect(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_autoconnect_failure_rolls_back_siblings(tmp_path: Path) -> None:
-    """``raise_on_error`` waits for the batch, then leaves no server connected."""
     cfg = tmp_path / "mcp.json"
     cfg.write_text(
         json.dumps(
@@ -1509,7 +1460,6 @@ async def test_disconnect_all_cancels_pending_connect(tmp_path: Path) -> None:
 async def test_disconnect_from_another_task_reaps_stdio_child(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The session stack closes in its owner task, so a different task can disconnect it."""
     fixture = (
         Path(__file__).resolve().parents[4]
         / "regression"
@@ -1550,7 +1500,6 @@ async def test_disconnect_from_another_task_reaps_stdio_child(
 
 @pytest.mark.asyncio
 async def test_run_cleanup_finishes_when_the_task_is_cancelled() -> None:
-    """A cancelled owner still runs the coroutine it passed to ``run_cleanup``."""
     finished = asyncio.Event()
 
     async def _work() -> None:
@@ -1573,11 +1522,6 @@ async def test_run_cleanup_finishes_when_the_task_is_cancelled() -> None:
 
 @pytest.mark.asyncio
 async def test_cancelled_connect_reaps_stdio_child(tmp_path: Path) -> None:
-    """Cancelling a handshake still closes the transport in its owner task.
-
-    The stdio child is started in its own session, so it keeps running if the
-    owner's stack unwind is itself cancelled before the transport kills it.
-    """
     script = tmp_path / "slow_mcp.py"
     script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
     client = MCPClient()
@@ -1610,11 +1554,36 @@ async def test_cancelled_connect_reaps_stdio_child(tmp_path: Path) -> None:
     pytest.fail(f"slow server still running after cancelled connect: {spawned}")
 
 
-def test_listing_schema_key_order_does_not_change_the_bytes() -> None:
-    """Two listings of one tool with different object-key order are the same bytes.
+@pytest.mark.asyncio
+async def test_release_held_session_does_not_corrupt_cancelling_count() -> None:
+    client = MCPClient()
+    stop = asyncio.Event()
+    cleanup_done = asyncio.Event()
 
-    Array order is the server's. ``required`` is not sorted.
-    """
+    async def _owner() -> None:
+        try:
+            await stop.wait()
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.05)
+            cleanup_done.set()
+            raise
+
+    owner_task = asyncio.create_task(_owner(), name="mcp-session-shield-test")
+    await asyncio.sleep(0)
+
+    async def _caller() -> None:
+        await client._release_held_session(stop, owner_task)
+
+    caller = asyncio.create_task(_caller())
+    await asyncio.sleep(0.01)
+    caller.cancel()
+    await caller
+    assert cleanup_done.is_set()
+    assert owner_task.done()
+    assert caller.cancelling() == 1
+
+
+def test_listing_schema_key_order_does_not_change_the_bytes() -> None:
     reordered = {
         "type": "object",
         "required": ["b", "a"],

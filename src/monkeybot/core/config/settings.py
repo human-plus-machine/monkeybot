@@ -1,5 +1,3 @@
-"""Provider resolution and configuration types for the monkeybot harness."""
-
 from __future__ import annotations
 
 import importlib
@@ -11,10 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal
 
-from monkeybot.core.config.yaml_loader import (
-    load_monkeybot_yaml_dict,
-    resolve_monkeybot_config_path,
-)
+from monkeybot.core.config.store import env_value_or_current, get_config_store
+from monkeybot.core.config.yaml_loader import load_monkeybot_yaml_dict
 from monkeybot.core.llm.provider import Provider
 from monkeybot.core.tools.scope import (
     ALL_TOOLS,
@@ -29,9 +25,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 _warned_legacy_transcript_env = False
-# Stamp is (resolved path, mtime_ns, size). Include-file edits are not in the
-# stamp; this flag lives on the primary yaml so a primary mtime change is enough.
-_transcript_enabled_cache: tuple[tuple[str | None, int | None, int | None], bool] | None = None
 
 _LAZY_PROVIDER_EXPORTS: dict[str, tuple[str, str]] = {
     "ClaudeProvider": ("monkeybot.providers.claude", "ClaudeProvider"),
@@ -47,7 +40,6 @@ _LAZY_PROVIDER_EXPORTS: dict[str, tuple[str, str]] = {
 
 
 def _resolve_provider_class(name: str) -> Any:
-    """Resolve a provider class lazily while honoring ``monkeypatch.setattr`` overrides."""
     existing = globals().get(name)
     if existing is not None:
         return existing
@@ -69,8 +61,6 @@ _MODEL_PROVIDER_ALIASES: dict[str, str] = {
     "google-vertexai": "google_vertexai",
     "vertex-claude": "vertex_anthropic",
     "vertex_claude": "vertex_anthropic",
-    # Hyphen form is the YAML / desktop-app id (unlike vertex-claude, which
-    # maps onto a different internal id).
     "ollama_cloud": "ollama-cloud",
     "ollama_local": "ollama-local",
 }
@@ -81,27 +71,20 @@ _OLLAMA_MODES: dict[str, Literal["auto", "cloud", "local"]] = {
     "ollama-local": "local",
 }
 
-# Same fallback ``get_provider_config`` uses when ``model.name`` / ``MODEL_NAME``
-# are omitted. Keep verifier inheritance on this path so the two never drift.
 _DEFAULT_MODEL_NAME = "gemini-2.5-flash"
 
 
 def normalize_model_provider(provider: str) -> str:
-    """Map config aliases (e.g. ``gemini``, ``vertex-claude``) to canonical provider ids."""
     key = provider.strip().lower()
     return _MODEL_PROVIDER_ALIASES.get(key, key)
 
 
 class ConfigError(Exception):
-    """Configuration error with actionable message."""
-
     pass
 
 
 @dataclass
 class CustomMemoryFolder:
-    """User-defined memory folder registered with the memory organizer classifier."""
-
     name: str
     description: str
 
@@ -123,8 +106,6 @@ class CustomMemoryFolder:
 
 @dataclass
 class SubagentConfig:
-    """Configuration for a single named subagent persona."""
-
     name: str
     description: str
     skills: list[str]
@@ -132,21 +113,34 @@ class SubagentConfig:
     model: str | None = None
     vertex_location: str | None = None
     tool_scope: ToolScope = ALL_TOOLS
+    timeout_sec: float | None = None
+    idle_timeout_sec: float | None = None
 
 
 @dataclass(frozen=True)
 class SubagentSettings:
-    """Global defaults for ``task`` subagent runs from ``subagents:`` in monkeybot.yaml."""
-
-    # ponytail: 600s killed real implementer/story-writer children mid-work (PRT-5022).
-    # A flat hour is the lazy ceiling: parent cancel still stops a runaway sooner, and
-    # max_turns bounds the pathological case. Narrow it per-spawn only if an hour of a
-    # wedged child actually costs something.
     timeout_sec: float = 3600.0
     max_turns: int = 1000
     vertex_google_search: bool = False
     max_background: int = 4
     lease_ms: int = 60_000
+    idle_timeout_sec: float | None = None
+
+
+def resolve_subagent_timeouts(
+    settings: SubagentSettings, persona: SubagentConfig | None
+) -> tuple[float, float | None]:
+    timeout = (
+        persona.timeout_sec
+        if persona is not None and persona.timeout_sec is not None
+        else settings.timeout_sec
+    )
+    idle_timeout = (
+        persona.idle_timeout_sec
+        if persona is not None and persona.idle_timeout_sec is not None
+        else settings.idle_timeout_sec
+    )
+    return timeout, idle_timeout
 
 
 _DEFAULT_SUBAGENT_SETTINGS = SubagentSettings()
@@ -157,8 +151,6 @@ _MODE_NAME_RE = re.compile(r"^[a-z0-9_-]+$")
 
 @dataclass(frozen=True)
 class SessionModeConfig:
-    """Configuration for a single named primary session mode."""
-
     name: str
     description: str = ""
     agent_md: str | None = None
@@ -172,18 +164,14 @@ class SessionModeConfig:
 
 @dataclass(frozen=True)
 class ModesConfig:
-    """YAML-only ``modes:`` section for mid-session primary mode switching."""
-
     default: str | None = None
     definitions: tuple[SessionModeConfig, ...] = ()
 
     @property
     def is_active(self) -> bool:
-        """True when at least one session mode is configured."""
         return bool(self.definitions)
 
     def get(self, name: str | None) -> SessionModeConfig | None:
-        """Return matching mode definition by name, or ``None``."""
         if not name:
             return None
         for mode in self.definitions:
@@ -192,7 +180,6 @@ class ModesConfig:
         return None
 
     def names(self) -> tuple[str, ...]:
-        """Ordered mode names."""
         return tuple(mode.name for mode in self.definitions)
 
 
@@ -222,8 +209,6 @@ RESERVED_SLASH_COMMANDS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class PlansConfig:
-    """YAML-only ``plans:`` section for durable markdown plans under workspace."""
-
     enabled: bool = False
     directory: str = ".monkeybot/plans"
     inject_active_summary: bool = True
@@ -235,8 +220,6 @@ _DEFAULT_PLANS_CONFIG = PlansConfig()
 
 @dataclass(frozen=True)
 class CommandConfig:
-    """One declarative slash command defined under ``commands:`` in monkeybot.yaml."""
-
     name: str
     description: str = ""
     mode: str | None = None
@@ -246,17 +229,13 @@ class CommandConfig:
 
 @dataclass(frozen=True)
 class CommandsConfig:
-    """YAML-only ``commands:`` section for declarative slash commands."""
-
     definitions: tuple[CommandConfig, ...] = ()
 
     @property
     def is_active(self) -> bool:
-        """True when at least one declarative command is configured."""
         return bool(self.definitions)
 
     def get(self, name: str | None) -> CommandConfig | None:
-        """Return matching command by name, or ``None``."""
         if not name:
             return None
         normalized = name.strip().lower()
@@ -266,15 +245,12 @@ class CommandsConfig:
         return None
 
     def names(self) -> tuple[str, ...]:
-        """Ordered command names."""
         return tuple(cmd.name for cmd in self.definitions)
 
 
 _DEFAULT_COMMANDS_CONFIG = CommandsConfig()
 
 
-# Rank order is the source of truth. `steer` is reserved for an optional later
-# phase; Phases 4–6 ship nudge / replan / block.
 VERIFIER_SEVERITY_ORDER: tuple[str, ...] = ("none", "nudge", "replan", "steer", "block")
 VERIFIER_SEVERITY_RANK: dict[str, int] = {
     name: index for index, name in enumerate(VERIFIER_SEVERITY_ORDER)
@@ -284,8 +260,6 @@ _VERIFIER_SEVERITIES = frozenset(VERIFIER_SEVERITY_ORDER)
 
 @dataclass(frozen=True)
 class VerifierLedgerConfig:
-    """``verifier.ledger`` — classifier that maintains the goal ledger."""
-
     enabled: bool = False
     model: str | None = None
     max_entries_per_thread: int = 64
@@ -293,8 +267,6 @@ class VerifierLedgerConfig:
 
 @dataclass(frozen=True)
 class VerifierTrackerConfig:
-    """``verifier.tracker`` — deterministic in-loop suspicion signals."""
-
     enabled: bool = False
     suspicion_threshold: int = 3
     min_turn_before_verdict: int = 3
@@ -304,35 +276,23 @@ class VerifierTrackerConfig:
 
 @dataclass(frozen=True)
 class VerifierJudgeConfig:
-    """``verifier.judge`` — async LLM verdicts off the critical path."""
-
     enabled: bool = False
-    # Reserved for a provider-backed judge. ``SignalJudge`` ignores this today.
     model: str | None = None
     max_verdicts_per_message: int = 3
     min_turns_between_verdicts: int = 2
     max_spend_ratio: float = 0.25
-    # Ship at 0: the tail drain commits ready verdicts and never blocks. Raise
-    # only after measuring how often in-flight ``done`` verdicts miss TurnComplete.
-    # Inner turns never wait on the judge; deposit arms the nudge immediately.
     tail_grace_s: float = 0.0
-    # Max jobs waiting to start. Running jobs use ``max_in_flight``, so a
-    # saturated semaphore does not consume this backlog budget.
     queue_cap: int = 32
     max_in_flight: int = 8
 
 
 @dataclass(frozen=True)
 class VerifierEscalationConfig:
-    """``verifier.escalation`` — cap on how hard the verifier may intervene."""
-
     max_severity: str = "nudge"
 
 
 @dataclass(frozen=True)
 class VerifierConfig:
-    """YAML-only ``verifier:`` section. Absent or empty → every flag off."""
-
     enabled: bool = False
     ledger: VerifierLedgerConfig = field(default_factory=VerifierLedgerConfig)
     tracker: VerifierTrackerConfig = field(default_factory=VerifierTrackerConfig)
@@ -345,8 +305,6 @@ _DEFAULT_VERIFIER_CONFIG = VerifierConfig()
 
 @dataclass(frozen=True)
 class GoalCompletionJudgeConfig:
-    """``goals.completion_judge`` — blocking check before a goal can be completed."""
-
     enabled: bool = True
     model: str | None = None
     timeout_s: float = 30.0
@@ -354,8 +312,6 @@ class GoalCompletionJudgeConfig:
 
 @dataclass(frozen=True)
 class GoalsConfig:
-    """``goals:`` — budget and completion gate for native ``/goal``."""
-
     interval_ms: int = 5 * 60 * 1000
     max_ticks: int = 50
     max_runtime_ms: int | None = None
@@ -365,7 +321,6 @@ class GoalsConfig:
 _DEFAULT_GOALS_CONFIG = GoalsConfig()
 
 
-# ``run_command`` lines that count as "ran the project's tests/lint" for the verification gate.
 DEFAULT_VERIFY_COMMANDS: tuple[str, ...] = (
     r"\bpytest\b",
     r"\bnpm (run )?test\b",
@@ -423,8 +378,6 @@ _DIAGNOSTIC_CHECKER_KNOWN_KEYS: frozenset[str] = frozenset(
 
 @dataclass(frozen=True)
 class DiagnosticsCheckerConfig:
-    """One fast per-file CLI diagnostic checker under ``coding.diagnostics.custom_checkers``."""
-
     name: str
     extensions: tuple[str, ...]
     command: tuple[str, ...]
@@ -434,8 +387,6 @@ class DiagnosticsCheckerConfig:
 
 @dataclass(frozen=True)
 class DiagnosticsConfig:
-    """``coding.diagnostics`` — inline post-edit diagnostics on file write tools."""
-
     enabled: bool = False
     builtin_syntax: bool = True
     cli_checkers: bool = True
@@ -448,8 +399,6 @@ class DiagnosticsConfig:
 
 @dataclass(frozen=True)
 class VerificationGateConfig:
-    """``coding.verification_gate`` — reject a final answer that follows unverified edits."""
-
     enabled: bool = False
     verify_commands: tuple[str, ...] = DEFAULT_VERIFY_COMMANDS
     max_rejections: int = 1
@@ -457,8 +406,6 @@ class VerificationGateConfig:
 
 @dataclass(frozen=True)
 class CodingConfig:
-    """YAML-only ``coding:`` section. Coding mode itself is always on; this tunes it."""
-
     verification_gate: VerificationGateConfig = field(default_factory=VerificationGateConfig)
     project_instructions_files: tuple[str, ...] = DEFAULT_PROJECT_INSTRUCTIONS_FILES
     diagnostics: DiagnosticsConfig = field(default_factory=DiagnosticsConfig)
@@ -467,8 +414,6 @@ class CodingConfig:
 _DEFAULT_CODING_CONFIG = CodingConfig()
 
 
-# Python calls that leave the run_command policy: they start processes or delete trees
-# without the argv ever reaching the command allowlist or deny_patterns.
 DEFAULT_WSP_DENY_CALLS: tuple[str, ...] = (
     "os.system",
     "os.popen",
@@ -485,8 +430,6 @@ _WSP_CALL_PATTERN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*
 
 @dataclass(frozen=True)
 class WspPythonScreenConfig:
-    """``wsp.python_screen`` — AST screen of the Python a ``run_command`` executes."""
-
     enabled: bool = False
     on_unreadable: str = "deny"
     max_script_bytes: int = 1024 * 1024
@@ -496,8 +439,6 @@ class WspPythonScreenConfig:
 
 @dataclass(frozen=True)
 class WspMemoryGuardConfig:
-    """``wsp.memory_guard`` — RSS cap on the process tree of a local ``run_command``."""
-
     enabled: bool = False
     limit_mb: int = 4096
     poll_seconds: float = 2.0
@@ -505,8 +446,6 @@ class WspMemoryGuardConfig:
 
 @dataclass(frozen=True)
 class WspConfig:
-    """YAML-only ``wsp:`` section (pieces ported from wsp_harness). Absent → every flag off."""
-
     enabled: bool = False
     python_screen: WspPythonScreenConfig = field(default_factory=WspPythonScreenConfig)
     memory_guard: WspMemoryGuardConfig = field(default_factory=WspMemoryGuardConfig)
@@ -517,16 +456,11 @@ _DEFAULT_WSP_CONFIG = WspConfig()
 
 @dataclass(frozen=True)
 class ProviderConfig:
-    """Native streaming Provider plus model id."""
-
     provider: Provider
     model: str
 
 
 def _resolve_gcp_project_id(config: RuntimeConfig | None = None) -> str:
-    """GCP project for Vertex providers."""
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     return (
         env_value_or_current(config, "GCP_PROJECT_ID").strip()
         or env_value_or_current(config, "VERTEX_AI_PROJECT_ID").strip()
@@ -536,11 +470,8 @@ def _resolve_gcp_project_id(config: RuntimeConfig | None = None) -> str:
 
 
 def _agent_model_name(cfg: RuntimeConfig | None, model_name: str | None = None) -> str:
-    """Pinned ``model.name`` / ``MODEL_NAME``, else ``_DEFAULT_MODEL_NAME``."""
     if model_name and model_name.strip():
         return model_name.strip()
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     name = env_value_or_current(cfg, "MODEL_NAME")
     return name.strip() if name.strip() else _DEFAULT_MODEL_NAME
 
@@ -554,9 +485,6 @@ def get_provider_config(
     reasoning_effort: str | None = None,
     config: RuntimeConfig | None = None,
 ) -> ProviderConfig:
-    """Resolve a Provider and model id from a pinned snapshot, environment, or explicit parameters."""
-    from monkeybot.core.config.snapshot import env_value_or_current
-
     raw_provider = str(
         provider or env_value_or_current(config, "MODEL_PROVIDER") or "google_vertexai"
     )
@@ -573,7 +501,6 @@ def get_provider_config(
         reasoning_effort=reasoning_effort,
         config=config,
     )
-    # "" means "explicitly unset" so providers do not re-read a leftover process env var.
     effort_arg = "" if sampling.reasoning_effort is None else sampling.reasoning_effort
     thinking_budget = (
         thinking_budget
@@ -732,6 +659,17 @@ def get_provider_config(
     )
 
 
+def _parse_optional_timeout(raw: Any, field_name: str) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ConfigError(f"{field_name} must be a number, got {raw!r}")
+    value = float(raw)
+    if not math.isfinite(value) or value < 1.0:
+        raise ConfigError(f"{field_name} must be a finite number >= 1, got {raw!r}")
+    return value
+
+
 def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
     if not raw_entries or not isinstance(raw_entries, list):
         return []
@@ -752,15 +690,24 @@ def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
         if agent_md is not None and not isinstance(agent_md, str):
             logger.warning("Skipping subagent %s: agent_md must be a string", entry.get("name"))
             continue
+        name = entry["name"]
         tool_scope = parse_tool_scope(
             entry.get("tools"),
-            field_path=f"subagents.personas[{entry['name']!r}].tools",
+            field_path=f"subagents.personas[{name!r}].tools",
             forbid_tools=("task",),
             error_cls=ConfigError,
         )
+        timeout_sec = _parse_optional_timeout(
+            entry.get("timeout_sec"),
+            f"subagents.personas[{name!r}].timeout_sec",
+        )
+        idle_timeout_sec = _parse_optional_timeout(
+            entry.get("idle_timeout_sec"),
+            f"subagents.personas[{name!r}].idle_timeout_sec",
+        )
         configs.append(
             SubagentConfig(
-                name=entry["name"],
+                name=name,
                 description=entry["description"],
                 skills=skills,
                 agent_md=agent_md.strip()
@@ -769,13 +716,14 @@ def _parse_subagent_entries(raw_entries: Any) -> list[SubagentConfig]:
                 model=entry.get("model"),
                 vertex_location=vloc,
                 tool_scope=tool_scope,
+                timeout_sec=timeout_sec,
+                idle_timeout_sec=idle_timeout_sec,
             )
         )
     return configs
 
 
 def _persona_registry(entries: list[SubagentConfig]) -> dict[str, SubagentConfig]:
-    """Key personas by ``name``; raise :class:`ConfigError` on duplicates."""
     registry: dict[str, SubagentConfig] = {}
     for cfg in entries:
         if cfg.name in registry:
@@ -785,7 +733,6 @@ def _persona_registry(entries: list[SubagentConfig]) -> dict[str, SubagentConfig
 
 
 def _subagents_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``subagents:`` mapping, or empty dict when absent."""
     section = doc.get("subagents")
     if section is None:
         return {}
@@ -800,12 +747,6 @@ def _subagents_section(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def subagent_settings_from_section(section: dict[str, Any]) -> SubagentSettings:
-    """Parse a ``subagents:`` mapping into :class:`SubagentSettings`.
-
-    Shared by :func:`get_subagent_settings` (reads the YAML file directly) and
-    the ``RuntimeConfig`` snapshot builder (parses the already-merged doc), so
-    the two never validate the section differently.
-    """
     if not section:
         return _DEFAULT_SUBAGENT_SETTINGS
 
@@ -855,12 +796,18 @@ def subagent_settings_from_section(section: dict[str, Any]) -> SubagentSettings:
             raise ConfigError(f"subagents.lease_ms must be an integer, got {raw_lease!r}")
         lease_ms = max(1000, raw_lease)
 
+    idle_timeout_sec = _parse_optional_timeout(
+        section.get("idle_timeout_sec"),
+        "subagents.idle_timeout_sec",
+    )
+
     return SubagentSettings(
         timeout_sec=timeout,
         max_turns=max_turns,
         vertex_google_search=vertex,
         max_background=max_background,
         lease_ms=lease_ms,
+        idle_timeout_sec=idle_timeout_sec,
     )
 
 
@@ -869,13 +816,6 @@ def get_subagent_settings(
     *,
     config: RuntimeConfig | None = None,
 ) -> SubagentSettings:
-    """Global ``task`` defaults from ``subagents:`` in monkeybot.yaml.
-
-    When ``config`` (a pinned ``RuntimeConfig`` snapshot) is given, its
-    ``subagent_settings`` field is returned instead of re-reading the YAML
-    file, so an in-flight turn spawning a subagent stays on the revision it
-    was pinned to rather than picking up a file edit mid-turn.
-    """
     if config is not None:
         return config.subagent_settings
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -883,7 +823,6 @@ def get_subagent_settings(
 
 
 def get_subagent_configs(config_path: str | None = None) -> list[SubagentConfig]:
-    """Return named personas from ``subagents.personas`` in monkeybot.yaml."""
     _, doc = load_monkeybot_yaml_dict(config_path)
     section = _subagents_section(doc)
     return _parse_subagent_entries(section.get("personas"))
@@ -894,20 +833,12 @@ def get_subagent_registry(
     *,
     config: RuntimeConfig | None = None,
 ) -> dict[str, SubagentConfig]:
-    """Named subagent personas keyed by ``name``; raises :class:`ConfigError` on duplicates.
-
-    When ``config`` (a pinned ``RuntimeConfig`` snapshot) is given, its
-    ``subagents`` field is returned instead of re-reading the YAML file, so
-    ``GatewayRuntime.apply`` cannot pick up a third disk state written between
-    ``prepare_reload`` and ``apply``.
-    """
     if config is not None:
         return dict(config.subagents)
     return _persona_registry(get_subagent_configs(config_path))
 
 
 def _modes_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``modes:`` mapping, or empty dict when absent."""
     section = doc.get("modes")
     if section is None:
         return {}
@@ -917,7 +848,6 @@ def _modes_section(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def _parse_mode_str_list(raw: Any, label: str) -> tuple[str, ...] | None:
-    """Parse an optional list of non-empty strings, preserving order and deduplicating."""
     if raw is None:
         return None
     if not isinstance(raw, list):
@@ -939,7 +869,6 @@ def modes_config_from_section(
     *,
     subagents: Mapping[str, SubagentConfig] | None = None,
 ) -> ModesConfig:
-    """Parse and cross-validate a ``modes:`` YAML mapping into :class:`ModesConfig`."""
     if not section:
         return _DEFAULT_MODES_CONFIG
 
@@ -1088,7 +1017,6 @@ def get_modes_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> ModesConfig:
-    """``modes:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
     if config is not None:
         return config.modes
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1097,7 +1025,6 @@ def get_modes_config(
 
 
 def _plans_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``plans:`` mapping, or empty dict when absent."""
     section = doc.get("plans")
     if section is None:
         return {}
@@ -1107,7 +1034,6 @@ def _plans_section(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def plans_config_from_section(section: dict[str, Any]) -> PlansConfig:
-    """Parse and validate a ``plans:`` YAML mapping into :class:`PlansConfig`."""
     defaults = _DEFAULT_PLANS_CONFIG
     if not section:
         return defaults
@@ -1146,7 +1072,6 @@ def get_plans_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> PlansConfig:
-    """``plans:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
     if config is not None:
         return config.plans
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1154,7 +1079,6 @@ def get_plans_config(
 
 
 def _commands_section(doc: dict[str, Any]) -> list[Any]:
-    """Return the ``commands:`` list, or empty list when absent."""
     section = doc.get("commands")
     if section is None:
         return []
@@ -1168,7 +1092,6 @@ def commands_config_from_section(
     *,
     modes: ModesConfig | None = None,
 ) -> CommandsConfig:
-    """Parse and validate a ``commands:`` YAML list into :class:`CommandsConfig`."""
     if not raw_entries:
         return _DEFAULT_COMMANDS_CONFIG
     if not isinstance(raw_entries, list):
@@ -1243,7 +1166,6 @@ def get_commands_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> CommandsConfig:
-    """``commands:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
     if config is not None:
         return config.commands
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1252,7 +1174,6 @@ def get_commands_config(
 
 
 def _verifier_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``verifier:`` mapping, or empty dict when absent."""
     section = doc.get("verifier")
     if section is None:
         return {}
@@ -1301,7 +1222,6 @@ def _verifier_str(raw: Any, label: str, default: str) -> str:
 
 
 def _verifier_optional_str(raw: Any, label: str) -> str | None:
-    """Absent/null → inherit the agent model; empty string is invalid."""
     if raw is None:
         return None
     if not isinstance(raw, str) or not raw.strip():
@@ -1310,12 +1230,6 @@ def _verifier_optional_str(raw: Any, label: str) -> str | None:
 
 
 def effective_verifier_model(cfg: RuntimeConfig | None, override: str | None) -> str:
-    """Resolve ledger/judge model: explicit override, else the agent's model id.
-
-    Uses the same fallback as :func:`get_provider_config` so an omitted
-    ``model.name`` still resolves to ``gemini-2.5-flash`` instead of ``""``.
-    Does not construct a Provider — ``provider: fake`` snapshots still resolve.
-    """
     if override and override.strip():
         return override.strip()
     return _agent_model_name(cfg)
@@ -1331,16 +1245,6 @@ def _verifier_nested(section: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def verifier_config_from_section(section: dict[str, Any]) -> VerifierConfig:
-    """Parse a ``verifier:`` mapping into :class:`VerifierConfig`.
-
-    Shared by :func:`get_verifier_config` and the ``RuntimeConfig`` snapshot
-    builder so the two never validate the section differently.
-
-    When ``verifier.enabled`` is true, omitted nested ``ledger`` / ``tracker``
-    ``enabled`` flags default on. Omitted ``judge.enabled`` defaults on only
-    when the tracker is on. Explicit ``enabled: false`` still opts a nested
-    section out.
-    """
     if not section:
         return _DEFAULT_VERIFIER_CONFIG
 
@@ -1460,7 +1364,6 @@ def verifier_config_from_section(section: dict[str, Any]) -> VerifierConfig:
 
 
 def _coding_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``coding:`` mapping, or empty dict when absent."""
     section = doc.get("coding")
     if section is None:
         return {}
@@ -1609,11 +1512,6 @@ def _diagnostics_config_from_section(raw: Any) -> DiagnosticsConfig:
 
 
 def coding_config_from_section(section: dict[str, Any]) -> CodingConfig:
-    """Parse a ``coding:`` mapping into :class:`CodingConfig`.
-
-    ``coding.verification_gate.enabled`` and ``coding.diagnostics.enabled`` default
-    to off even when coding mode is on: both are explicit opt-ins.
-    """
     defaults = _DEFAULT_CODING_CONFIG
     gate_raw = section.get("verification_gate")
     if gate_raw is None:
@@ -1663,7 +1561,6 @@ def get_coding_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> CodingConfig:
-    """``coding:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
     if config is not None:
         return config.coding
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1671,7 +1568,6 @@ def get_coding_config(
 
 
 def _goals_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``goals:`` mapping, or empty dict when absent."""
     section = doc.get("goals")
     if section is None:
         return {}
@@ -1681,7 +1577,6 @@ def _goals_section(doc: dict[str, Any]) -> dict[str, Any]:
 
 
 def goals_config_from_section(section: dict[str, Any]) -> GoalsConfig:
-    """Parse a ``goals:`` mapping. Omitted keys keep the defaults (judge on, 50 ticks)."""
     from monkeybot.scheduler.interval import parse_interval_ms, parse_optional_duration_ms
 
     defaults = _DEFAULT_GOALS_CONFIG
@@ -1744,7 +1639,6 @@ def get_goals_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> GoalsConfig:
-    """``goals:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
     if config is not None:
         return config.goals
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1752,7 +1646,6 @@ def get_goals_config(
 
 
 def _wsp_section(doc: dict[str, Any]) -> dict[str, Any]:
-    """Return the ``wsp:`` mapping, or empty dict when absent."""
     section = doc.get("wsp")
     if section is None:
         return {}
@@ -1771,7 +1664,6 @@ def _wsp_nested(section: dict[str, Any], key: str) -> dict[str, Any]:
 
 
 def _wsp_name_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    """A list of dotted Python names, each optionally ending in ``*``. Empty list allowed."""
     if raw is None:
         return default
     if not isinstance(raw, list):
@@ -1788,7 +1680,6 @@ def _wsp_name_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[str,
 
 
 def _wsp_module_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[str, ...]:
-    """A list of dotted module names (no ``*``: a name already covers its submodules)."""
     names = _wsp_name_list(raw, label, default)
     for index, name in enumerate(names):
         if name.endswith("*"):
@@ -1800,11 +1691,6 @@ def _wsp_module_list(raw: Any, label: str, default: tuple[str, ...]) -> tuple[st
 
 
 def wsp_config_from_section(section: dict[str, Any]) -> WspConfig:
-    """Parse a ``wsp:`` mapping into :class:`WspConfig`.
-
-    Omitted nested ``enabled`` flags inherit ``wsp.enabled``; an explicit
-    ``enabled: false`` still opts a nested feature out.
-    """
     defaults = _DEFAULT_WSP_CONFIG
     if not section:
         return defaults
@@ -1868,7 +1754,6 @@ def get_wsp_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> WspConfig:
-    """``wsp:`` section from monkeybot.yaml (a pinned snapshot wins when given)."""
     if config is not None:
         return config.wsp
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1880,12 +1765,6 @@ def get_verifier_config(
     *,
     config: RuntimeConfig | None = None,
 ) -> VerifierConfig:
-    """``verifier:`` section from monkeybot.yaml.
-
-    When ``config`` (a pinned ``RuntimeConfig`` snapshot) is given, its
-    ``verifier`` field is returned instead of re-reading the YAML file.
-    Only read from monkeybot.yaml — not from environment variables.
-    """
     if config is not None:
         return config.verifier
     _, doc = load_monkeybot_yaml_dict(config_path)
@@ -1911,63 +1790,29 @@ def _bool_config_flag(
     raise ConfigError(f"{label} must be true or false, got {raw!r}")
 
 
-def _transcript_enabled_stamp(
-    config_path: str | None,
-) -> tuple[str | None, int | None, int | None]:
-    path = resolve_monkeybot_config_path(config_path)
-    if path is None:
-        return (None, None, None)
-    try:
-        st = path.stat()
-        return (str(path), st.st_mtime_ns, st.st_size)
-    except OSError:
-        return (str(path), None, None)
-
-
-def reset_transcript_enabled_cache_for_tests() -> None:
-    """Drop the YAML-mtime cache so tests see a freshly written config."""
-    global _transcript_enabled_cache
-    _transcript_enabled_cache = None
-
-
 def transcript_enabled_from_config(config_path: str | None = None) -> bool:
-    """Whether session NDJSON capture is on (``runtime.transcript_enabled``).
-
-    Defaults to ``False`` when the key is absent. Only read from monkeybot.yaml —
-    not from environment variables. Cached on the resolved path + mtime so the
-    SSE stream handler and realtime connect do not re-open and merge YAML every
-    turn.
-    """
-    global _warned_legacy_transcript_env, _transcript_enabled_cache
+    global _warned_legacy_transcript_env
     leftover = os.environ.get("MONKEYBOT_TRANSCRIPT_ENABLED", "").strip()
     if leftover and not _warned_legacy_transcript_env:
         _warned_legacy_transcript_env = True
         logger.warning(
             "MONKEYBOT_TRANSCRIPT_ENABLED is ignored — set runtime.transcript_enabled in monkeybot.yaml"
         )
-    stamp = _transcript_enabled_stamp(config_path)
-    if _transcript_enabled_cache is not None and _transcript_enabled_cache[0] == stamp:
-        return _transcript_enabled_cache[1]
+    if config_path is None:
+        cfg = get_config_store().current_or_none()
+        if cfg is not None:
+            return cfg.gateway.transcript_enabled
     _, doc = load_monkeybot_yaml_dict(config_path)
-    value = _bool_config_flag(
+    return _bool_config_flag(
         doc,
         "runtime",
         "transcript_enabled",
         default=False,
         label="runtime.transcript_enabled",
     )
-    _transcript_enabled_cache = (stamp, value)
-    return value
 
 
 def ollama_options_from_config(config_path: str | None = None) -> tuple[str | None, int | None]:
-    """``model.keep_alive`` and ``model.num_ctx`` from monkeybot.yaml only (not env).
-
-    ``keep_alive`` is ``None`` when absent (provider default ``24h``). Present
-    values are stripped strings (including ``"0"`` or empty to omit the request
-    field). ``num_ctx`` is ``None`` when absent and must be a positive int when
-    set. Never mapped from ``model.context_window``.
-    """
     _, doc = load_monkeybot_yaml_dict(config_path)
     model = doc.get("model")
     if not isinstance(model, dict):
@@ -1995,11 +1840,6 @@ def ollama_options_from_config(config_path: str | None = None) -> tuple[str | No
 
 
 def auto_schema_enabled_from_config(config_path: str | None = None) -> bool:
-    """Whether storage backends should apply DDL on ``open()`` (``paths.auto_schema``).
-
-    Defaults to ``True`` when the key is absent. Only read from monkeybot.yaml —
-    not from environment variables.
-    """
     _, doc = load_monkeybot_yaml_dict(config_path)
     paths = doc.get("paths")
     if not isinstance(paths, dict):
@@ -2013,12 +1853,6 @@ def auto_schema_enabled_from_config(config_path: str | None = None) -> bool:
 
 
 def vertex_google_search_enabled_from_config(config_path: str | None = None) -> bool:
-    """Whether the main agent enables Gemini's native ``google_search`` grounding tool.
-
-    Read from ``web_search.vertex_google_search`` in monkeybot.yaml. Additive to, and
-    independent of, ``web_search.backend`` (the harness's pluggable DuckDuckGo/Tavily/
-    Firecrawl custom tool). Defaults to ``False`` when absent. Config-file only.
-    """
     _, doc = load_monkeybot_yaml_dict(config_path)
     return _bool_config_flag(
         doc,
@@ -2030,9 +1864,4 @@ def vertex_google_search_enabled_from_config(config_path: str | None = None) -> 
 
 
 def subagent_vertex_google_search_from_config(config_path: str | None = None) -> bool:
-    """Whether subagent runs enable Gemini's native ``google_search`` grounding tool.
-
-    Read from ``subagents.vertex_google_search`` in monkeybot.yaml. Defaults to ``False``
-    when absent. Config-file only — not exposed via environment variables.
-    """
     return get_subagent_settings(config_path).vertex_google_search

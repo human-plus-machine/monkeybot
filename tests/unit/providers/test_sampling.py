@@ -1,5 +1,3 @@
-"""Unified model sampling configuration across providers."""
-
 from __future__ import annotations
 
 import sys
@@ -383,9 +381,9 @@ async def test_openai_retries_then_omits_rejected_effort(monkeypatch: pytest.Mon
         yield TextDelta(text="ok")
 
     async def fake_messages(
-        _messages: list[Message], *, hints: object = None
+        _messages: list[Message], *, hints: object = None, supports_vision: bool = True
     ) -> tuple[None, list[dict[str, str]]]:
-        del hints
+        del hints, supports_vision
         return None, [{"role": "user", "content": "hi"}]
 
     fake_openai = ModuleType("openai")
@@ -429,9 +427,9 @@ async def test_openai_retries_then_omits_rejected_prompt_cache_key(
         yield TextDelta(text="ok")
 
     async def fake_messages(
-        _messages: list[Message], *, hints: object = None
+        _messages: list[Message], *, hints: object = None, supports_vision: bool = True
     ) -> tuple[None, list[dict[str, str]]]:
-        del hints
+        del hints, supports_vision
         return None, [{"role": "user", "content": "hi"}]
 
     fake_openai = ModuleType("openai")
@@ -578,7 +576,6 @@ def test_normalize_reasoning_effort_maps_off_words_and_yaml_false() -> None:
 def test_normalize_reasoning_effort_yaml_true_uses_provider_default() -> None:
     from monkeybot.providers.sampling import normalize_reasoning_effort
 
-    # Unquoted YAML ``on`` / ``yes`` load as True and reach the env as "true".
     assert normalize_reasoning_effort(True) is None
     assert normalize_reasoning_effort("true") is None
 
@@ -591,7 +588,6 @@ def test_blames_sampling_param_unquoted_unrecognized_argument() -> None:
     assert not blames_sampling_param(msg, "temperature")
 
 
-# Real OpenAI 400 body shape: ``'type': 'invalid_request_error'`` is always present.
 _OPENAI_400 = (
     "Error code: 400 - {{'error': {{'message': {message!r}, "
     "'type': 'invalid_request_error', 'param': None, 'code': None}}}}"

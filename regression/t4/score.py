@@ -1,5 +1,3 @@
-"""deepeval scoring + optional Langfuse score push."""
-
 from __future__ import annotations
 
 import logging
@@ -15,7 +13,6 @@ _log = logging.getLogger(__name__)
 
 EVAL_ROOT = Path(__file__).resolve().parent
 
-# Scenario YAML metric names → deepeval.metrics class names (ConversationalTestCase).
 _METRIC_CLASS_ALIASES: dict[str, str] = {
     "response_relevancy": "TurnRelevancyMetric",
     "conversation_relevancy": "TurnRelevancyMetric",
@@ -28,7 +25,6 @@ _METRIC_CLASS_ALIASES: dict[str, str] = {
 
 
 def _read_agent_model_config() -> tuple[str, str]:
-    """Agent model provider/name from monkeybot.yaml (YAML-only)."""
     config_path = os.environ.get("MONKEYBOT_AGENT_CONFIG", "/config/monkeybot.yaml")
     try:
         with open(config_path, encoding="utf-8") as f:
@@ -55,8 +51,6 @@ def _load_eval_config() -> dict[str, Any]:
 
 
 def resolve_judge_provider_model() -> tuple[str, str]:
-    """Judge provider/model precedence: ``JUDGE_PROVIDER``/``JUDGE_MODEL`` env (CI pin) >
-    ``eval_config.yaml`` > the agent's own model config (local default)."""
     if os.environ.get("JUDGE_PROVIDER"):
         return os.environ["JUDGE_PROVIDER"].strip().lower(), os.environ.get(
             "JUDGE_MODEL", ""
@@ -68,12 +62,6 @@ def resolve_judge_provider_model() -> tuple[str, str]:
 
 
 def _build_judge_model() -> Any | None:
-    """Return a deepeval judge model, or ``None`` to use deepeval defaults.
-
-    The gateway uses monkeybot's provider stack; scoring uses deepeval's ``GeminiModel`` /
-    etc., which require their own deps (``google-genai`` for Gemini judges — included in
-    the root ``evals`` extra).
-    """
     provider, model = resolve_judge_provider_model()
 
     if not model:
@@ -83,12 +71,11 @@ def _build_judge_model() -> Any | None:
         return None
 
     try:
-        from deepeval.models import AnthropicModel, GeminiModel, GPTModel
+        from deepeval.models import AnthropicModel, GeminiModel, OpenAIModel
     except ImportError as exc:
         _log.warning("deepeval models unavailable: %s", exc)
         return None
 
-    # monkeybot YAML may use ``vertex`` / ``gemini`` aliases or canonical ``google_vertexai``.
     if provider in ("vertex", "gemini", "google", "google_vertexai", "google-vertexai"):
         project = (
             os.environ.get("GOOGLE_CLOUD_PROJECT")
@@ -96,39 +83,21 @@ def _build_judge_model() -> Any | None:
             or os.environ.get("GCP_PROJECT_ID")
         ) or None
         location = os.environ.get("VERTEX_AI_LOCATION") or "us-central1"
-        # deepeval GeminiModel only knows a fixed set of model names; preview / custom names
-        # fall back to the default-capability bucket which is fine for scoring.  Force a known
-        # flash model for the judge — the agent model and scoring model are independent.
-        judge_model = (
-            model
-            if model
-            in (
-                "gemini-2.5-flash",
-                "gemini-2.5-pro",
-                "gemini-2.0-flash",
-                "gemini-2.0-flash-lite",
-                "gemini-1.5-pro",
-                "gemini-1.5-flash",
-            )
-            else "gemini-2.5-flash"
-        )
         _log.info(
             "Building GeminiModel judge: model=%s project=%s location=%s vertexai=%s",
-            judge_model,
+            model,
             project,
             location,
             bool(project),
         )
         return GeminiModel(
-            model=judge_model,
+            model=model,
             project=project,
             location=location if project else None,
         )
     if provider in ("openai", "azure", "azure_openai"):
-        return GPTModel(model=model)
+        return OpenAIModel(model=model)
     if provider in ("nvidia", "nim"):
-        # build.nvidia.com models via NVIDIA's OpenAI-compatible endpoint — same
-        # NVIDIA_API_KEY and base URL the monkeybot nvidia provider uses.
         api_key = (os.environ.get("NVIDIA_API_KEY") or "").strip()
         if not api_key:
             _log.warning("JUDGE_PROVIDER=nvidia requires NVIDIA_API_KEY; skipping judge")
@@ -136,13 +105,13 @@ def _build_judge_model() -> Any | None:
         base_url = (
             os.environ.get("NVIDIA_BASE_URL") or "https://integrate.api.nvidia.com/v1"
         ).rstrip("/")
-        return GPTModel(model=model, api_key=api_key, base_url=base_url, temperature=0)
+        return OpenAIModel(model=model, api_key=api_key, base_url=base_url, temperature=0)
     if provider in ("ollama-cloud", "ollama_cloud"):
         api_key = (os.environ.get("OLLAMA_API_KEY") or "").strip()
         if not api_key:
             _log.warning("JUDGE_PROVIDER=ollama-cloud requires OLLAMA_API_KEY; skipping judge")
             return None
-        return GPTModel(
+        return OpenAIModel(
             model=model,
             api_key=api_key,
             base_url="https://ollama.com/v1",
@@ -253,13 +222,6 @@ _JUDGE_DISABLED_PROVIDERS = frozenset({"fake", "mock", "none", "disabled"})
 
 
 def judge_expected(scenario: Scenario) -> bool:
-    """True when this scenario's assertions imply judge scores should come back.
-
-    False for an explicitly empty ``metrics: []`` or a disabled judge provider — the two
-    *intentional* skip paths ``score_scenario`` also checks below. Callers use this to
-    tell "no judge configured on purpose" apart from "judge call flaked and produced
-    nothing", which should count as a failure rather than a silent pass.
-    """
     assertions = scenario.assertions or {}
     metric_names = assertions.get("metrics", ["turn_relevancy"])
     if isinstance(metric_names, str):
@@ -274,13 +236,6 @@ def score_scenario(
     scenario: Scenario,
     turns: list[TurnResult],
 ) -> tuple[dict[str, float], list[dict[str, Any]], float | None]:
-    """Run deepeval metrics; returns ``(aggregate_scores, score_details, pass_rate)``.
-
-    ``metrics: []`` (explicitly empty, distinct from an absent key) or a disabled judge
-    provider (``JUDGE_PROVIDER=fake`` etc.) both skip deepeval entirely — no network,
-    no credentials needed — so the local/offline loop (requirement + cap assertions only)
-    works without a judge configured.
-    """
     if not judge_expected(scenario):
         return {}, [], None
 
@@ -333,7 +288,6 @@ def push_langfuse_scores(
     scores: dict[str, float],
     pass_rate: float | None,
 ) -> None:
-    """Push aggregate scores to Langfuse using the last turn's ``trace_id`` if present."""
     host = os.environ.get("LANGFUSE_HOST") or os.environ.get("LANGFUSE_BASE_URL")
     public_key = os.environ.get("LANGFUSE_PUBLIC_KEY")
     secret_key = os.environ.get("LANGFUSE_SECRET_KEY")

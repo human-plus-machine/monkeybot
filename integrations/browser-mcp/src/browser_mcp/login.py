@@ -1,9 +1,8 @@
-"""Sealed in-app login over the local CDP HTTP bridge."""
-
 from __future__ import annotations
 
 import json
 import logging
+import os
 import urllib.error
 import urllib.request
 from typing import Any
@@ -34,7 +33,6 @@ _LOGIN_PUBLIC_ERRORS = frozenset(
 )
 _LOGIN_PUBLIC_MFA_VALUES = frozenset({"none", "completed", "needed"})
 _LOGIN_PUBLIC_MODE_VALUES = frozenset({"keystroke", "network", "passkey"})
-# Phase 4.4 — UNVERIFIED against a live browser; see docs/credential-broker.md.
 _PASSKEY_PUBLIC_ERRORS = frozenset(
     {
         "in-app browser is not available",
@@ -52,11 +50,7 @@ _PASSKEY_PUBLIC_ERRORS = frozenset(
         "login failed",
     }
 )
-# Passing ProxyHandler({}) makes urllib skip its default env-based proxy
-# handler. The empty handler itself is then dropped (no *_open methods),
-# so loopback requests never honor HTTP_PROXY.
 _LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-# 150s covers the bridge's 120s "ask" approval window plus normal login time.
 _LOGIN_TIMEOUT_S = 150
 
 
@@ -79,7 +73,6 @@ def _in_app_http_origin(url: str) -> str | None:
 
 
 def _in_app_http_and_token() -> tuple[str | None, str | None]:
-    """HTTP origin + bearer token for the published in-app CDP bridge only."""
     in_app_cdp._apply_in_app_cdp_url()
     file_url = in_app_cdp._read_in_app_cdp_file()
     if not file_url:
@@ -92,21 +85,12 @@ def _in_app_http_and_token() -> tuple[str | None, str | None]:
 
 
 def _public_login_result(body: dict[str, Any]) -> dict[str, Any]:
-    """Copy only the non-secret fields out of the bridge response.
-
-    Built by allowlist rather than by stripping keys, so a future bridge field
-    cannot introduce a credential leak here.
-    """
     error = body.get("error")
     origin = body.get("origin")
     result: dict[str, Any] = {
         "ok": bool(body.get("ok")),
         "loggedIn": bool(body.get("loggedIn")),
     }
-    # The origin the bridge actually acted on. The agent cannot otherwise tell:
-    # the bridge logs in to the tab the *user* has focused, while harness tool
-    # calls address tabs by CDP session, so browser_switch_tab (or the user
-    # clicking another tab) makes the two diverge.
     if isinstance(origin, str) and origin:
         result["origin"] = origin
     mfa = body.get("mfa")
@@ -122,7 +106,6 @@ def _public_login_result(body: dict[str, Any]) -> dict[str, Any]:
 
 
 def _public_passkey_result(body: dict[str, Any]) -> dict[str, Any]:
-    """Same allowlist discipline as `_public_login_result`, for `/json/passkey`."""
     error = body.get("error")
     origin = body.get("origin")
     result: dict[str, Any] = {
@@ -182,9 +165,6 @@ def _sealed_login(username: str | None, expected_origin: str | None) -> dict[str
         return {"ok": False, "loggedIn": False, "error": "unexpected login response"}
     result = _public_login_result(body)
     if expected_origin and "origin" not in result:
-        # A Spaces build older than expectedOrigin support ignores it and echoes
-        # no origin, so the login it just performed is unverifiable. Report that
-        # rather than letting the agent treat an unchecked login as confirmed.
         result = {
             "ok": False,
             "loggedIn": result["loggedIn"],
@@ -193,13 +173,22 @@ def _sealed_login(username: str | None, expected_origin: str | None) -> dict[str
     return result
 
 
-def _sealed_passkey(expected_origin: str | None) -> dict[str, Any]:
-    """Passkey sign-in over `/json/passkey`.
+def passkey_enabled() -> bool:
+    return os.environ.get("BROWSER_MCP_PASSKEY_ENABLED", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
 
-    Phase 4.4 — UNVERIFIED against a live browser: the WebAuthn CDP calls
-    the bridge makes for this have not been exercised against a real
-    Electron instance. See docs/credential-broker.md before relying on it.
-    """
+
+def _sealed_passkey(expected_origin: str | None) -> dict[str, Any]:
+    if not passkey_enabled():
+        return {
+            "ok": False,
+            "loggedIn": False,
+            "error": "passkey login is disabled; set BROWSER_MCP_PASSKEY_ENABLED=1 to enable",
+        }
     if chat_context.active().bound_cdp == "agentcore":
         return {"ok": False, "loggedIn": False, "error": "in-app browser is not available"}
     http, token = _in_app_http_and_token()

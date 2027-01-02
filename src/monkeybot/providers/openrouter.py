@@ -1,24 +1,3 @@
-"""OpenRouter provider via the OpenAI-compatible Chat Completions API.
-
-Routes to hundreds of models from one key — see https://openrouter.ai/models.
-Same OpenAI-compat wire format as NVIDIA/HuggingFace/Ollama.
-
-Configuration (environment variables or ``monkeybot.yaml``):
-
-- ``OPENROUTER_API_KEY`` (**required**) — get one at https://openrouter.ai/keys;
-  starts with ``sk-or-``
-- ``OPENROUTER_BASE_URL`` — OpenAI-compat base host (default:
-  ``https://openrouter.ai/api/v1``)
-- ``model.name`` — model id passed to the API (e.g. ``anthropic/claude-sonnet-4.5``)
-- ``model.temperature`` — sampling temperature (default: ``0.7``; YAML-only)
-- ``model.max_tokens`` — max output tokens (default: ``60000``; YAML-only)
-
-Install the required extra::
-
-    uv sync --extra openrouter
-    # or: pip install "monkeybot[openrouter]"
-"""
-
 from __future__ import annotations
 
 import os
@@ -31,6 +10,7 @@ from monkeybot.core.llm.provider import (
 )
 from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.providers._openai_compat import (
+    configured_max_concurrency,
     count_input_tokens_tiktoken,
     stream_chat_completions_with_tool_fallback,
     warm_openai_compat_connection,
@@ -42,11 +22,6 @@ _DEFAULT_BASE_URL = "https://openrouter.ai/api/v1"
 
 
 class OpenRouterProvider:
-    """OpenRouter-hosted models via the OpenAI-compatible endpoint.
-
-    Requires ``monkeybot[openrouter]`` (``openai`` + ``tiktoken``) and ``OPENROUTER_API_KEY``.
-    """
-
     @property
     def name(self) -> str:
         return "openrouter"
@@ -88,8 +63,6 @@ class OpenRouterProvider:
         thinking_budget: int | None = None,
         hints: ProviderCallHints | None = None,
     ) -> int:
-        # ponytail: tiktoken estimate, models here aren't all GPT — swap for
-        # OpenRouter's /api/v1/chat/completions usage echo if the drift matters.
         return await count_input_tokens_tiktoken(
             messages,
             tools,
@@ -101,7 +74,6 @@ class OpenRouterProvider:
         )
 
     async def warm_connection(self) -> None:
-        """Open the cached client's socket with a models list, not a completion."""
         await warm_openai_compat_connection(
             base_url=self._base_url,
             api_key=self._api_key,
@@ -129,6 +101,7 @@ class OpenRouterProvider:
             max_tokens=self._max_tokens,
             reasoning_effort=self._reasoning_effort,
             max_request_bytes=configured_request_byte_budget(provider=self.name),
+            max_concurrency=configured_max_concurrency(),
             hints=hints,
         ):
             yield event

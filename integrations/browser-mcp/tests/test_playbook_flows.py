@@ -1,5 +1,3 @@
-"""Unit tests for executable playbook flows (parse, params, run)."""
-
 from __future__ import annotations
 
 import json

@@ -1,5 +1,3 @@
-"""Tests for fuzzy replace_in_file and delete_file."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -24,7 +22,6 @@ def test_replace_exact(tmp_path: Path) -> None:
 def test_replace_line_trimmed_fuzzy(tmp_path: Path) -> None:
     ws = WorkspaceFileService(tmp_path)
     (tmp_path / "f.py").write_text("def foo():\n    return 1\n", encoding="utf-8")
-    # Caller has wrong indentation on the return line.
     out = ws.replace_in_file("f.py", "def foo():\nreturn 1", "def foo():\n    return 2")
     assert out["ok"]
     assert out["match_mode"] in ("line_trimmed", "indentation_flexible", "whitespace_normalized")
@@ -33,7 +30,6 @@ def test_replace_line_trimmed_fuzzy(tmp_path: Path) -> None:
 
 def test_replace_unicode_normalized_fuzzy(tmp_path: Path) -> None:
     ws = WorkspaceFileService(tmp_path)
-    # File has curly quotes; caller uses ASCII.
     (tmp_path / "f.txt").write_text("say \u201chello\u201d\n", encoding="utf-8")
     out = ws.replace_in_file("f.txt", 'say "hello"', 'say "hi"')
     assert out["ok"]
@@ -55,8 +51,6 @@ def test_replace_disproportionate_rejected(tmp_path: Path) -> None:
     ws = WorkspaceFileService(tmp_path)
     big = "line0\n" + "\n".join(f"body{i}" for i in range(20)) + "\nlineZ\n"
     (tmp_path / "f.txt").write_text(big, encoding="utf-8")
-    # Anchors match first/last but middle is huge vs old_string — should not match via
-    # line-trimmed block of only two lines; missing exact → not found.
     with pytest.raises(WorkspaceError, match="not found"):
         ws.replace_in_file("f.txt", "line0\nMISSING\nlineZ", "x")
 

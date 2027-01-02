@@ -1,5 +1,3 @@
-"""Coding-mode project instructions and repo overview."""
-
 from __future__ import annotations
 
 import asyncio
@@ -63,7 +61,7 @@ def test_instructions_nested_default_and_missing(tmp_path: Path) -> None:
     (tmp_path / ".monkeybot").mkdir()
     (tmp_path / ".monkeybot" / "AGENTS.md").write_text("nested\n", encoding="utf-8")
     assert "nested" in load_project_instructions(tmp_path)
-    (tmp_path / "AGENTS.md").write_text("   \n", encoding="utf-8")  # blank file is skipped
+    (tmp_path / "AGENTS.md").write_text("   \n", encoding="utf-8")
     assert "nested" in load_project_instructions(tmp_path)
 
 
@@ -96,7 +94,6 @@ def test_instructions_symlink_loop_does_not_fail_the_load(tmp_path: Path) -> Non
 
 
 def test_instructions_byte_window_keeps_the_file_instead_of_skipping(tmp_path: Path) -> None:
-    # A leading pad past the read window used to strip to empty and fall through.
     pad = " " * (MAX_INSTRUCTIONS_CHARS * 4 + 10)
     (tmp_path / "AGENTS.md").write_text(pad + "IMPORTANT RULE\n", encoding="utf-8")
     (tmp_path / "CLAUDE.md").write_text("should not win\n", encoding="utf-8")
@@ -133,7 +130,6 @@ def test_repo_overview_is_deterministic_and_skips_noise(tmp_path: Path) -> None:
     assert "README.md" in lines and "pyproject.toml" in lines
     for hidden in ("node_modules/", ".git/", "build/", "scratch.py", "notes.txt"):
         assert hidden not in lines
-    # An ordinary new source file must not rewrite the (cached) prompt prefix.
     (tmp_path / "scratch2.py").write_text("", encoding="utf-8")
     (tmp_path / "src" / "pkg_a" / "mod.py").write_text("", encoding="utf-8")
     assert repo_overview(tmp_path) == first
@@ -219,7 +215,6 @@ def test_instructions_skip_a_path_through_an_escaping_directory_symlink(tmp_path
 def test_suggested_test_commands_match_a_default_verify_pattern(
     tmp_path: Path, files: dict[str, str]
 ) -> None:
-    """The overview's suggested command has to be one the verification gate accepts."""
     patterns = [re.compile(pattern) for pattern in DEFAULT_VERIFY_COMMANDS]
     for name, body in files.items():
         (tmp_path / name).write_text(body, encoding="utf-8")
@@ -344,7 +339,6 @@ def test_changed_instructions_open_a_new_epoch_but_volatile_noise_does_not() -> 
 
 
 def _git(repo: Path, *args: str) -> None:
-    """Run git in ``repo``. Ambient ``GIT_DIR`` (pre-commit) must not retarget ``-C``."""
     subprocess.run(
         ["git", "-C", str(repo), "-c", "user.email=t@t", "-c", "user.name=t", *args],
         check=True,
@@ -372,7 +366,7 @@ def test_format_git_status_variants() -> None:
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
 @pytest.mark.asyncio
 async def test_git_status_note_on_a_real_repo(tmp_path: Path) -> None:
-    assert await git_status_note(tmp_path) is None  # not a repo yet
+    assert await git_status_note(tmp_path) is None
     _git(tmp_path, "init", "-q", "-b", "main")
     (tmp_path / "a.py").write_text("1\n", encoding="utf-8")
     _git(tmp_path, "add", "a.py")
@@ -388,7 +382,6 @@ async def test_git_status_note_on_a_real_repo(tmp_path: Path) -> None:
 async def test_git_status_note_uses_the_workspace_when_git_dir_is_set(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ambient ``GIT_DIR`` (pre-commit, direnv) must not retarget ``-C workspace``."""
 
     other = tmp_path / "other"
     workspace = tmp_path / "workspace"
@@ -428,6 +421,39 @@ async def test_git_status_note_gives_up_when_git_is_slow(
     started = asyncio.get_running_loop().time()
     assert await git_status_note(tmp_path, timeout_s=0.2) is None
     assert asyncio.get_running_loop().time() - started < 2
+
+
+@pytest.mark.asyncio
+async def test_git_status_note_kills_grandchild_holding_stdout_on_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import signal
+
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    pid_file = tmp_path / "grandchild.pid"
+    script = fake / "git"
+    script.write_text(
+        f"#!/bin/sh\n(sleep 30) &\necho $! > {pid_file}\nwait\n",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    started = asyncio.get_running_loop().time()
+    assert await git_status_note(tmp_path, timeout_s=0.2) is None
+    assert asyncio.get_running_loop().time() - started < 2
+    if pid_file.exists():
+        pid = int(pid_file.read_text(encoding="utf-8").strip())
+        for _ in range(20):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            await asyncio.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            pytest.fail(f"grandchild {pid} survived git_status_note timeout")
 
 
 @pytest.mark.asyncio

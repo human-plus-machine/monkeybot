@@ -1,11 +1,3 @@
-"""Read replay-grade session transcripts into a resolved digest.
-
-Writers stub repeated bytes (``text_seq``, ``result_seq``, ``schema_seq``,
-``content_seq``, ``base_seq`` + ``diff``). This module expands those pointers
-and renders one condensed timeline per user turn, with struggle signals a
-retro can rank without hand-resolving the NDJSON.
-"""
-
 from __future__ import annotations
 
 import json
@@ -27,7 +19,6 @@ logger = logging.getLogger(__name__)
 
 SLOW_TOOL_MS = 10_000
 _TASK_TOOL = "task"
-_CHILD_ID_RE = re.compile(r'"child_thread_id"\s*:\s*"((?:[^"\\]|\\.)*)"')
 _EXCERPT_USER = 500
 _EXCERPT_ARGS = 180
 _EXCERPT_FINAL = 400
@@ -36,7 +27,6 @@ _HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 
 def load_records(path: Path) -> list[dict[str, Any]]:
-    """Load NDJSON records, skipping blank and corrupt lines."""
     if not path.is_file():
         return []
     records: list[dict[str, Any]] = []
@@ -60,15 +50,6 @@ def load_records(path: Path) -> list[dict[str, Any]]:
 
 
 def apply_unified_diff(base: str, diff_lines: list[str]) -> str:
-    """Apply a headerless unified diff produced by the transcript writer.
-
-    Splits on ``\\n``, matching :func:`monkeybot.core.persistence.transcript._text_diff`.
-
-    Raises:
-        ValueError: A hunk's body does not match its ``@@`` line counts. Writers
-            before the header-slice fix dropped body lines starting with ``--`` /
-            ``++``, so those diffs cannot be rebuilt.
-    """
     base_lines = base.split("\n")
     out: list[str] = []
     index = 0
@@ -82,7 +63,6 @@ def apply_unified_diff(base: str, diff_lines: list[str]) -> str:
         old_start = int(match.group(1))
         old_len = int(match.group(2)) if match.group(2) is not None else 1
         new_len = int(match.group(4)) if match.group(4) is not None else 1
-        # An empty old range names the line *before* the insertion point.
         target = old_start if old_len == 0 else old_start - 1
         target = max(target, index)
         out.extend(base_lines[index:target])
@@ -128,7 +108,6 @@ def _by_seq(records: list[dict[str, Any]]) -> dict[int, dict[str, Any]]:
 
 
 def _resolve_text_anchors(records: list[dict[str, Any]], by_seq: dict[int, dict[str, Any]]) -> None:
-    """Expand ``base_seq`` / ``diff`` onto ``text``. Diffs never chain."""
     for record in records:
         base_seq = record.get("base_seq")
         if not isinstance(base_seq, int):
@@ -180,12 +159,6 @@ def _text_at(by_seq: dict[int, dict[str, Any]], seq: object) -> str | None:
 
 
 def _resolve_context_tail(record: dict[str, Any], by_seq: dict[int, dict[str, Any]]) -> None:
-    """Expand ``context_tail_seq`` once earlier records have their own text.
-
-    The cited record is either an event with ``text`` or an earlier provider
-    request that stored ``context_tail`` in full. Resolved in file order, so a
-    pointer to a pointer has already been expanded.
-    """
     seq = record.get("context_tail_seq")
     if not isinstance(seq, int) or isinstance(record.get("context_tail"), str):
         return
@@ -241,7 +214,6 @@ def _resolve_blocks(content: object, by_seq: dict[int, dict[str, Any]]) -> None:
 
 
 def resolve_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Return a copy of ``records`` with stub pointers expanded to real bytes."""
     resolved = [_copy_record(record) for record in records]
     by_seq = _by_seq(resolved)
     _resolve_text_anchors(resolved, by_seq)
@@ -354,7 +326,6 @@ class StruggleSignals:
     repeated_calls: list[RepeatedCall] = field(default_factory=list)
 
     def score(self) -> int:
-        """How hard the session looked. Higher means more worth a retro."""
         return (
             sum(self.tool_errors.values())
             + sum(self.interventions.values())
@@ -369,8 +340,6 @@ class StruggleSignals:
 
 @dataclass
 class UnlinkedSubagent:
-    """A child transcript under ``subagents/`` that no parent turn points at."""
-
     dir_name: str
     digest: SessionDigest
 
@@ -385,7 +354,6 @@ class SessionDigest:
 
 
 def merge_signals(left: StruggleSignals, right: StruggleSignals) -> StruggleSignals:
-    """Add ``right`` into a copy of ``left`` (child runs roll into the parent)."""
     errors = dict(left.tool_errors)
     for key, count in right.tool_errors.items():
         errors[key] = errors.get(key, 0) + count
@@ -417,11 +385,6 @@ def _result_failed(result: dict[str, Any]) -> bool:
 
 
 def signals_from_records(records: list[dict[str, Any]]) -> StruggleSignals:
-    """Struggle counts from one file. Does not expand stubs.
-
-    Repeated calls are identical tool + args within one user turn. Calls rejected
-    right after a ``truncated_batch`` intervention count once, as that intervention.
-    """
     signals = StruggleSignals()
     groups: dict[tuple[int, str, str], list[int]] = {}
     turn = 0
@@ -491,7 +454,6 @@ def _last_manifest(records: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _note_context_tail(builder: _TurnBuilder, record: dict[str, Any], *, full: bool) -> None:
-    """One digest line per provider call that carried a live context tail."""
     tail = record.get("context_tail")
     if not isinstance(tail, str) or not tail.strip():
         return
@@ -597,36 +559,30 @@ def _child_digest(
 def _task_child(
     started: dict[str, Any] | None, result: dict[str, Any]
 ) -> tuple[str, str | None] | None:
-    """``(child_thread_id, subagent_type)`` named by a ``task`` tool result.
-
-    A queued run returns its body as the tool ``error``, with the ids under ``details``.
-    """
     name = started.get("tool") if started is not None else result.get("tool")
+    if name != _TASK_TOOL:
+        return None
+    top_child = result.get("child_thread_id")
+    if isinstance(top_child, str) and top_child:
+        top_sub_type = result.get("subagent_type")
+        return top_child, top_sub_type if isinstance(top_sub_type, str) else None
     raw = result.get("result") or result.get("error")
-    if name != _TASK_TOOL or not isinstance(raw, str) or not raw:
+    if not isinstance(raw, str) or not raw:
         return None
     try:
         payload = json.loads(raw)
     except ValueError:
-        payload = None
-    if isinstance(payload, dict):
-        details = payload.get("details")
-        if "child_thread_id" not in payload and isinstance(details, dict):
-            payload = details
-        child = payload.get("child_thread_id")
-        sub_type = payload.get("subagent_type")
-        if not isinstance(child, str) or not child:
-            return None
-        return child, sub_type if isinstance(sub_type, str) else None
-    # A clipped result no longer parses; the id may still be present.
-    match = _CHILD_ID_RE.search(raw)
-    if match is None:
         return None
-    try:
-        child = json.loads(f'"{match.group(1)}"')
-    except ValueError:
+    if not isinstance(payload, dict):
         return None
-    return (child, None) if isinstance(child, str) and child else None
+    details = payload.get("details")
+    if "child_thread_id" not in payload and isinstance(details, dict):
+        payload = details
+    child = payload.get("child_thread_id")
+    sub_type = payload.get("subagent_type")
+    if not isinstance(child, str) or not child:
+        return None
+    return child, sub_type if isinstance(sub_type, str) else None
 
 
 def _add_subagent(
@@ -819,11 +775,6 @@ def _collect_child_signals(
 
 
 def build_digest(session_dir: Path, *, full: bool = False) -> SessionDigest:
-    """Resolved per-turn digest for one session directory, including child runs.
-
-    Children attach to the ``task`` call that started them. Any other transcript
-    under ``subagents/`` is listed as unlinked, so the score matches ``trace list``.
-    """
     path = session_dir / TRANSCRIPT_FILENAME
     records = resolve_records(load_records(path))
     linked: set[str] = set()
@@ -844,7 +795,6 @@ def build_digest(session_dir: Path, *, full: bool = False) -> SessionDigest:
 
 
 def iter_session_dirs(transcripts_root: Path) -> list[Path]:
-    """Session folders under ``.monkeybot/transcripts``, newest first."""
     if not transcripts_root.is_dir():
         return []
     dirs = [
@@ -856,7 +806,6 @@ def iter_session_dirs(transcripts_root: Path) -> list[Path]:
 
 
 def scan_session_signals(session_dir: Path) -> StruggleSignals:
-    """Signals for ``trace list``, including nested subagent transcripts."""
     signals = signals_from_records(load_records(session_dir / TRANSCRIPT_FILENAME))
     for child in _child_dirs(session_dir):
         signals = merge_signals(signals, scan_session_signals(child))
@@ -864,7 +813,6 @@ def scan_session_signals(session_dir: Path) -> StruggleSignals:
 
 
 def records_by_seq(session_dir: Path, seqs: Iterable[int]) -> dict[int, dict[str, Any]]:
-    """Resolved records keyed by ``seq``, reading the file once. Absent seqs are omitted."""
     wanted = set(seqs)
     found: dict[int, dict[str, Any]] = {}
     for record in resolve_records(load_records(session_dir / TRANSCRIPT_FILENAME)):
@@ -944,7 +892,6 @@ def _fmt_turns(turns: list[TurnDigest], *, nested: bool) -> list[str]:
 
 
 def render_digest_markdown(digest: SessionDigest, *, max_chars: int = 0) -> str:
-    """Markdown timeline. ``max_chars`` 0 means no cap."""
     manifest = digest.manifest
     session_id = manifest.get("session_id") or Path(digest.session_dir).name
     lines = [f"# Transcript {session_id}", ""]
@@ -986,7 +933,6 @@ def render_digest_markdown(digest: SessionDigest, *, max_chars: int = 0) -> str:
 
 
 def digest_to_json(digest: SessionDigest) -> dict[str, Any]:
-    """JSON-ready digest, including nested subagent timelines."""
     payload = asdict(digest)
     payload["signals"]["score"] = digest.signals.score()
     return payload

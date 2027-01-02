@@ -1,5 +1,3 @@
-"""Hook firing helpers for the agent turn loop."""
-
 from __future__ import annotations
 
 import asyncio
@@ -31,7 +29,6 @@ def _settlement_timeout_s() -> float:
 
 
 async def _drain_hook_settlement(hook_manager: HookManager | None) -> None:
-    """Wait for fire-and-forget hooks before the next provider call / TurnComplete."""
     if hook_manager is None:
         return
     await hook_manager.drain_settlement(timeout_s=_settlement_timeout_s())
@@ -71,7 +68,6 @@ async def _fire_hook(
     provider_error: str | None = None,
     turns_summarized: int | None = None,
 ) -> HookPayload | None:
-    """Construct + fire a payload when ``hook_manager`` is configured; else return ``None``."""
     if hook_manager is None:
         return None
     payload = HookPayload(
@@ -103,7 +99,6 @@ def _apply_before_provider_hook(
     provider_messages: list[Message],
     turn_tools: Sequence[ToolDef],
 ) -> tuple[list[Message], Sequence[ToolDef], bool]:
-    """Return (messages, tools, tools_replaced) after ``BEFORE_PROVIDER_REQUEST``."""
     if payload is None:
         return provider_messages, turn_tools, False
     messages = (
@@ -122,27 +117,7 @@ async def _scan_and_redact_outbound(
     *,
     scanner: SecretScanner | None = None,
 ) -> tuple[list[Message], list[AgentEvent], bool]:
-    """Scans new assistant text / tool results before they reach the provider
-    (credential broker phase 5.3). `delta_messages` must be exactly the
-    messages appended to the provider request since the last call for this
-    turn stream — the caller owns that offset.
-
-    Returns `(possibly-redacted delta, events to yield, should_end_turn)`.
-    `should_end_turn` is true only when `MONKEYBOT_RUN_KIND=routine` (a
-    routine/queue task): interactive chats get a notice but keep running
-    with the secret withheld (phase 5.4's "surface a toast, do not kill the
-    session"); routines fail the turn visibly instead of silently sending a
-    scrubbed message to the provider.
-
-    `MONKEYBOT_RUN_ID` is grant scope, not execution kind — it is set to a
-    gateway session key for interactive chats too, so its mere presence
-    cannot distinguish a routine from a chat.
-    """
     resolved_scanner = scanner or get_scanner()
-    # scan_and_redact -> SecretScanner.scan is synchronous urllib — off the
-    # event loop so one slow /json/scan round trip (up to the 5s timeout,
-    # times however many batches a large turn needs) can't stall the whole
-    # gateway process.
     outcome = await asyncio.to_thread(scan_and_redact, delta_messages, scanner=resolved_scanner)
     if not outcome.hits:
         return delta_messages, [], False

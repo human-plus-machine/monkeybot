@@ -1,18 +1,9 @@
-"""Decide whether a failed model call is retried, resumed, or given up.
-
-A call is safe to send again when it failed for a transient reason and no
-assistant text from it reached the client. Text the client already has cannot
-be withdrawn, so that attempt is kept and the next inner turn continues it.
-Anything else ends the turn the way a provider error always has.
-"""
-
 from __future__ import annotations
 
 import importlib
 import logging
 import random
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -27,9 +18,6 @@ _log = logging.getLogger("monkeybot.core.runtime.provider_retry")
 FailureKind = Literal["rate_limit", "server", "connection", "stall", "fatal"]
 Recovery = Literal["retry", "resume", "give_up"]
 
-# Statuses that mean "try the same request again". 429 is a rate limit, 5xx
-# (including Anthropic's 529 overloaded) is a server failure, and the rest are
-# connection-shaped even when the HTTP status is a 4xx.
 _RATE_LIMIT_STATUS = 429
 _CONNECTION_STATUS = frozenset({408, 409, 425})
 _RETRY_AFTER_CAP_S = 60.0
@@ -49,23 +37,11 @@ _KIND_LABEL = {
     "stall": "Provider stalled",
 }
 
-# Tests install a zero-delay policy here. Production leaves it unset and reads
-# model.provider_max_retries. A module global, not a context var: a test that
-# drives the loop through asyncio.run must see the same policy.
-_policy_override: RetryPolicy | None = None
-_IDLE_UNSET = object()
-_idle_override: object = _IDLE_UNSET
 _sdk_connection_types: tuple[type[BaseException], ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class Failure:
-    """What kind of provider failure this exception is.
-
-    ``retry_after_s`` is the server's requested wait, uncapped. The policy
-    caps it when it chooses a delay.
-    """
-
     kind: FailureKind
     retry_after_s: float | None = None
 
@@ -76,14 +52,6 @@ class Failure:
 
 @dataclass(frozen=True, kw_only=True)
 class RetryPolicy:
-    """How many times one inner call may be sent again, and how long to wait.
-
-    ``max_retries`` counts extra attempts after the first. Zero disables every
-    loop retry, including stalls and resumes. Stalls spend ``stall_retries``
-    because each one already waited out the idle timeout. Resumes, where the
-    client saw text, are capped separately for the whole user request.
-    """
-
     max_retries: int = _DEFAULT_MAX_RETRIES
     stall_retries: int = 1
     max_resumes: int = 2
@@ -93,7 +61,6 @@ class RetryPolicy:
     honor_retry_after: bool = True
 
     def delay_s(self, *, attempt: int, failure: Failure) -> float:
-        """Seconds to wait before extra attempt ``attempt`` (1-based)."""
         if (
             self.honor_retry_after
             and failure.retry_after_s is not None
@@ -109,7 +76,6 @@ class RetryPolicy:
 
 
 def testing_policy() -> RetryPolicy:
-    """The suite's policy: real retry counts, no sleeping."""
     return RetryPolicy(
         max_retries=_DEFAULT_MAX_RETRIES,
         stall_retries=1,
@@ -120,45 +86,15 @@ def testing_policy() -> RetryPolicy:
     )
 
 
-@contextmanager
-def use_retry_policy(policy: RetryPolicy | None) -> Iterator[None]:
-    """Install ``policy`` for the current test. ``None`` reads configuration."""
-    global _policy_override
-    previous = _policy_override
-    _policy_override = policy
-    try:
-        yield
-    finally:
-        _policy_override = previous
-
-
-@contextmanager
-def use_idle_timeout(seconds: float | None) -> Iterator[None]:
-    """Install an idle timeout for the current test. ``None`` disables it."""
-    global _idle_override
-    previous = _idle_override
-    _idle_override = seconds
-    try:
-        yield
-    finally:
-        _idle_override = previous
-
-
-def policy_for(cfg: Any) -> RetryPolicy:
-    """The active policy. A test override wins; otherwise the snapshot does."""
-    if _policy_override is not None:
-        return _policy_override
+def policy_for(cfg: Any, *, override: RetryPolicy | None = None) -> RetryPolicy:
+    if override is not None:
+        return override
     return RetryPolicy(max_retries=_configured_max_retries(cfg))
 
 
-def idle_timeout_s(cfg: Any) -> float | None:
-    """Seconds without a stream event before the call is stalled.
-
-    ``None`` disables the timeout. Zero and negative configuration values
-    disable it too.
-    """
-    if _idle_override is not _IDLE_UNSET:
-        value = None if _idle_override is None else float(_idle_override)  # type: ignore[arg-type]
+def idle_timeout_s(cfg: Any, *, override: float | None = None) -> float | None:
+    if override is not None:
+        value: float | None = float(override)
     else:
         raw = env_value_or_current(cfg, "STREAM_IDLE_TIMEOUT_S", str(int(_DEFAULT_IDLE_TIMEOUT_S)))
         value = _parse_idle(raw)
@@ -176,11 +112,6 @@ def recovery(
     resumes_used: int,
     text_reached_client: bool,
 ) -> Recovery:
-    """Choose what happens to this failed attempt.
-
-    Text the client already saw is resumed, not replayed. A stall spends the
-    stall budget; every other transient failure spends the retry budget.
-    """
     if not failure.transient or policy.max_retries <= 0:
         return "give_up"
     if text_reached_client:
@@ -197,7 +128,6 @@ def recovery(
 
 
 def retry_notice(failure: Failure, *, attempt: int, limit: int, delay_s: float) -> str:
-    """One line for the client while the same request is sent again."""
     label = _KIND_LABEL[failure.kind]
     if delay_s < 0.05:
         when = "now"
@@ -209,12 +139,6 @@ def retry_notice(failure: Failure, *, attempt: int, limit: int, delay_s: float) 
 
 
 def classify(exc: BaseException) -> Failure:
-    """Classify ``exc``, walking ``__cause__``, ``__context__``, and ``.original``.
-
-    The first matching kind wins, in the order stall, rate limit, server,
-    connection. An exception this function does not recognise is fatal, so a
-    bug fails once instead of being sent again.
-    """
     chain = related_exceptions(exc)
     retry_after = _retry_after_s(chain)
     if any(isinstance(item, StreamStalledError) for item in chain):
@@ -259,7 +183,6 @@ def _parse_idle(raw: str) -> float | None:
 
 
 def related_exceptions(exc: BaseException) -> tuple[BaseException, ...]:
-    """``exc`` and the exceptions it wraps, outermost first."""
     seen: set[int] = set()
     ordered: list[BaseException] = []
     stack = [exc]
@@ -357,6 +280,7 @@ def _load_sdk_connection_types() -> tuple[type[BaseException], ...]:
         ("openai", ("APIConnectionError", "APITimeoutError")),
         ("anthropic", ("APIConnectionError", "APITimeoutError")),
         ("httpx", ("TimeoutException", "NetworkError")),
+        ("httpx2", ("TimeoutException", "NetworkError")),
         ("aiohttp", ("ServerTimeoutError", "ClientConnectionError", "ClientPayloadError")),
     ):
         try:

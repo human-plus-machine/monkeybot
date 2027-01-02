@@ -1,5 +1,3 @@
-"""Hook span events on monkeybot.tool (Story 4)."""
-
 from __future__ import annotations
 
 from typing import Any

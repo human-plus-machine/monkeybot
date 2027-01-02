@@ -1,8 +1,3 @@
-"""Shared live-browser fixtures for tests/integration/.
-
-Skipped at the test-module layer unless ``BROWSER_MCP_INTEGRATION=1``.
-"""
-
 from __future__ import annotations
 
 import contextlib

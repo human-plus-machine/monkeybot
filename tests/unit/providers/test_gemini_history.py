@@ -1,10 +1,3 @@
-"""Gemini tool-result media: inline_data parts alongside the functionResponse.
-
-Covers ``gemini.py::_media_parts_from_blocks`` / ``_flatten_tool_response_result``
-as used from ``_messages_to_contents`` for a ``ToolResponse`` carrying an
-``Image`` — previously uncovered.
-"""
-
 from __future__ import annotations
 
 import base64
@@ -15,8 +8,6 @@ from monkeybot.providers.gemini import _messages_to_contents
 
 
 def test_gemini_tool_result_image_ships_as_inline_data_sibling_part() -> None:
-    """An Image tool result must reach the model as a real inline_data part,
-    not be silently dropped (the doc's claimed behavior — verified false)."""
     rest = [
         Message(
             role="user",
@@ -46,7 +37,6 @@ def test_gemini_tool_result_image_ships_as_inline_data_sibling_part() -> None:
 
 
 def test_gemini_tool_result_media_only_result_is_not_empty_string() -> None:
-    """A media-only tool result must not surface as a nameless empty functionResponse."""
     rest = [
         Message(
             role="user",

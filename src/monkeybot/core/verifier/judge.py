@@ -1,5 +1,3 @@
-"""Off-loop judge worker. The hook only enqueues; settlement never waits here."""
-
 from __future__ import annotations
 
 import asyncio
@@ -79,8 +77,6 @@ class _JudgeJob:
 
 
 class JudgeWorker:
-    """Per-process worker that calls ``VerifierPort`` and deposits mailbox verdicts."""
-
     def __init__(
         self,
         mailbox: VerdictMailbox,
@@ -105,9 +101,13 @@ class JudgeWorker:
         self._last_turn: OrderedDict[ScopeKey, int] = OrderedDict()
         self._spend: OrderedDict[ScopeKey, int] = OrderedDict()
         self._agent_spend: OrderedDict[ScopeKey, int] = OrderedDict()
+        if config.model and isinstance(port, SignalJudge):
+            logger.warning(
+                "verifier.judge.model is ignored by SignalJudge %s",
+                kv(model=config.model),
+            )
 
     def close(self) -> None:
-        """Cancel in-flight jobs and drop their pending marks without awaiting."""
         self._closed = True
         jobs = dict(self._jobs)
         self._jobs.clear()
@@ -126,12 +126,6 @@ class JudgeWorker:
             await asyncio.gather(*jobs, return_exceptions=True)
 
     async def wait_idle(self) -> int:
-        """Wait for in-flight jobs to finish so a reload can deposit their verdicts.
-
-        Jobs run concurrently up to ``max_in_flight``, so the deadline is waves
-        of one judge slot, capped so a wedged port cannot hold the reload lock.
-        Returns the number of jobs observed at the start of the wait.
-        """
         jobs = [task for task in self._jobs if not task.done()]
         if not jobs:
             return 0
@@ -184,8 +178,6 @@ class JudgeWorker:
                 ),
             )
             return
-        # Count the attempt now, not when the call returns: a slow port would
-        # otherwise let every in-flight turn past both rate limits.
         prev_turn = self._last_turn.get(key, 0)
         self._bump(self._verdicts_this_request, key, 1)
         self._store(self._last_turn, key, evidence.inner_turn)
@@ -211,13 +203,6 @@ class JudgeWorker:
         self._jobs.pop(task, None)
 
     def _supersede_older(self, key: ScopeKey, inner_turn: int, current: asyncio.Task[None]) -> None:
-        """Drop an older in-flight checkpoint so a newer one can land first.
-
-        The scope lock otherwise holds the newer call behind the older provider
-        latency. By the time the older call returned, the turn had closed and
-        both verdicts were discarded. Cancelling the older call lets the newer
-        checkpoint deposit; a late older result is then a stale mailbox drop.
-        """
         for task, job in list(self._jobs.items()):
             if task is current or task.done():
                 continue
@@ -231,11 +216,6 @@ class JudgeWorker:
         return self._sema
 
     def _scope_lock(self, key: ScopeKey) -> asyncio.Lock:
-        """Serialize this scope's jobs so each one sees the spend of the ones before it.
-
-        Holders are refcounted so eviction cannot drop a lock a created-but-not-
-        yet-started job still plans to acquire.
-        """
         lock = self._scope_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
@@ -283,7 +263,6 @@ class JudgeWorker:
         self._queued = max(0, self._queued - 1)
 
     def _bail(self, job: _JudgeJob, *, phase: str) -> bool:
-        """Refund and return True when this job must not call the provider."""
         if not self._closed and not self._spend_limit_reached(job.key, phase=phase):
             return False
         self._refund(job)
@@ -367,7 +346,6 @@ class JudgeWorker:
         )
 
     def _refund(self, job: _JudgeJob) -> None:
-        """Give back the verdict budget charged at enqueue when no verdict landed."""
         if job.refunded or job.deposited:
             return
         job.refunded = True
@@ -395,8 +373,6 @@ class JudgeWorker:
 
 
 class SignalJudge:
-    """Deterministic VerifierPort: map tracker signals to a nudge. Fail-open caller."""
-
     async def verify(self, intent: object, evidence: EvidenceBundle) -> VerifierVerdict:
         del intent
         status, confidence = verdict_status(evidence.signals)
@@ -423,15 +399,6 @@ class _ParsedJudge(TypedDict):
 
 
 def parse_judge_verdict(raw: str) -> _ParsedJudge | None:
-    """Extract a validated judge JSON object, or None if unusable.
-
-    Accepted combinations after normalization:
-    - ``on_track`` → ``severity="none"`` (model severity is ignored)
-    - ``drifting`` / ``stuck`` → ``nudge`` / ``replan`` / ``steer`` / ``block``
-      (missing, invalid, or ``none`` severity becomes ``nudge``)
-
-    Model ``correction`` is discarded. Callers own trusted actuation text.
-    """
     text = raw.strip()
     fenced = _FENCE_RE.search(text)
     if fenced:
@@ -452,7 +419,6 @@ def parse_judge_verdict(raw: str) -> _ParsedJudge | None:
     status = str(payload.get("status") or "").strip()
     if status not in _JUDGE_STATUSES:
         return None
-    # on_track is never actuating: ignore a model that pairs it with nudge/replan/block.
     if status == "on_track":
         severity = "none"
     else:
@@ -475,21 +441,24 @@ def parse_judge_verdict(raw: str) -> _ParsedJudge | None:
 
 
 class ProviderJudge:
-    """One small provider call per tracker emission. Returns None so the worker fails open."""
-
     def __init__(
         self,
         provider: ProviderRef,
         *,
         model: ModelRef,
         timeout_s: float = _JUDGE_TIMEOUT_S,
+        prefer_injected_provider: bool = False,
     ) -> None:
         self._provider = provider
         self._model = model
         self._timeout_s = timeout_s
+        self._prefer_injected_provider = prefer_injected_provider
 
     async def verify(self, intent: object, evidence: EvidenceBundle) -> VerifierVerdict | None:
-        provider = evidence.provider or resolve_live_provider(self._provider)
+        if self._prefer_injected_provider:
+            provider = resolve_live_provider(self._provider) or evidence.provider
+        else:
+            provider = evidence.provider or resolve_live_provider(self._provider)
         model = resolve_live_model(self._model, evidence.model)
         if provider is None or not model:
             logger.warning(

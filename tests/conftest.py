@@ -1,10 +1,6 @@
-"""Shared pytest configuration for the monkeybot test suite."""
-
 from __future__ import annotations
 
-import gc
 import os
-import threading
 from typing import Any
 
 import pytest
@@ -12,7 +8,6 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _default_sandbox_disabled(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Avoid accidental SANDBOX_ENABLED leakage between tests (sandbox tests opt in)."""
     monkeypatch.setenv("SANDBOX_ENABLED", "false")
 
 
@@ -33,7 +28,6 @@ _LAYOUT_ENV_KEYS = (
 
 @pytest.fixture(autouse=True)
 def _isolate_exported_layout_environment() -> None:
-    """Prevent one gateway lifespan from changing a later test's agent layout."""
     before = {key: os.environ.get(key) for key in _LAYOUT_ENV_KEYS}
     yield
     for key, value in before.items():
@@ -46,63 +40,55 @@ def _isolate_exported_layout_environment() -> None:
     reset_runtime_env_state_for_tests()
 
 
-def _stop_leaked_aiosqlite_connections(*, timeout: float = 0.5) -> int:
-    """Force-stop aiosqlite worker threads left open by tests.
-
-    aiosqlite ``Connection`` workers are non-daemon threads blocked on
-    ``SimpleQueue.get()``. An unclosed connection makes ``Py_FinalizeEx``
-    hang forever after the suite finishes, which looks like a frozen run.
-    """
+@pytest.fixture(autouse=True)
+def _fail_on_leaked_aiosqlite_connections(monkeypatch: pytest.MonkeyPatch) -> Any:
     try:
         import aiosqlite
     except ImportError:
-        return 0
-
-    stopped = 0
-    for obj in gc.get_objects():
-        if not isinstance(obj, aiosqlite.Connection):
-            continue
-        thread: threading.Thread | None = getattr(obj, "_thread", None)
-        if thread is None or not thread.is_alive():
-            continue
-        try:
-            # Prefer the library's own stop path (queues _STOP_RUNNING_SENTINEL).
-            stop = getattr(obj, "stop", None)
-            if callable(stop):
-                stop()
-            else:
-                continue
-        except Exception:
-            continue
-        thread.join(timeout=timeout)
-        stopped += 1
-    return stopped
-
-
-@pytest.fixture(autouse=True)
-def _reap_leaked_aiosqlite_after_test() -> Any:
-    yield
-    _stop_leaked_aiosqlite_connections()
-
-
-@pytest.fixture(autouse=True)
-def _fast_provider_retries() -> Any:
-    """Loop retries keep their counts, but tests do not sleep through the backoff."""
-    from monkeybot.core.runtime.provider_retry import testing_policy, use_retry_policy
-
-    with use_retry_policy(testing_policy()):
         yield
+        return
+
+    real_connect = aiosqlite.connect
+    opened: dict[int, tuple[aiosqlite.Connection, str]] = {}
+
+    def _tracked_connect(database: Any, *args: Any, **kwargs: Any) -> aiosqlite.Connection:
+        conn = real_connect(database, *args, **kwargs)
+        key = id(conn)
+        opened[key] = (conn, str(database))
+        real_close = conn.close
+        real_stop = conn.stop
+
+        async def _tracked_close() -> None:
+            try:
+                await real_close()
+            finally:
+                opened.pop(key, None)
+
+        def _tracked_stop() -> Any:
+            try:
+                return real_stop()
+            finally:
+                opened.pop(key, None)
+
+        conn.close = _tracked_close  # type: ignore[method-assign]
+        conn.stop = _tracked_stop  # type: ignore[method-assign]
+        return conn
+
+    monkeypatch.setattr(aiosqlite, "connect", _tracked_connect)
+    yield
+    if not opened:
+        return
+    leaked = [target for _, target in opened.values()]
+    for conn, _ in list(opened.values()):
+        conn.stop()
+    opened.clear()
+    pytest.fail(f"Test leaked {len(leaked)} open aiosqlite connection(s): {', '.join(leaked)}")
 
 
 @pytest.fixture(autouse=True)
 def _clear_provider_sdk_clients() -> Any:
-    """A patched SDK constructor must not be skipped by a client cached in an earlier test."""
     from monkeybot.providers._sdk_client import clear_sdk_clients
 
     clear_sdk_clients()
     yield
     clear_sdk_clients()
-
-
-def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
-    _stop_leaked_aiosqlite_connections()

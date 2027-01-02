@@ -1,15 +1,3 @@
-"""Session-owned local background commands.
-
-A turn builds a ``TerminalExecutor`` to check policy, then hands the spawned
-process to this table. The table outlives that turn. ``await_command`` and
-``kill_command`` on a later turn use the same table. Closing the session kills
-whatever is still running.
-
-A private table (no ``on_wake``) is what a turn-scoped executor creates for
-itself. ``aclose`` on that executor kills its jobs. That is the Lambda and
-voice behaviour, and a sandbox executor that was not given the session table.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,8 +29,6 @@ from monkeybot.core.tools.memory_guard import MemoryKill, start_memory_guard, st
 
 logger = logging.getLogger(__name__)
 
-# After the child exits or is killed, wait at most this long for the watcher
-# to close the log. Descendants that keep the pipe open must not block kill.
 STREAM_DRAIN_TIMEOUT_SEC = 2.0
 _WAKE_DEBOUNCE_S = 2.0
 _MAX_FINISHED_LINES = 8
@@ -52,8 +38,6 @@ REMOTE_POLL_SECONDS = 2.0
 
 
 class RemoteJobDriver(Protocol):
-    """Status, logs, and interrupt for a command running outside this process."""
-
     async def status(self, remote_id: str) -> Any: ...
 
     async def pull_logs(self, job: BackgroundJob) -> None: ...
@@ -61,40 +45,58 @@ class RemoteJobDriver(Protocol):
     async def interrupt(self, remote_id: str) -> None: ...
 
 
-async def wait_for_exit(process: asyncio.subprocess.Process, timeout: float) -> bool:
-    """Wait until the direct child exits.
+class ExitTrackingSubprocessProtocol(asyncio.subprocess.SubprocessStreamProtocol):
+    def __init__(self, limit: int, loop: asyncio.AbstractEventLoop) -> None:
+        super().__init__(limit=limit, loop=loop)
+        self.exited = asyncio.Event()
 
-    Returns True if still running after ``timeout``.
+    def process_exited(self) -> None:
+        super().process_exited()
+        self.exited.set()
 
-    Polls ``returncode`` instead of awaiting ``process.wait()`` alone: when a
-    descendant keeps stdout/stderr open, asyncio can set ``returncode`` while
-    ``wait()`` never completes.
-    """
+
+async def spawn_subprocess_with_exit_event(
+    *cmd: str,
+    stdin: Any = None,
+    stdout: Any = None,
+    stderr: Any = None,
+    limit: int = 65536,
+    **kwargs: Any,
+) -> tuple[asyncio.subprocess.Process, asyncio.Event]:
+    loop = asyncio.get_running_loop()
+
+    def _factory() -> ExitTrackingSubprocessProtocol:
+        return ExitTrackingSubprocessProtocol(limit=limit, loop=loop)
+
+    transport, protocol = await loop.subprocess_exec(
+        _factory,
+        *cmd,
+        stdin=stdin,
+        stdout=stdout,
+        stderr=stderr,
+        **kwargs,
+    )
+    return asyncio.subprocess.Process(transport, protocol, loop), protocol.exited
+
+
+async def wait_for_exit(
+    process: asyncio.subprocess.Process,
+    timeout: float,
+    *,
+    exited: asyncio.Event | None = None,
+) -> bool:
     if process.returncode is not None:
         return False
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    wait_task = asyncio.create_task(process.wait())
+    waiter = exited.wait() if exited is not None else process.wait()
     try:
-        while process.returncode is None:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                return True
-            await asyncio.wait({wait_task}, timeout=min(remaining, 0.1))
-            if wait_task.done() and process.returncode is None:
-                await wait_task
+        await asyncio.wait_for(waiter, timeout=timeout)
         return False
-    finally:
-        if not wait_task.done():
-            wait_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await wait_task
+    except TimeoutError:
+        return True
 
 
 @dataclass
 class _LocalProcess:
-    """Host subprocess backing one background job."""
-
     process: asyncio.subprocess.Process
     pgid: int | None
     handle: object
@@ -107,8 +109,6 @@ class _LocalProcess:
 
 @dataclass
 class _RemoteProcess:
-    """One background command running in a sandbox, polled by ``_watch_remote``."""
-
     driver: RemoteJobDriver
     remote_id: str
     poll_interval: float
@@ -116,6 +116,7 @@ class _RemoteProcess:
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     kill_requested: bool = False
     watcher: asyncio.Task[None] | None = None
+    refresh_task: asyncio.Task[None] | None = None
 
 
 @dataclass
@@ -126,8 +127,6 @@ class _JobMeta:
 
 @dataclass
 class SessionJobs:
-    """One per session on the SSE gateway, or one private table per executor."""
-
     max_jobs: int
     on_wake: WakeCallback | None = None
     wake_budget: WakeBudget | None = None
@@ -154,7 +153,6 @@ class SessionJobs:
         return job_id in self._registry
 
     def set_max_jobs(self, max_jobs: int) -> None:
-        """Apply a new cap. A running job keeps the cap it started under."""
         if self.running():
             return
         self._registry.max_jobs = max(1, max_jobs)
@@ -169,7 +167,6 @@ class SessionJobs:
             meta.awaited = True
 
     def snapshot_lines(self) -> list[str]:
-        """Lines for the volatile prompt note. Empty when nothing is outstanding."""
         lines: list[str] = []
         finished_shown = 0
         finished_hidden = 0
@@ -217,7 +214,6 @@ class SessionJobs:
         return False
 
     def pending_wake(self) -> list[tuple[str, str]]:
-        """Terminal jobs not yet awaited and not yet woken."""
         out: list[tuple[str, str]] = []
         for job in self._registry.all():
             meta = self._meta.get(job.job_id)
@@ -241,7 +237,6 @@ class SessionJobs:
         memory_limit_bytes: int | None = None,
         memory_poll_seconds: float = 2.0,
     ) -> BackgroundJob:
-        """Register and start a process. Policy checks belong to the caller."""
         if self._closed:
             raise JobCapExceededError(self._registry.max_jobs)
         job = allocate_background_job(
@@ -264,7 +259,6 @@ class SessionJobs:
                 memory_poll_seconds=memory_poll_seconds,
             )
         except Exception:
-            # The caller sees the start error. Do not also wake the session.
             self.mark_awaited(job.job_id)
             raise
         return job
@@ -278,7 +272,6 @@ class SessionJobs:
         hit_ceiling: bool,
         log_dir: Path | None,
     ) -> BackgroundJob:
-        """Register a job before its remote process exists. The caller attaches it."""
         if self._closed:
             raise JobCapExceededError(self._registry.max_jobs)
         job = allocate_background_job(
@@ -302,12 +295,6 @@ class SessionJobs:
         *,
         poll_interval: float = REMOTE_POLL_SECONDS,
     ) -> BackgroundJob:
-        """Watch a command that is already running on ``driver``.
-
-        The first status read waits one poll interval, so a caller can observe
-        "still starting" before the watcher asks the remote. ``get_status``
-        reads immediately.
-        """
         if not job.remote_id:
             raise OSError("remote background command returned no execution id")
         remote = _RemoteProcess(
@@ -329,8 +316,18 @@ class SessionJobs:
         if remote is None or job.status is not JobStatus.RUNNING:
             return job
         async with remote.lock:
-            if job.status is JobStatus.RUNNING:
-                await self._refresh_remote(job, remote)
+            if job.status is JobStatus.RUNNING and not remote.kill_requested:
+                task = asyncio.create_task(self._refresh_remote(job, remote))
+                remote.refresh_task = task
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    if remote.kill_requested:
+                        return job
+                    raise
+                finally:
+                    if remote.refresh_task is task:
+                        remote.refresh_task = None
         return job
 
     async def read_output(self, job_id: str, cursor: int) -> tuple[str, int]:
@@ -338,7 +335,6 @@ class SessionJobs:
         return read_log_from(job.log_path, cursor, final=job.status is not JobStatus.RUNNING)
 
     async def wait_until_settled(self, job_id: str, *, timeout: float) -> None:
-        """Block until the job leaves ``running`` or ``timeout`` seconds elapse."""
         job = self._registry.get(job_id)
         if job.status is not JobStatus.RUNNING:
             return
@@ -397,7 +393,6 @@ class SessionJobs:
         return job
 
     async def aclose(self, reason: str) -> list[BackgroundJob]:
-        """Kill jobs still running. A second call returns an empty list."""
         self._closed = True
         if self._wake_task is not None and not self._wake_task.done():
             self._wake_task.cancel()
@@ -429,11 +424,6 @@ class SessionJobs:
         return killed
 
     async def wake_if_idle(self) -> None:
-        """Send a deferred wake once the session is idle.
-
-        A completion that landed during a user turn leaves the batch pending.
-        The turn end calls this after clearing ``current_request_id``.
-        """
         task = self._wake_task
         if task is not None and not task.done():
             return
@@ -445,10 +435,13 @@ class SessionJobs:
     async def _kill_remote(
         self, job: BackgroundJob, remote: _RemoteProcess, *, reason: str
     ) -> BackgroundJob:
+        remote.kill_requested = True
+        refresh = remote.refresh_task
+        if refresh is not None and not refresh.done():
+            refresh.cancel()
         async with remote.lock:
             if job.status is not JobStatus.RUNNING:
                 return job
-            remote.kill_requested = True
             try:
                 await remote.driver.interrupt(remote.remote_id)
             except Exception:
@@ -475,12 +468,13 @@ class SessionJobs:
                 },
             )
             self._note_settled(job)
+        if remote.watcher is not None and not remote.watcher.done():
+            remote.watcher.cancel()
         with contextlib.suppress(asyncio.TimeoutError):
             await asyncio.wait_for(remote.done.wait(), timeout=STREAM_DRAIN_TIMEOUT_SEC)
         return job
 
     async def _refresh_remote(self, job: BackgroundJob, remote: _RemoteProcess) -> None:
-        """One status read. Caller holds ``remote.lock``."""
         if job.status is not JobStatus.RUNNING:
             return
         remaining = job.started_at + job.timeout_seconds - time.monotonic()
@@ -495,9 +489,6 @@ class SessionJobs:
                 extra={"component": "session_jobs", "job_id": job.job_id},
                 exc_info=True,
             )
-            # Status is unknown, so stop the remote process. Interrupt failure
-            # marks the job lost; a successful interrupt is still a kill because
-            # the outcome was not observed.
             reason = str(exc) or "sandbox command status failed"
             try:
                 await remote.driver.interrupt(remote.remote_id)
@@ -667,7 +658,6 @@ class SessionJobs:
                 kill_process_group(local.pgid, local.process)
                 with contextlib.suppress(ProcessLookupError):
                     await wait_for_exit(local.process, STREAM_DRAIN_TIMEOUT_SEC)
-            # The root is reaped: stop before its PID can be recycled.
             await stop_memory_guard(local.memory_guard)
             exit_code = local.process.returncode
             job.exit_code = exit_code if exit_code is not None else -1
@@ -686,8 +676,6 @@ class SessionJobs:
                 job.error = next(k.note() for k in local.memory_kills if k.pid == local.process.pid)
             else:
                 job.status = JobStatus.EXITED
-                # A child the guard killed is already noted in the log; it is an error
-                # only when the command failed too, so ``ok`` and ``error`` agree.
                 if local.memory_kills and job.exit_code != 0 and not job.error:
                     job.error = local.memory_kills[-1].note()
             logger.info(

@@ -1,5 +1,3 @@
-"""Plain-text rendering for streamed assistant markdown in the terminal."""
-
 from __future__ import annotations
 
 import re
@@ -13,7 +11,6 @@ _ORPHAN_MARKERS = re.compile(r"\*+")
 
 
 def plain_text_markdown_line(line: str) -> str:
-    """Strip common inline markdown markers from a single line."""
     text = _HEADER.sub("", line)
     text = _BOLD.sub(r"\1", text)
     text = _ITALIC.sub(r"\1", text)
@@ -24,8 +21,6 @@ def plain_text_markdown_line(line: str) -> str:
 
 
 class MarkdownPlainStream:
-    """Buffer streamed assistant text and emit line-wise plain text."""
-
     def __init__(self) -> None:
         self._pending = ""
 

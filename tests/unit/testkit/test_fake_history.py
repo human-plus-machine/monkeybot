@@ -1,5 +1,3 @@
-"""FakeHistory covers the HistoryStore methods the loop tests call."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.provider import Message
@@ -33,3 +31,19 @@ async def test_reset_replaces_rows_and_records_the_call() -> None:
     await history.reset("t1", fresh)
     assert history.reset_calls == [("t1", fresh)]
     assert await history.load("t1") == fresh
+
+
+async def test_load_can_ignore_limit_when_enforce_limit_is_false() -> None:
+    history = FakeHistory(
+        [
+            Message.text("user", "a"),
+            Message.text("user", "b"),
+            Message.text("user", "c"),
+        ],
+        enforce_limit=False,
+    )
+    assert [message.content[0].text for message in await history.load("t", limit=1)] == [
+        "a",
+        "b",
+        "c",
+    ]

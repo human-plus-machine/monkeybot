@@ -1,5 +1,3 @@
-"""Tests for the scheduled-loop poll-and-fire engine."""
-
 from __future__ import annotations
 
 import asyncio

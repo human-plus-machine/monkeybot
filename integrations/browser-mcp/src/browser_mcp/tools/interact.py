@@ -1,17 +1,13 @@
-"""Indexed and coordinate actions: click, input, select, fill, keys, scroll, upload."""
-
 from __future__ import annotations
 
 from typing import Any
 
-from browser_mcp import actions, dom_indexing
-from browser_mcp.app import mcp, _public_tool, prepare_action
-from browser_mcp import results
+from browser_mcp import actions, app, dom_indexing, results
+from browser_mcp.app import prepare_action
 from browser_mcp.observe import observe_after
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_click_by_index(index: int, observe: str | None = None, tab: str | None = None) -> str:
     """Click an interactive element by index from browser_get_elements. Prefer this over
     browser_click(x, y) — no pixel-guessing, resilient to layout shifts.
@@ -36,8 +32,7 @@ def browser_click_by_index(index: int, observe: str | None = None, tab: str | No
     return results.json_text(results.with_observation(payload, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_input_by_index(
     index: int,
     text: str,
@@ -77,8 +72,7 @@ def browser_input_by_index(
     return results.json_text(results.with_observation(payload, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_select_by_index(
     index: int, text: str, observe: str | None = None, tab: str | None = None
 ) -> str:
@@ -102,8 +96,7 @@ def browser_select_by_index(
     return results.json_text(results.with_observation(payload, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_click(
     x: float,
     y: float,
@@ -135,8 +128,7 @@ def browser_click(
     return results.json_text(results.with_observation({"ok": True}, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_fill(
     selector: str,
     text: str,
@@ -161,8 +153,7 @@ def browser_fill(
     return results.json_text(results.with_observation({"ok": True}, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_press_key(
     key: str, modifiers: int = 0, observe: str | None = None, tab: str | None = None
 ) -> str:
@@ -183,8 +174,7 @@ def browser_press_key(
     return results.json_text(results.with_observation({"ok": True}, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_scroll(
     x: float,
     y: float,
@@ -210,8 +200,7 @@ def browser_scroll(
     return results.json_text(results.with_observation({"ok": True}, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_click_text(
     text: str,
     role: str | None = None,
@@ -252,8 +241,7 @@ def browser_click_text(
     return results.json_text(results.with_observation(payload, wrapped))
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_upload(selector: str, path: str, tab: str | None = None) -> str:
     """Set files on a file input. path must be an absolute filepath on the host."""
     prep = prepare_action(tab, focus=True)
@@ -263,8 +251,7 @@ def browser_upload(selector: str, path: str, tab: str | None = None) -> str:
     return results.json_text({"ok": True})
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_wait_for(
     selector: str, visible: bool = False, timeout: float = 10.0, tab: str | None = None
 ) -> str:
@@ -278,8 +265,7 @@ def browser_wait_for(
     )
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_wait_idle(timeout: float = 10.0, idle_ms: float = 500, tab: str | None = None) -> str:
     """Wait until network activity is idle, then until the DOM is quiet.
 

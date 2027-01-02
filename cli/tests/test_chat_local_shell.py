@@ -1,5 +1,3 @@
-"""Tests for the ! local-shell helpers."""
-
 from __future__ import annotations
 
 import os
@@ -41,7 +39,7 @@ def test_kill_process_tree_swallows_permission_error(monkeypatch) -> None:
 
     monkeypatch.setattr(process_tree.os, "killpg", _boom_killpg)
     monkeypatch.setattr(process_tree.os, "kill", _boom_kill)
-    process_tree.kill_process_tree(4321)  # must not raise
+    process_tree.kill_process_tree(4321)
 
 
 def test_run_local_shell_timeout(tmp_path: Path) -> None:
@@ -65,13 +63,6 @@ def test_run_local_shell_caps_unbounded_output(tmp_path: Path) -> None:
 
 
 def test_run_local_shell_timeout_kills_grandchildren(tmp_path: Path) -> None:
-    """A timed-out command must not leave children it spawned still running.
-
-    Regression test: plain `subprocess.run(..., timeout=...)` only kills the
-    shell itself, so a backgrounded grandchild (e.g. `sleep 300 &`) survives
-    past the reported timeout. run_local_shell must kill the whole process
-    group instead.
-    """
     pid_file = tmp_path / "child.pid"
     child_script = (
         f"import pathlib, os, time; "
@@ -92,8 +83,6 @@ def test_run_local_shell_timeout_kills_grandchildren(tmp_path: Path) -> None:
             time.sleep(0.05)
     assert child_pid is not None, "grandchild never started"
 
-    # Give the kill signal a moment to land, then confirm the grandchild
-    # didn't survive the shell's death.
     deadline = time.monotonic() + 2.0
     alive = True
     while time.monotonic() < deadline:
@@ -112,9 +101,10 @@ def test_popen_kwargs_use_process_group_on_posix(monkeypatch) -> None:
 
 
 def test_popen_kwargs_use_new_process_group_on_windows(monkeypatch) -> None:
-    monkeypatch.setattr(process_tree, "IS_WINDOWS", True)
+    monkeypatch.setattr(process_tree.sys, "platform", "win32")
+    monkeypatch.setattr(process_tree.subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
     kwargs = process_tree.popen_kwargs_for_platform()
-    assert set(kwargs) == {"creationflags"}
+    assert kwargs == {"creationflags": 512}
 
 
 def test_kill_process_tree_uses_killpg_on_posix(monkeypatch) -> None:
@@ -125,21 +115,44 @@ def test_kill_process_tree_uses_killpg_on_posix(monkeypatch) -> None:
     assert calls == [(4321, process_tree.signal.SIGKILL)]
 
 
-def test_kill_process_tree_uses_taskkill_on_windows(monkeypatch) -> None:
-    """Regression test for the AttributeError os.killpg raised on Windows.
-
-    os.killpg doesn't exist on Windows, so the POSIX-only kill path would
-    crash a timed-out `!` command instead of finishing the tool block there.
-    """
+def test_windows_job_object_assign_and_terminate(monkeypatch) -> None:
     monkeypatch.setattr(process_tree, "IS_WINDOWS", True)
-    calls: list[list[str]] = []
-    monkeypatch.setattr(
-        process_tree.subprocess,
-        "run",
-        lambda argv, **kwargs: calls.append(list(argv)),
-    )
+    events: list[tuple[str, object]] = []
+
+    class _FakeKernel32:
+        def CreateJobObjectW(self, _a: object, _b: object) -> int:
+            events.append(("create", 99))
+            return 99
+
+        def SetInformationJobObject(self, job: int, info_class: int, _ptr: object, _sz: int) -> int:
+            events.append(("set_info", (job, info_class)))
+            return 1
+
+        def AssignProcessToJobObject(self, job: int, proc_handle: int) -> int:
+            events.append(("assign", (job, proc_handle)))
+            return 1
+
+        def TerminateJobObject(self, job: int, exit_code: int) -> int:
+            events.append(("terminate", (job, exit_code)))
+            return 1
+
+        def CloseHandle(self, handle: int) -> int:
+            events.append(("close", handle))
+            return 1
+
+    monkeypatch.setattr(process_tree, "_win32_kernel32", lambda: _FakeKernel32())
+
+    class _Proc:
+        pid = 4321
+        _handle = 77
+
+    assert process_tree.assign_process_to_job(_Proc()) is True
     process_tree.kill_process_tree(4321)
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4321"]]
+    assert ("create", 99) in events
+    assert ("set_info", (99, 9)) in events
+    assert ("assign", (99, 77)) in events
+    assert ("terminate", (99, 1)) in events
+    assert ("close", 99) in events
 
 
 def test_truncate_output_lines() -> None:

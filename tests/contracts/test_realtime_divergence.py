@@ -1,10 +1,3 @@
-"""T1-RT-01. Pin what the realtime loop shares with the text loop, and what it does not.
-
-A refactor that imports a text-loop guard, or that stops calling truncated-batch
-rejection, confirm wait, or registry refresh, fails here on purpose. That diff
-is reviewed; this file is not updated to follow it.
-"""
-
 from __future__ import annotations
 
 import ast
@@ -21,14 +14,16 @@ _LOOP = (
     / "realtime_loop.py"
 )
 
-# Sibling modules under core/runtime. doom_loop, turn_loop, compaction, and the
-# text-loop facade are absent on purpose.
 _SIBLINGS: dict[str, frozenset[str]] = {
     "loop_ports": frozenset({"ToolExecutorPort"}),
     "tool_batch": frozenset(
         {
+            "_MAX_CONCURRENT_SUBAGENTS",
             "_await_user_response_any",
+            "_chunk_tool_calls",
             "_note_registry_mutation",
+            "_parallel_safe_names",
+            "_parallel_tool_concurrency",
             "_rejected_tool_batch_error",
             "_should_reject_tool_batch",
             "confirm_wait_stopped_by_user",
@@ -48,8 +43,6 @@ _FORBIDDEN_MODULES = frozenset(
     }
 )
 
-# Text-loop guards the realtime loop does not call. Names only, so a comment
-# that mentions them does not fail the pin.
 _FORBIDDEN_CALLS = frozenset(
     {
         "_drain_steers",
@@ -68,6 +61,9 @@ _SHARED_CALLS = frozenset(
         "_rejected_tool_batch_error",
         "confirm_wait_stopped_by_user",
         "_await_user_response_any",
+        "_chunk_tool_calls",
+        "_parallel_safe_names",
+        "_parallel_tool_concurrency",
         "_note_registry_mutation",
         "file_change_events",
         "refresh_tools_after_mcp_change",

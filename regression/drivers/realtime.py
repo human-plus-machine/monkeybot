@@ -1,17 +1,10 @@
-"""Drive ``driver: realtime`` scenarios through the in-process realtime app.
-
-The provider is :class:`~monkeybot.core.testing.mocks_realtime_provider.ScriptedRealtimeProvider`.
-Nothing here opens a Gemini Live socket or reads GCP credentials. T4-RT-01 stays deferred.
-"""
-
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -64,7 +57,6 @@ _ISOLATION: dict[str, str] = {
 _DROP = (
     "MONKEYBOT_WORKSPACE_ROOT_OVERRIDE",
     "MONKEYBOT_FAKE_PROVIDER_EVENTS",
-    "MONKEYBOT_FAKE_PROVIDER_SCRIPT",
     "MONKEYBOT_AGENT_ID",
     "ARTIFACTS_PATH",
     "MEMORY_STORAGE_URI",
@@ -80,83 +72,13 @@ _DROP = (
     "MONKEYBOT_REALTIME_SESSION_IDLE_TIMEOUT_SEC",
     "MONKEYBOT_REALTIME_SESSION_MAX_RESPONSE_TURN_SEC",
 )
-_STOP = frozenset({"interrupt", "close"})
 
 
-class RealtimeDriverError(RuntimeError):
-    """The realtime driver could not run the scenario."""
-
-
-class PacedRealtimeSession(ScriptedRealtimeSession):
-    """Yield one scripted turn after the client sends text or tool results.
-
-    ``ScriptedRealtimeSession.events`` dumps every event immediately and the
-    route then tears the socket down. This subclass waits so connect, text,
-    and an interrupt land in that order. The queue is created on first use,
-    which is the server loop.
-    """
-
-    def __init__(self, turns: Sequence[Sequence[RealtimeEvent]], *, pause_after_text: bool) -> None:
-        flat = [event for turn in turns for event in turn]
-        super().__init__(flat)
-        self._turns = [list(turn) for turn in turns]
-        self._pause_after_text = pause_after_text
-        self._go: asyncio.Queue[str] | None = None
-        self._interrupted = False
-        self.finished = 0
-
-    def _queue(self) -> asyncio.Queue[str]:
-        if self._go is None:
-            self._go = asyncio.Queue()
-        return self._go
-
-    async def send_text(self, text: str) -> None:
-        await super().send_text(text)
-        await self._queue().put("text")
-
-    async def send_tool_results(
-        self,
-        results: Sequence[tuple[str, str, dict[str, object], bool]],
-    ) -> None:
-        await super().send_tool_results(results)
-        await self._queue().put("tools")
-
-    async def interrupt(self) -> None:
-        self._interrupted = True
-        await super().interrupt()
-        await self._queue().put("interrupt")
-
-    async def close(self, *, reason: str = "session_end") -> None:
-        await super().close(reason=reason)
-        await self._queue().put("close")
-
-    def events(self) -> AsyncIterator[RealtimeEvent]:
-        async def _gen() -> AsyncIterator[RealtimeEvent]:
-            while True:
-                signal = await self._queue().get()
-                if signal in _STOP or self._interrupted:
-                    return
-                if self.finished >= len(self._turns):
-                    continue
-                for event in self._turns[self.finished]:
-                    # Count the turn before the boundary yield. The route commits
-                    # history and sends usage while this yield is suspended.
-                    if isinstance(event, RealtimeTurnBoundary):
-                        self.finished += 1
-                    yield event
-                    if not self._pause_after_text or not isinstance(event, RealtimeTextDelta):
-                        continue
-                    nxt = await self._queue().get()
-                    if nxt in _STOP or self._interrupted:
-                        return
-
-        return _gen()
+class RealtimeDriverError(RuntimeError): ...
 
 
 @dataclass
 class _Due:
-    """Fire each step on its nth matching frame, then drop it."""
-
     steps: list[Step]
     seen: dict[int, int]
 
@@ -179,7 +101,6 @@ class _Due:
 
 
 async def run_scenario(scenario: Scenario) -> None:
-    """Run one realtime scenario. A failed invariant or assertion raises."""
     _reject(scenario)
     with tempfile.TemporaryDirectory(prefix="mb-realtime-") as raw:
         root = Path(raw)
@@ -242,12 +163,12 @@ def _run_app(scenario: Scenario, root: Path) -> None:
         realtime_routes.run_guardrails = original
 
 
-def _session(scenario: Scenario) -> PacedRealtimeSession:
+def _session(scenario: Scenario) -> ScriptedRealtimeSession:
     pause = any(isinstance(step, InterruptStep) for step in scenario.steps)
-    return PacedRealtimeSession(_script_turns(scenario), pause_after_text=pause)
+    return ScriptedRealtimeSession.paced(_script_turns(scenario), pause_after_text=pause)
 
 
-def _swap_provider(app: Any, session: PacedRealtimeSession) -> None:
+def _swap_provider(app: Any, session: ScriptedRealtimeSession) -> None:
     deps = app.state.realtime_deps
     provider = ScriptedRealtimeProvider(name="fake-realtime", sessions=[session])
     object.__setattr__(deps, "realtime_provider", provider)
@@ -496,9 +417,9 @@ def _boundaries(scenario: Scenario) -> int:
 
 def _remaining(app: Any) -> int:
     session = getattr(app.state, "realtime_script", None)
-    if not isinstance(session, PacedRealtimeSession):
+    if not isinstance(session, ScriptedRealtimeSession):
         return 0
-    return max(0, len(session._turns) - session.finished)
+    return session.remaining_turns
 
 
 def _history(client: TestClient, app: Any, session_id: str) -> list[Message]:
@@ -605,4 +526,4 @@ def _pop_env(previous: Mapping[str, str | None]) -> None:
             os.environ[key] = value
 
 
-__all__ = ["PacedRealtimeSession", "RealtimeDriverError", "run_scenario"]
+__all__ = ["RealtimeDriverError", "run_scenario"]

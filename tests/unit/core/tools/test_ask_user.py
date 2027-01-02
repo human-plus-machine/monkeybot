@@ -1,5 +1,3 @@
-"""ask_user argument checks and the pending-answer wait."""
-
 from __future__ import annotations
 
 import asyncio

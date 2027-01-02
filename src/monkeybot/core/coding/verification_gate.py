@@ -1,14 +1,3 @@
-"""Turn-end verification gate (coding mode).
-
-A final answer that follows file edits nobody tested is the most common way a coding agent
-"finishes" wrongly. This hook refuses such an answer once (``coding.verification_gate``),
-tells the model what changed since its last passing test/lint run, and lets it either run
-the checks or say plainly that it could not. All policy lives here; the loop only offers the
-generic ``BEFORE_PROVIDER_REQUEST.hold_assistant_text`` / ``PRE_FINAL_ANSWER`` seam.
-
-Subagents run without a hook manager and are therefore not gated.
-"""
-
 from __future__ import annotations
 
 import json
@@ -37,8 +26,6 @@ logger = logging.getLogger(__name__)
 
 _THREAD_STATE_CAP = 256
 _MAX_LISTED = 5
-# Commands that read, list, move, or only set up the shell never run a project's checks,
-# even when an argument is called "pytest" or "ruff.toml".
 _NON_EXECUTING = frozenset(
     {
         "cat",
@@ -83,9 +70,7 @@ _MAX_SHELL_WALK = 8
 
 @dataclass
 class _MessageState:
-    """What happened since the user's latest message."""
-
-    unverified: dict[str, None] = field(default_factory=dict)  # ordered set of changed paths
+    unverified: dict[str, None] = field(default_factory=dict)
     wrote: bool = False
     todo_touched: bool = False
     rejections: int = 0
@@ -103,7 +88,6 @@ def _tool_result_json(payload: HookPayload) -> dict[str, object] | None:
 
 
 def _changed_paths(payload: HookPayload) -> list[str]:
-    """Workspace paths a successful write tool call changed."""
     args = payload.tool_args or {}
     paths = list(path_args(args))
     if payload.tool_name == "apply_patch":
@@ -125,11 +109,6 @@ def _preview(items: list[str]) -> str:
 
 
 def _unquoted_exit_is_masked(script: str) -> bool:
-    """True when a zero exit of ``script`` does not prove each part of it succeeded.
-
-    ``&&`` chains are safe: every part ran and succeeded. ``||``, ``;``, pipes, background
-    ``&``, and command substitutions can exit 0 while the check failed or never ran.
-    """
     quote = ""
     i = 0
     n = len(script)
@@ -141,7 +120,6 @@ def _unquoted_exit_is_masked(script: str) -> bool:
             i += 1
             continue
         if quote == '"':
-            # Command substitution still runs inside double quotes.
             if ch == "\\" and i + 1 < n:
                 i += 2
                 continue
@@ -164,7 +142,6 @@ def _unquoted_exit_is_masked(script: str) -> bool:
         if ch == "&":
             prev = script[i - 1] if i else ""
             nxt = script[i + 1] if i + 1 < n else ""
-            # ``2>&1`` and ``&>file`` are redirects. A bare ``&`` backgrounds the command.
             if prev in {"<", ">"} or nxt in {"<", ">"}:
                 i += 1
                 continue
@@ -176,7 +153,6 @@ def _unquoted_exit_is_masked(script: str) -> bool:
 
 
 def _argv_masks_exit(argv: list[str], depth: int = 0) -> bool:
-    """True when ``argv`` (after wrappers) hides a check behind shell control flow."""
     if depth > _MAX_SHELL_WALK:
         return True
     script = shell_script_arg(_strip_command_prefixes(argv))
@@ -199,11 +175,6 @@ def _argv_masks_exit(argv: list[str], depth: int = 0) -> bool:
 
 
 def _pattern_matches_argv(patterns: Sequence[re.Pattern[str]], argv: list[str]) -> bool:
-    """True when a pattern covers whole argv tokens, not a substring of one token.
-
-    ``python -m pytest`` matches. ``python -c "print('pytest')"`` does not: ``pytest`` sits
-    inside the code token, so a successful python process is not a test run.
-    """
     if not argv:
         return False
     line = " ".join(argv)
@@ -230,11 +201,6 @@ def _segment_is_verify(argv: list[str], patterns: Sequence[re.Pattern[str]]) -> 
 def command_args_prove_verification(
     args: dict[str, object], patterns: Sequence[re.Pattern[str]]
 ) -> bool:
-    """True when this ``run_command`` exiting 0 means a verify command exited 0.
-
-    Shared by the gate and the compaction trailer so a masked ``pytest || true`` cannot
-    count as a passing run in one place and a failure in the other.
-    """
     try:
         binary, rest = parse_run_command(args)
     except ValueError:
@@ -258,7 +224,6 @@ def command_args_prove_verification(
 def last_proven_verification(
     records: Sequence[CommandRecord], patterns: Sequence[str]
 ) -> CommandRecord | None:
-    """Newest recorded command whose exit code is the verify command's own exit code."""
     if not patterns:
         return None
     try:
@@ -273,8 +238,6 @@ def last_proven_verification(
 
 
 class VerificationGate:
-    """Holds back and, once, refuses a final answer that follows unverified edits."""
-
     def __init__(self, config: VerificationGateConfig) -> None:
         self._max_rejections = config.max_rejections
         self._verify = [re.compile(p) for p in config.verify_commands]
@@ -322,8 +285,6 @@ class VerificationGate:
                 state.unverified[path] = None
         elif name == "run_command" and self._is_verify_command(payload):
             result = _tool_result_json(payload)
-            # Anything but an explicit foreground ``ok: true`` is not evidence. A background
-            # start reports ok because the job was spawned, not because the check passed.
             if (
                 result is not None
                 and result.get("ok") is True
@@ -339,12 +300,6 @@ class VerificationGate:
 
     @staticmethod
     def _open_todos(payload: HookPayload, state: _MessageState) -> list[str]:
-        """Open todo texts (pending or in progress).
-
-        Only when this message edited files or touched the list.
-
-        Todos left over from an earlier task must not nag every unrelated answer.
-        """
         store = payload.ctx.todo_store
         if store is None or not (state.wrote or state.todo_touched):
             return []

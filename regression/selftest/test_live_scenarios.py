@@ -1,5 +1,3 @@
-"""The T4 scenarios and suites load, and the live engine evaluates their keys."""
-
 from __future__ import annotations
 
 import pytest

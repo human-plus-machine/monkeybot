@@ -1,5 +1,3 @@
-"""Tests for TranscriptWriter wiring in GatewayLoopPort.start_turn."""
-
 from __future__ import annotations
 
 import json
@@ -109,7 +107,7 @@ async def test_start_turn_writes_transcript_when_enabled(
     assert "durable_only" not in lines[0]
     assert "harness_version" in lines[0]
     assert "UserMessage" in types
-    assert "AssistantDelta" not in types  # live-only skipped by default
+    assert "AssistantDelta" not in types
     assert "TurnComplete" in types
 
 

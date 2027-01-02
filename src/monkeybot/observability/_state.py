@@ -1,5 +1,3 @@
-"""Process-local observability flags (no OpenTelemetry imports)."""
-
 from __future__ import annotations
 
 _initialized = False

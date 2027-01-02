@@ -1,5 +1,3 @@
-"""Config hot-reload: turn-boundary lock, admin handlers, apply orchestration."""
-
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +13,7 @@ from urllib.parse import urlparse
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
+from monkeybot.core.config.cache_registry import invalidate_config_caches
 from monkeybot.core.config.runtime_env import ENV_TIERS, ConfigTier
 from monkeybot.core.config.settings import ConfigError
 from monkeybot.core.config.snapshot import (
@@ -27,7 +26,6 @@ from monkeybot.core.config.snapshot import (
     pinned_env_names,
     restore_reload_pins,
 )
-from monkeybot.core.context.tool_output_policy import invalidate_config_caches
 from monkeybot.core.layout import AgentLayout, resolve_agent_path
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.mcp.ports_mcp import MCPCatalogApplyResult
@@ -57,19 +55,16 @@ _ADMIN_TOKEN_ENV = "MONKEYBOT_ADMIN_TOKEN"
 
 
 def get_reload_lock() -> asyncio.Lock:
-    """Lock shared by ``start_turn`` pin and ``POST /admin/config/reload``."""
     return _reload_lock
 
 
 def begin_in_flight_turn() -> None:
-    """Mark a turn as using pinned live deps (MCP transports, provider, …)."""
     global _in_flight_turns
     _in_flight_turns += 1
     _turns_idle.clear()
 
 
 def end_in_flight_turn() -> None:
-    """Release the in-flight mark so MCP reconnect can proceed."""
     global _in_flight_turns
     if _in_flight_turns <= 0:
         raise RuntimeError("end_in_flight_turn without matching begin_in_flight_turn")
@@ -79,19 +74,11 @@ def end_in_flight_turn() -> None:
 
 
 async def wait_for_idle_turns(*, timeout_sec: float | None = None) -> None:
-    """Block until no turn is using pinned process-wide deps.
-
-    Raises ``TimeoutError`` if turns stay in-flight past ``timeout_sec``
-    (default ``IDLE_TURN_WAIT_SEC``) so a hung model or HITL confirm cannot
-    stall admin reload indefinitely.
-    """
     limit = IDLE_TURN_WAIT_SEC if timeout_sec is None else timeout_sec
     await asyncio.wait_for(_turns_idle.wait(), timeout=limit)
 
 
 class ReloadRequest(BaseModel):
-    """POST /admin/config/reload body."""
-
     env: dict[str, str] | None = None
 
 
@@ -108,6 +95,7 @@ class ConfigReloadResponse(BaseModel):
     hot: list[str] = Field(default_factory=list)
     restart_required: list[str] = Field(default_factory=list)
     mcp: MCPReloadResponse = Field(default_factory=MCPReloadResponse)
+    warnings: list[str] = Field(default_factory=list)
     error: str | None = None
 
 
@@ -119,6 +107,7 @@ class AdminConfigResponse(BaseModel):
     env: dict[str, str] = Field(default_factory=dict)
     subagents: list[str] = Field(default_factory=list)
     content: dict[str, str | None] = Field(default_factory=dict)
+    warnings: list[str] = Field(default_factory=list)
 
 
 def _keys_for_tier(changed: frozenset[str], tier: ConfigTier) -> list[str]:
@@ -145,6 +134,7 @@ def _response_from_diff(
             reconnected=list(mcp.reconnected),
             kept=list(mcp.kept),
         ),
+        warnings=list(cfg.warnings),
         error=error,
     )
 
@@ -183,6 +173,7 @@ def _redacted_config(cfg: RuntimeConfig) -> AdminConfigResponse:
             "command_allowlist": cfg.paths.command_allowlist_digest,
             "permission_config": cfg.paths.permission_config_digest,
         },
+        warnings=list(cfg.warnings),
     )
 
 
@@ -199,12 +190,6 @@ def _tokens_match(got: str, expected: str) -> bool:
 
 
 def require_admin(request: Request) -> None:
-    """Loopback-only admin surface; optional bearer token when configured.
-
-    Both checks are enforced unconditionally — a valid bearer token does not
-    exempt a remote client from the loopback restriction, and loopback alone
-    does not exempt a caller from a configured token.
-    """
     host = request.client.host if request.client is not None else ""
     if host not in _LOOPBACK_HOSTS:
         raise APIError(
@@ -233,24 +218,22 @@ def _gateway_runtime(fastapi_app: Any | None) -> Any | None:
     return getattr(getattr(fastapi_app, "state", None), "gateway_runtime", None)
 
 
-def _sync_realtime_live_slices(fastapi_app: Any | None, runtime: Any) -> None:
-    """Copy SSE live slices into RealtimeDependencies after a successful reload.
-
-    SSE-only processes have no ``realtime_deps`` and are skipped. In-flight
-    WebSocket sessions keep the provider they opened with; the next connect
-    rebuilds from the committed snapshot.
-    """
+def _sync_realtime_live_slices(
+    fastapi_app: Any | None,
+    runtime: Any,
+    *,
+    diff: ConfigDiff | None = None,
+) -> None:
     if fastapi_app is None:
         return
     deps = getattr(getattr(fastapi_app, "state", None), "realtime_deps", None)
     sync = getattr(deps, "sync_live_slices", None)
     if not callable(sync):
         return
-    sync(runtime)
+    sync(runtime, diff=diff)
 
 
 def _export_hot_paths(cfg: RuntimeConfig) -> None:
-    """Push unpinned HOT path values into process env for subprocess transport."""
     pins = pinned_env_names()
     layout = AgentLayout.from_environment()
     for key in _HOT_PATH_EXPORT:
@@ -299,15 +282,6 @@ async def run_config_reload(
     fastapi_app: Any | None,
     env: Mapping[str, str] | None = None,
 ) -> ConfigReloadResponse:
-    """Take the turn-boundary lock, rebuild the snapshot, apply live slices.
-
-    An ``env`` patch is staged after the store has a snapshot (so first-load
-    pin capture sees operator env) and before the rebuild (so digest/pin
-    computation sees the patch). It is rolled back on any early return or
-    exception unless the store actually commits, so a failed apply cannot
-    leave subprocess-facing ``os.environ`` ahead of the (still old) committed
-    revision.
-    """
     async with _reload_lock:
         store = get_config_store()
         prev_pins: dict[str, tuple[str | None, str | None]] | None = None
@@ -337,7 +311,11 @@ async def run_config_reload(
                     uuid.uuid4().hex,
                 ) from exc
             if diff.noop:
-                report = ConfigReloadResponse(revision=cfg.revision, digest=cfg.digest)
+                report = ConfigReloadResponse(
+                    revision=cfg.revision,
+                    digest=cfg.digest,
+                    warnings=list(cfg.warnings),
+                )
                 _log_reload(report, noop=True)
                 return report
 
@@ -382,7 +360,7 @@ async def run_config_reload(
                 restore_reload_pins(prev_pins)
         _export_hot_paths(cfg)
         if runtime is not None and needs_apply:
-            _sync_realtime_live_slices(fastapi_app, runtime)
+            _sync_realtime_live_slices(fastapi_app, runtime, diff=diff)
         report = _response_from_diff(cfg, diff, applied=applied, mcp=mcp_result, error=error)
         await _publish_reloaded(registry, report)
         _log_reload(report, noop=False)
@@ -390,7 +368,6 @@ async def run_config_reload(
 
 
 def build_admin_router() -> APIRouter:
-    """Loopback admin config surface (optional ``MONKEYBOT_ADMIN_TOKEN``)."""
     router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 
     @router.get("/config", response_model=AdminConfigResponse)
@@ -424,5 +401,30 @@ def build_admin_router() -> APIRouter:
                 uuid.uuid4().hex,
             )
         return report
+
+    @router.post("/memory/drain")
+    async def post_memory_drain(
+        request: Request,
+        body: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        raw_timeout = (body or {}).get("timeout_sec", 10.0)
+        try:
+            timeout_sec = max(0.1, min(120.0, float(raw_timeout)))
+        except (TypeError, ValueError) as exc:
+            raise APIError(
+                422,
+                "INVALID_TIMEOUT",
+                f"timeout_sec must be a positive number, got {raw_timeout!r}",
+                uuid.uuid4().hex,
+            ) from exc
+        memory = getattr(request.app.state, "memory", None)
+        if memory is None:
+            rt = getattr(request.app.state, "gateway_runtime", None)
+            memory = getattr(rt, "memory", None) if rt is not None else None
+        if memory is None:
+            return {"status": "disabled", "flushed": 0, "pending": 0}
+        flushed = await memory.drain_writer(timeout_s=timeout_sec)
+        pending = await memory.pending_outbox_count()
+        return {"status": "ok", "flushed": flushed, "pending": pending}
 
     return router

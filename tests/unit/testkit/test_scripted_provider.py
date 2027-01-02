@@ -1,5 +1,3 @@
-"""Multi-turn strict ScriptedProvider, and the flat fake provider it does not replace."""
-
 from __future__ import annotations
 
 import json
@@ -304,17 +302,25 @@ def test_unknown_event_type_is_rejected(tmp_path: Path) -> None:
 
 
 def test_missing_script_file_is_an_error(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError, match="MONKEYBOT_FAKE_PROVIDER_SCRIPT"):
+    with pytest.raises(FileNotFoundError, match="fake provider script file not found"):
         load_scripted_provider(tmp_path / "missing.yaml")
 
 
-def _apply_events_yaml(tmp_path: Path, payload: object) -> None:
+def _apply_events_yaml(
+    tmp_path: Path,
+    payload: object,
+    *,
+    script_path: Path | None = None,
+    provider: str = "fake",
+) -> None:
     from monkeybot.core.config.runtime_env import apply_monkeybot_runtime_env
 
     cfg_dir = tmp_path / "monkeybot_config"
-    cfg_dir.mkdir()
+    cfg_dir.mkdir(exist_ok=True)
+    script_line = f"  script: {json.dumps(str(script_path))}\n" if script_path is not None else ""
     (cfg_dir / "monkeybot.yaml").write_text(
-        "model:\n  provider: fake\nfake_provider:\n"
+        f"model:\n  provider: {provider}\nfake_provider:\n"
+        f"{script_line}"
         f"  events_json: {json.dumps(json.dumps(payload))}\n",
         encoding="utf-8",
     )
@@ -334,16 +340,28 @@ async def test_gateway_fake_script_yaml(
         encoding="utf-8",
     )
     monkeypatch.setenv("MODEL_PROVIDER", "fake")
-    monkeypatch.setenv("MONKEYBOT_FAKE_PROVIDER_SCRIPT", str(path))
     _apply_events_yaml(
         tmp_path,
         [[{"kind": "text_delta", "text": "from-events"}, {"kind": "done"}]],
+        script_path=path,
     )
     provider = gateway_app._resolve_provider()
     assert isinstance(provider, ScriptedProvider)
     assert not isinstance(provider, ScriptedFakeProvider)
     assert await _collect(provider) == [TextDelta(text="from-yaml"), Done()]
     assert await _collect(provider) == [TextDelta(text="yaml-2"), Done()]
+
+
+async def test_gateway_provider_override(tmp_path: Path) -> None:
+    path = tmp_path / "override.yaml"
+    path.write_text("- - type: text\n    text: injected\n  - type: done\n", encoding="utf-8")
+    override = load_scripted_provider(path)
+    gateway_app.create_app(provider_override=override)
+    try:
+        gateway_app.gateway_runtime.build_provider()
+        assert gateway_app.gateway_runtime.provider is override
+    finally:
+        gateway_app.gateway_runtime.provider_override = None
 
 
 async def test_subagent_fake_script_json(
@@ -363,7 +381,7 @@ async def test_subagent_fake_script_json(
         encoding="utf-8",
     )
     monkeypatch.setenv("MODEL_PROVIDER", "fake")
-    monkeypatch.setenv("MONKEYBOT_FAKE_PROVIDER_SCRIPT", str(path))
+    _apply_events_yaml(tmp_path, [], script_path=path)
     provider = subagent_worker._resolve_provider()
     assert isinstance(provider, ScriptedProvider)
     assert not isinstance(provider, ScriptedFakeProvider)
@@ -478,7 +496,7 @@ async def test_testkit_fakes_keep_their_behavior() -> None:
     assert [ev async for ev in recording.stream([], [], model="m")] == []
 
 
-def test_script_env_does_not_affect_other_providers(
+def test_script_config_does_not_affect_other_providers(
     isolated_provider_env: None,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -486,8 +504,7 @@ def test_script_env_does_not_affect_other_providers(
     del isolated_provider_env
     path = tmp_path / "turns.yaml"
     path.write_text("- - type: text\n    text: hi\n", encoding="utf-8")
-    monkeypatch.setenv("MONKEYBOT_FAKE_PROVIDER_SCRIPT", str(path))
-    monkeypatch.setenv("MODEL_PROVIDER", "gemini")
+    _apply_events_yaml(tmp_path, [], script_path=path, provider="gemini")
     provider = gateway_app._resolve_provider()
     assert isinstance(provider, GeminiProvider)
     assert not isinstance(provider, ScriptedProvider)

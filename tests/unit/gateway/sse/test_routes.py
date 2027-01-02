@@ -1,13 +1,3 @@
-"""Tests for v2 SSE gateway routes.
-
-JSON routes use ``httpx.AsyncClient`` + ``ASGITransport`` (fine for finite bodies).
-
-**Long-lived SSE:** In-process clients buffer until the ASGI response completes, so
-``GET /sessions/{id}/events`` cannot be exercised as an infinite stream here. Replay,
-pings, and the live subscriber queue are covered in ``test_session_bus.py``; agent
-frames over the bus are covered in ``tests/integration/test_mb_e2e_simple_reply.py``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,8 +18,6 @@ from testkit.gateway_ports import FakeLoopPort
 
 
 class HoldingLoopPort:
-    """Never completes, so the session stays busy until cancel/side effect."""
-
     def __init__(self) -> None:
         self._hold = asyncio.Event()
 
@@ -88,11 +76,6 @@ async def test_duplicate_session_returns_409(
 async def test_post_session_rejects_subagent_prefixed_id(
     client: AsyncClient,
 ) -> None:
-    """Regression for PR #179 review: a user-supplied session_id starting with
-    the reserved 'subagent:' prefix would be silently excluded from
-    list_threads/--continue (same filter that hides internal subagent
-    transcripts). Reject it at creation instead of accepting it silently.
-    """
     r = await client.post("/sessions", json={"session_id": "subagent:foo"})
     assert r.status_code == 400
     err = r.json()["error"]
@@ -522,7 +505,6 @@ async def test_workspace_prefers_workspace_subdirectory(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
 ) -> None:
-    """When ``<cwd>/workspace`` exists, file API is rooted there (sibling harness dirs stay hidden)."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "monkeybot_config").mkdir()
     (tmp_path / "monkeybot_config" / "secret.yaml").write_text("nope", encoding="utf-8")
@@ -663,7 +645,6 @@ async def test_chat_history_detail_includes_thinking(registry: SessionRegistry) 
             assert [r["editable"] for r in rows] == [True, False, False]
             assert [r["rewritable"] for r in rows] == [True, True, True]
             assert [r["rewindable"] for r in rows] == [True, True, True]
-            # The first message can be edited but not restored.
             assert [r["restorable"] for r in rows] == [False, False, False]
             assert rows[1]["anchor"] == rows[2]["anchor"] != rows[0]["anchor"]
             assert body["branch_id"] == "root"
@@ -991,3 +972,114 @@ async def test_delete_todos_clears_realtime_cache(
     voice_next = await voice.add("Next voice task")
     assert not isinstance(voice_next, str)
     assert voice_next.id == "t2"
+
+
+@pytest.mark.asyncio
+async def test_reply_validation_errors_do_not_hold_turn_lock(
+    registry: SessionRegistry,
+    tmp_path,
+) -> None:
+    from monkeybot.core.attachments.store import FilesystemAttachmentStore
+    from monkeybot.core.persistence.sqlite_backend import SQLiteStorageBackend
+
+    backend = SQLiteStorageBackend("sqlite:///:memory:")
+    await backend.open()
+    try:
+        app = create_app(loop_port=FakeLoopPort(registry), registry=registry)
+        app.state.storage = backend
+        app.state.attachment_store = FilesystemAttachmentStore(tmp_path)
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            created = await client.post("/sessions", json={"session_id": "s-err-lock"})
+            assert created.status_code == 201
+
+            bad_bodies = (
+                (
+                    {
+                        "request_id": "r-inline",
+                        "content": [{"type": "image", "mimeType": "image/png", "data": "aaaa"}],
+                    },
+                    400,
+                    "INLINE_ATTACHMENT_NOT_ALLOWED",
+                ),
+                (
+                    {
+                        "request_id": "r-both",
+                        "message": "hi",
+                        "content": [{"type": "text", "text": "hi"}],
+                    },
+                    400,
+                    "AMBIGUOUS_REPLY_BODY",
+                ),
+                (
+                    {
+                        "request_id": "r-missing",
+                        "content": [
+                            {
+                                "type": "attachmentRef",
+                                "attachmentId": "missing",
+                                "mimeType": "text/plain",
+                            }
+                        ],
+                    },
+                    404,
+                    "ATTACHMENT_NOT_FOUND",
+                ),
+            )
+            for body, status, code in bad_bodies:
+                resp = await client.post("/sessions/s-err-lock/reply", json=body)
+                assert resp.status_code == status
+                assert resp.json()["error"]["code"] == code
+                assert await backend.session_turns().is_busy("s-err-lock") is False
+
+            ok = await client.post(
+                "/sessions/s-err-lock/reply",
+                json={"request_id": "r-valid", "message": "hello"},
+            )
+            assert ok.status_code == 200
+            await asyncio.sleep(0)
+    finally:
+        await backend.close()
+
+
+@pytest.mark.asyncio
+async def test_reply_post_acquire_failure_releases_turn_lock(
+    registry: SessionRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from monkeybot.core.persistence.sqlite_backend import SQLiteStorageBackend
+
+    backend = SQLiteStorageBackend("sqlite:///:memory:")
+    await backend.open()
+    try:
+        app = create_app(loop_port=FakeLoopPort(registry), registry=registry)
+        app.state.storage = backend
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            created = await client.post("/sessions", json={"session_id": "s-boom"})
+            assert created.status_code == 201
+            bus = registry.get("s-boom")
+            assert bus is not None
+
+            def _boom(**_kwargs):
+                raise RuntimeError("schedule failed")
+
+            monkeypatch.setattr("monkeybot.gateway.sse.routes._schedule_turn", _boom)
+            failed = await client.post(
+                "/sessions/s-boom/reply",
+                json={"request_id": "r-boom", "message": "hello"},
+            )
+            assert failed.status_code == 500
+            assert bus.current_request_id is None
+            assert await backend.session_turns().is_busy("s-boom") is False
+
+            monkeypatch.undo()
+            ok = await client.post(
+                "/sessions/s-boom/reply",
+                json={"request_id": "r-ok", "message": "hello again"},
+            )
+            assert ok.status_code == 200
+            await asyncio.sleep(0)
+    finally:
+        await backend.close()

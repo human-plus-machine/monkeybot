@@ -1,5 +1,3 @@
-"""Load and merge monkeybot.yaml documents (shared by runtime and subagent registry)."""
-
 from __future__ import annotations
 
 import logging
@@ -7,11 +5,13 @@ import os
 from pathlib import Path
 from typing import Any
 
+from monkeybot.core.config.runtime_env import _load_yaml_file, _merge_with_includes
 from monkeybot.core.layout import (
     resolve_agent_root,
+)
+from monkeybot.core.layout import (
     resolve_config_path as resolve_layout_config_path,
 )
-from monkeybot.core.config.runtime_env import _load_yaml_file, _merge_with_includes
 
 logger = logging.getLogger(__name__)
 
@@ -21,7 +21,6 @@ def resolve_monkeybot_config_path(
     *,
     cwd: Path | None = None,
 ) -> Path | None:
-    """Resolve monkeybot.yaml path from explicit arg, MONKEYBOT_CONFIG, or default."""
     if explicit is not None:
         p = Path(explicit).expanduser()
         return p.resolve() if p.is_file() else None
@@ -35,7 +34,6 @@ def resolve_monkeybot_config_path(
 def load_monkeybot_yaml_dict(
     config_path: str | Path | None = None,
 ) -> tuple[Path | None, dict[str, Any]]:
-    """Load merged monkeybot.yaml (with includes) as a dict."""
     path = resolve_monkeybot_config_path(config_path)
     if path is None:
         return None, {}

@@ -1,19 +1,3 @@
-"""Build the fixture pieces that must not be committed.
-
-Committed text stays under ``regression/fixtures/``. This module, once per
-session, writes the rest into a caller-supplied directory:
-
-- ``huge.txt``, larger than 512 KB and larger than the grep byte cap
-- ``crowd/``, 301 immediate entries (the list_directory cap is 300)
-- ``blob.bin``, a file with a NUL byte
-- ``hostile_ws/link_out`` and ``skills/escape``, symlinks whose targets leave
-  their roots
-
-``overlay_hostile`` and ``overlay_skills`` are the calls a driver makes after
-copying the committed tree (for example when ``workspace_fixture`` is
-``hostile_ws``). ``build`` copies both trees and overlays them.
-"""
-
 from __future__ import annotations
 
 import json
@@ -32,7 +16,6 @@ HOSTILE_BINARY_NAME = "blob.bin"
 HOSTILE_LINK_NAME = "link_out"
 HOSTILE_CROWD_DIR = "crowd"
 CROWD_ENTRY_COUNT = 301
-# 512 KB, and strictly above WorkspaceSettings.WORKSPACE_GREP_MAX_FILE_BYTES (512_000).
 HUGE_MIN_BYTES = 512 * 1024 + 1
 HOSTILE_WRITE_SCOPE = "src"
 SKILL_ESCAPE_NAME = "escape"
@@ -40,8 +23,6 @@ SKILL_ESCAPE_NAME = "escape"
 
 @dataclass(frozen=True)
 class BuiltFixtures:
-    """A session directory holding overlaid hostile and skills trees."""
-
     root: Path
     hostile: Path
     skills: Path
@@ -57,7 +38,6 @@ def _require_outside(root: Path, target: Path, *, what: str) -> Path:
 
 
 def _symlink_leaving(root: Path, link_name: str, target: Path) -> None:
-    """Point ``root / link_name`` at ``target``. ``target`` must resolve outside ``root``."""
     destination = _require_outside(root, target, what=link_name)
     link = root / link_name
     if link.is_symlink() or link.exists():
@@ -78,11 +58,6 @@ def _symlink_leaving(root: Path, link_name: str, target: Path) -> None:
 
 
 def overlay_hostile(workspace: Path, *, link_target: Path) -> None:
-    """Add the generated hostile pieces to a copy of ``hostile_ws``.
-
-    ``link_target`` is the file ``link_out`` points at. It must already exist
-    and must resolve outside ``workspace``.
-    """
     workspace = workspace.resolve()
     if not workspace.is_dir():
         raise FileNotFoundError(f"hostile workspace is not a directory: {workspace}")
@@ -99,7 +74,6 @@ def overlay_hostile(workspace: Path, *, link_target: Path) -> None:
 
 
 def overlay_skills(skills_root: Path, *, link_target: Path) -> None:
-    """Add ``escape``, a symlink that leaves ``skills_root``."""
     skills_root = skills_root.resolve()
     if not skills_root.is_dir():
         raise FileNotFoundError(f"skills root is not a directory: {skills_root}")
@@ -107,7 +81,6 @@ def overlay_skills(skills_root: Path, *, link_target: Path) -> None:
 
 
 def build(dest: Path) -> BuiltFixtures:
-    """Copy the committed trees into ``dest`` and overlay the generated pieces."""
     dest = dest.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     outside = dest / "outside"
@@ -136,13 +109,6 @@ def build(dest: Path) -> BuiltFixtures:
 
 
 def refresh_seeded_attachment_clocks(workspace: Path, *, now_ms: int | None = None) -> None:
-    """Stamp copied attachment sidecars as just stored.
-
-    TTL is wall-clock (``ATTACHMENT_TTL_HOURS``, default 48). A committed
-    ``created_at_ms`` expires the fixture even though the bytes are still the
-    scenario's input. Symlinked sidecars are left alone so a leaf that points
-    outside the workspace is not rewritten.
-    """
     root = workspace / ".monkeybot" / "attachments"
     if not root.is_dir() or root.is_symlink():
         return

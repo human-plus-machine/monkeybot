@@ -1,9 +1,3 @@
-"""Production FastAPI application wiring for the SSE gateway (Story 8).
-
-Bootstraps storage backend, MCP, command tiers, and a real :func:`monkeybot.core.runtime.loop.run` driver;
-exposes module-level ``app`` for ``uvicorn monkeybot.gateway.sse.app:app``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -28,7 +22,6 @@ from monkeybot.core.attachments.config import attachments_enabled_from_env
 from monkeybot.core.attachments.store import AttachmentStore, FilesystemAttachmentStore
 from monkeybot.core.coding.diagnostics import DiagnosticsService
 from monkeybot.core.coding.git_context_hook import GitContextHook
-from monkeybot.core.coding.read_ledger_hook import ReadLedgerCompactionHook
 from monkeybot.core.coding.verification_gate import VerificationGate
 from monkeybot.core.config.runtime_env import (
     CODING_DIFF_KEY,
@@ -63,10 +56,12 @@ from monkeybot.core.config.snapshot import (
     env_value,
     get_config_store,
     resolve_fake_provider_events,
+    resolve_fake_provider_script,
     resolve_todo_list_enabled,
     resolve_tool_denied_patterns,
 )
 from monkeybot.core.context import (
+    ActiveToolSet,
     LoopsToolRegistry,
     TurnContext,
     build_context,
@@ -122,7 +117,7 @@ from monkeybot.core.runtime.loop_messages import (
     _stable_text_and_live_parts,
     _user_text_from_content,
 )
-from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, scripted_provider_from_env
+from monkeybot.core.testing.mocks_provider import ScriptedFakeProvider, load_scripted_provider
 from monkeybot.core.tools.background_jobs import jobs_killed_at_turn_end_error
 from monkeybot.core.tools.change_recorder import UndoNoteHook
 from monkeybot.core.tools.core_tool_executor import CoreToolExecutor
@@ -167,27 +162,19 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class _SessionBusEventPublisher:
-    """Adapt :class:`SessionBus` to :class:`EventPublisherPort` for nested subagent SSE."""
-
     bus: SessionBus
 
     async def publish_event(self, event: AgentEvent) -> None:
-        # Nested lane keeps chatty Subagent* traffic from evicting primary-turn replay.
         await self.bus.publish_data(event_to_json(event), lane="nested")
 
 
 @dataclass
 class RuntimeApplyResult:
-    """Keys ``GatewayRuntime.apply`` actually rebuilt, plus MCP catalog outcome."""
-
     applied: list[str] = field(default_factory=list)
     mcp: MCPCatalogApplyResult = field(default_factory=MCPCatalogApplyResult)
     error: str | None = None
 
 
-# Restart-only GatewayRuntime fields. Everything else is a live slice that
-# ``apply()`` stages and installs. Derived so adding a field cannot be silently
-# dropped from ``_install_live_slices``.
 _RESTART_ONLY_ATTRS = frozenset(
     {
         "mcp",
@@ -230,12 +217,10 @@ def _resolved_cfg_path(
     fallback: Path,
     agent_root: Path,
 ) -> Path:
-    """Resolve a snapshot path against ``agent_root``; keep ``fallback`` when unset."""
     raw = env_value(cfg, key, "").strip()
     return resolve_agent_path(raw, agent_root) if raw else fallback
 
 
-# Env keys that rebuild the chat provider. A new host or key needs a warm socket.
 _PROVIDER_REBUILD_KEYS = frozenset(
     {
         "MODEL_PROVIDER",
@@ -248,20 +233,17 @@ _PROVIDER_REBUILD_KEYS = frozenset(
         "ANTHROPIC_VERTEX_PROJECT_ID",
         "ANTHROPIC_VERTEX_REGION",
         FAKE_PROVIDER_EVENTS_DIFF_KEY,
+        "fake_provider_script",
     }
 )
 
 
 @dataclass
 class GatewayRuntime:
-    """Process-level deps populated on startup; ``apply()`` rebuilds hot slices.
-
-    The live instance is the module singleton ``gateway_runtime``.
-    """
-
     mcp: MCPClient | None = None
     inspectors: list[ToolInspector] = field(default_factory=list)
     provider: Provider | None = None
+    provider_override: Provider | None = None
     hook_manager: HookManager | None = None
     memory: MemorySubsystem | None = None
     web_search_tool: WebSearchTool | None = None
@@ -291,17 +273,6 @@ class GatewayRuntime:
     def build_inspectors(
         self, layout: AgentLayout, cfg: RuntimeConfig | None = None, *, fail_closed: bool = False
     ) -> None:
-        """Rebuild command-tier, rules, permission, and computer-tool inspectors.
-
-        Startup (``fail_closed=False``) falls open to allow-all when the
-        command-tier file is *missing* — there is no prior policy to protect yet.
-        A malformed (not missing) allowlist still raises, including at boot:
-        silently widening to allow-all would hide a broken policy. Reload
-        (``fail_closed=True``, from ``_rebuild_live_slices``) also raises when a
-        policy was already active and the file is now missing, so the caller
-        keeps the last known-good inspector and does not commit a config that
-        silently widens an active allowlist to allow-all.
-        """
         tiers_path = _resolved_cfg_path(
             cfg, "COMMAND_ALLOWLIST_CONFIG", layout.command_allowlist_path, layout.agent_root
         )
@@ -310,8 +281,6 @@ class GatewayRuntime:
         )
         self.grants_persist = build_grants_persist_hook(self.grants_path)
         had_policy = self.run_command_allowed_commands is not None
-        # No-op unless the turn's pinned config has ``wsp.python_screen.enabled``.
-        # First, so a call it denies never asks the user to approve its binary.
         inspectors: list[ToolInspector] = [PythonScreenInspector(), WritablePathsInspector()]
         try:
             tier_insp = CommandTierInspector(tiers_path, grants_path=self.grants_path)
@@ -365,6 +334,9 @@ class GatewayRuntime:
         self._attach_verifier_inspector()
 
     def build_provider(self, cfg: RuntimeConfig | None = None) -> None:
+        if self.provider_override is not None:
+            self.provider = self.provider_override
+            return
         self.provider = _resolve_provider(cfg)
 
     def build_web_search(self, cfg: RuntimeConfig | None = None) -> None:
@@ -388,7 +360,6 @@ class GatewayRuntime:
             )
 
     def close_verifier(self) -> None:
-        """Stop ledger/judge workers owned by this runtime. Does not clear slice pointers."""
         old = self.goal_ledger
         if old is not None:
             old.close()
@@ -402,15 +373,6 @@ class GatewayRuntime:
         *,
         storage: StorageBackend | None,
     ) -> None:
-        """Construct ledger/tracker/judge from ``verifier:`` flags. Does not close live workers.
-
-        Staging copies must call this without ``close_verifier`` so rollback cannot
-        leave the live runtime pointing at closed objects that ``copy.copy`` still shares.
-        Startup and other in-place rebuilds of the live runtime must
-        ``close_verifier`` first so a lifespan re-entry cannot leak the previous
-        generation. Live reload closes the outgoing generation with
-        ``_close_replaced_after_commit`` after the staging swap.
-        """
         self.goal_ledger = None
         self.progress_tracker = None
         self.verdict_mailbox = None
@@ -515,7 +477,6 @@ class GatewayRuntime:
         )
 
     def _release_replaced_verifier(self, live: GatewayRuntime) -> None:
-        """Close newly staged verifier resources that are not shared with ``live``."""
         if self.goal_ledger is not None and self.goal_ledger is not live.goal_ledger:
             self.goal_ledger.close()
             self.goal_ledger = None
@@ -526,7 +487,6 @@ class GatewayRuntime:
     def _close_replaced_after_commit(
         self, previous_ledger: GoalLedger | None, previous_judge: JudgeWorker | None
     ) -> None:
-        """After staging is installed, close the previous live ledger/judge if replaced."""
         if previous_ledger is not None and previous_ledger is not self.goal_ledger:
             previous_ledger.close()
         if previous_judge is not None and previous_judge is not self.judge_worker:
@@ -545,14 +505,12 @@ class GatewayRuntime:
         )
 
     def _attach_verifier_inspector(self) -> None:
-        """Keep ``VerifierInspector`` in the chain iff a mailbox exists."""
         kept = [insp for insp in self.inspectors if not isinstance(insp, VerifierInspector)]
         if self.verdict_mailbox is not None:
             kept.append(VerifierInspector(self.verdict_mailbox))
         self.inspectors = kept
 
     def rebuild_hooks(self, cfg: RuntimeConfig | None, fastapi_app: FastAPI | None) -> None:
-        """Re-bind memory, evidence, and verifier hooks without reopening storage."""
         enabled = memory_enabled_flag(None if cfg is None else cfg.memory.enabled)
         mgr = HookManager()
         if enabled and self.memory is not None:
@@ -567,7 +525,6 @@ class GatewayRuntime:
             self.nudge_actuator.register(mgr)
         GitContextHook().register(mgr)
         UndoNoteHook().register(mgr)
-        ReadLedgerCompactionHook().register(mgr)
         if cfg is not None and cfg.coding.verification_gate.enabled:
             VerificationGate(cfg.coding.verification_gate).register(mgr)
         if cfg is not None and cfg.coding.diagnostics.enabled:
@@ -597,7 +554,6 @@ class GatewayRuntime:
         return _resolved_cfg_path(cfg, "MCP_CONFIG", layout.mcp_config_path, layout.agent_root)
 
     def needs_mcp_apply(self, cfg: RuntimeConfig, diff: ConfigDiff) -> bool:
-        """True when catalog file or interpolated ``${VAR}`` overlay values changed."""
         if self.mcp is None:
             return False
         if ConfigTier.RECONNECT_MCP in diff.tiers:
@@ -709,12 +665,6 @@ class GatewayRuntime:
         fastapi_app: FastAPI | None = None,
         registry: SessionRegistry | None = None,
     ) -> RuntimeApplyResult:
-        """Rebuild slices named in ``diff.tiers``. Does not touch SessionRegistry state.
-
-        Slice mutations land on a staging copy and are installed only after
-        rebuild and MCP apply both succeed, so a later subagent/MCP error cannot
-        leave live deps on the new config while ``RuntimeConfig`` stays old.
-        """
         del registry
         layout = AgentLayout.from_environment()
         staging = copy.copy(self)
@@ -841,7 +791,6 @@ class GatewayRuntime:
         self._provider_warm_task = task
 
     def cancel_prefix_warm(self) -> None:
-        """Cancel any in-flight local Ollama prefix pre-warm so real turns do not contend."""
         task = self._prefix_warm_task
         self._prefix_warm_task = None
         self._prefix_warm_key = None
@@ -856,12 +805,6 @@ class GatewayRuntime:
         agent_md_path: Path | None = None,
         active_mode: str | None = None,
     ) -> bool:
-        """Schedule a non-blocking background KV-prefix pre-warm for local Ollama.
-
-        Returns True when a task is scheduled or already in flight for the same
-        key, False when the active provider is not local Ollama or deps are not
-        ready yet.
-        """
         eff_provider = provider or self.provider
         if eff_provider is None:
             return False
@@ -1017,12 +960,6 @@ def _env_context_window_tokens() -> int:
 def _resolved_workspace_paths(
     cfg: RuntimeConfig | None = None,
 ) -> tuple[Path, Path, Path | None]:
-    """Resolve writable workspace, read-only skills, and artifacts mount.
-
-    ``SKILLS_PATH`` is HOT: prefer the turn-pinned snapshot (or the process
-    snapshot when called outside a turn) over process env so YAML path changes
-    apply on the next turn without overwriting spawn pins.
-    """
     layout = AgentLayout.from_environment()
     skills = layout.skills_path
     snap = cfg if cfg is not None else get_config_store().current_or_none()
@@ -1033,12 +970,10 @@ def _resolved_workspace_paths(
 
 
 def _memory_storage_uri() -> str:
-    """Effective memory storage URI (``MEMORY_STORAGE_URI`` or legacy ``MEMORY_PATH``)."""
     return AgentLayout.from_environment().memory_storage_uri
 
 
 def _canonical_usage_provider(provider: object) -> str:
-    """Map a monkeybot Provider instance to the canonical provider id stored on turn_usage."""
     raw = str(getattr(provider, "name", "") or "").strip().lower()
     if not raw:
         return ""
@@ -1055,8 +990,6 @@ def _canonical_usage_provider(provider: object) -> str:
 
 
 class _UsageStoreAdapter(UsagePort):
-    """Usage endpoints backed by the UsageStore from the storage backend."""
-
     def __init__(self, store: UsageStore) -> None:
         self._store = store
 
@@ -1121,8 +1054,6 @@ class _UsageStoreAdapter(UsagePort):
 
 
 class _StaticUsagePortZeros(UsagePort):
-    """Pre-startup placeholder so route wiring can construct the FastAPI app."""
-
     async def session_usage(
         self,
         session_id: str,
@@ -1147,7 +1078,6 @@ class _StaticUsagePortZeros(UsagePort):
 
 
 def _content_blocks_to_text(blocks: list[ContentBlock]) -> str:
-    """Transcript-only rendering of the incoming user turn (non-text blocks summarized)."""
     parts: list[str] = []
     for block in blocks:
         if isinstance(block, Text):
@@ -1169,13 +1099,6 @@ async def _record_user_prompt_after_setup_failure(
     session_id: str,
     model: str,
 ) -> None:
-    """Keep a prompt that never reached ``run_loop``.
-
-    History is committed first, with the same memory ingest as a normal turn.
-    The transcript write and ``USER_MESSAGE`` hook then run best-effort. The
-    hook context is empty because ``build_context`` did not succeed; subscribers
-    use the payload's thread, text, and row id.
-    """
     row_id = new_row_id()
     try:
         await persist_message(
@@ -1209,7 +1132,7 @@ async def _record_user_prompt_after_setup_failure(
                 agent_md="",
                 memory_index=[],
                 skills=[],
-                tools=[],
+                tools=ActiveToolSet(),
                 user_id=None,
                 parent_run_id=None,
                 model=model,
@@ -1234,13 +1157,11 @@ def _default_agent_path(bus: SessionBus) -> Path:
 
 
 def _scripted_fake_provider(cfg: RuntimeConfig | None = None) -> Provider:
-    """Deterministic provider for ``MODEL_PROVIDER=fake`` (tests and local dev)."""
-    scripted = scripted_provider_from_env()
-    if scripted is not None:
-        return scripted
-    raw = resolve_fake_provider_events(
-        cfg if cfg is not None else get_config_store().current_or_none()
-    )
+    snap = cfg if cfg is not None else get_config_store().current_or_none()
+    script_path = resolve_fake_provider_script(snap)
+    if script_path:
+        return load_scripted_provider(script_path)
+    raw = resolve_fake_provider_events(snap)
     if not raw:
         return ScriptedFakeProvider(
             [
@@ -1304,7 +1225,6 @@ def _ensure_subagent_supervisor(
     storage: StorageBackend | None,
     loop_port: LoopPort,
 ) -> Any:
-    """One supervisor per session bus. Later turns reuse it."""
     existing = getattr(bus, "subagent_supervisor", None)
     if existing is not None:
         return existing
@@ -1355,7 +1275,6 @@ def _ensure_subagent_supervisor(
 
 
 def _session_wake_budget(bus: Any) -> Any:
-    """One wake cap per session, shared by subagents and background commands."""
     from monkeybot.core.runtime.wake_budget import WakeBudget
 
     budget = getattr(bus, "wake_budget", None)
@@ -1366,12 +1285,6 @@ def _session_wake_budget(bus: Any) -> Any:
 
 
 def _background_jobs_survive_turn(bus: Any, cfg: Any) -> bool:
-    """Whether background commands outlive the turn. Fixed for the session.
-
-    Host commands and OpenSandbox commands both keep running after the turn.
-    The sandbox container is session-scoped too. The choice is stored on the
-    bus so a later config read cannot change the tool text mid-chat.
-    """
     del cfg
     decided = getattr(bus, "background_jobs_survive_turn", None)
     if isinstance(decided, bool):
@@ -1388,7 +1301,6 @@ def _ensure_session_jobs(
     *,
     max_jobs: int,
 ) -> Any:
-    """One local-command table per session bus. Later turns reuse it."""
     existing = getattr(bus, "session_jobs", None)
     if existing is not None:
         return existing
@@ -1440,12 +1352,6 @@ async def _ensure_sandbox_session(
     skills_path: Path,
     artifacts_path: Path | None,
 ) -> Any | None:
-    """One OpenSandbox container per session bus. Later turns reuse it.
-
-    A spec change (image, server, mounts, proxy) kills the old container and
-    starts a new one. Disabled sandbox leaves any previous container in place
-    until the session closes; turns simply stop routing commands to it.
-    """
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
     from monkeybot.core.tools.sandbox_session import SandboxSession, SandboxSpec
 
@@ -1474,18 +1380,18 @@ async def _ensure_sandbox_session(
     return session
 
 
-def _schedule_sandbox_prewarm(bus: Any, cfg: Any, session: Any | None) -> bool:
-    """Start the container during the model call once this chat has used it."""
+def _schedule_sandbox_prewarm(bus: Any, cfg: Any, session: Any | None) -> asyncio.Event | None:
     del bus
     if session is None or not session.used or session.alive or session.closed:
-        return False
+        return None
     from monkeybot.core.tools.sandbox_executor import SandboxConfig
 
     if not SandboxConfig.from_env(cfg).prewarm:
-        return False
-    task = asyncio.create_task(session.prewarm(), name="sandbox-prewarm")
+        return None
+    started = asyncio.Event()
+    task = asyncio.create_task(session.prewarm(started=started), name="sandbox-prewarm")
     session.note_prewarm_task(task)
-    return True
+    return started
 
 
 def _resolve_swarm_bus_provider(
@@ -1514,15 +1420,11 @@ def _resolve_swarm_bus_provider(
 
 
 class GatewayLoopPort:
-    """Schedules :func:`~monkeybot.core.runtime.loop.run` and forwards events to the session bus."""
-
     def __init__(self, registry: SessionRegistry) -> None:
         self._registry = registry
-        # Bound when this port is used by a non-module app (e.g. create_realtime_app).
         self._fastapi_app: FastAPI | None = None
 
     def bind_app(self, fastapi_app: FastAPI) -> None:
-        """Point storage/memory lookups at the serving FastAPI app."""
         self._fastapi_app = fastapi_app
 
     def _serving_app(self) -> FastAPI:
@@ -1557,6 +1459,8 @@ class GatewayLoopPort:
         active_swarm: Any = None
         active_swarm_member: Any = None
         swarm_turn_error: str | None = None
+        turn_complete_published = False
+        pending_turn_complete: TurnComplete | None = None
         transcript_writer: TranscriptWriter | None = None
         try:
             async with get_reload_lock():
@@ -1597,6 +1501,7 @@ class GatewayLoopPort:
                 await bus.publish_data(
                     event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
                 )
+                turn_complete_published = True
                 return
 
             agent_path = _default_agent_path(bus)
@@ -1812,7 +1717,9 @@ class GatewayLoopPort:
 
             storage_backend = getattr(serving.state, "storage", None)
             loops_available = storage_backend is not None
-            loops_advertised = loops_available and loops_registry.advertised
+            loops_advertised = (
+                await loops_registry.is_advertised(session_id) if loops_available else False
+            )
             supervisor = _ensure_subagent_supervisor(bus, session_id, storage_backend, self)
             jobs_survive = _background_jobs_survive_turn(bus, cfg)
             session_jobs = None
@@ -1892,8 +1799,6 @@ class GatewayLoopPort:
             except Exception as exc:
                 logger.exception("build_context failed")
                 swarm_turn_error = client_error_text(exc, request_id=request_id)
-                # run_loop never starts, so it will not persist the prompt. Keep
-                # it so a client that missed the error still finds its message.
                 if thread_id is not None:
                     await _record_user_prompt_after_setup_failure(
                         history=history,
@@ -1917,6 +1822,7 @@ class GatewayLoopPort:
                 await bus.publish_data(
                     event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
                 )
+                turn_complete_published = True
                 return
 
             ctx = apply_invoked_skill(ctx, text_from_blocks(user_content))
@@ -1946,9 +1852,9 @@ class GatewayLoopPort:
                 sandbox_session=sandbox_session,
                 diagnostics=gateway_runtime.diagnostics_service,
             )
-            if _schedule_sandbox_prewarm(bus, cfg, sandbox_session):
-                # Let prewarm acquire the create lock before the model call.
-                await asyncio.sleep(0)
+            prewarm_started = _schedule_sandbox_prewarm(bus, cfg, sandbox_session)
+            if prewarm_started is not None:
+                await prewarm_started.wait()
             if transcript_writer is not None:
                 await transcript_writer.write_user_message(
                     request_id=request_id,
@@ -1990,11 +1896,28 @@ class GatewayLoopPort:
                         run_id=request_id,
                         provider=_canonical_usage_provider(provider),
                     )
+                    pending_turn_complete = evt
+                    continue
                 if transcript_writer is not None:
                     await transcript_writer.write_event(evt)
-                # Guard hits stay in the transcript. Clients keep the existing wire.
                 if not isinstance(evt, HarnessIntervention):
                     await bus.publish_data(event_to_json(evt))
+            if executor is not None:
+                killed_jobs = await executor.aclose()
+                executor = None
+                if killed_jobs:
+                    killed_event = AgentError(
+                        request_id=request_id,
+                        error=jobs_killed_at_turn_end_error(killed_jobs),
+                    )
+                    if transcript_writer is not None:
+                        await transcript_writer.write_event(killed_event)
+                    await bus.publish_data(event_to_json(killed_event))
+            if pending_turn_complete is not None:
+                if transcript_writer is not None:
+                    await transcript_writer.write_event(pending_turn_complete)
+                await bus.publish_data(event_to_json(pending_turn_complete))
+                turn_complete_published = True
         except Exception as exc:
             logger.exception(
                 "start_turn failed %s",
@@ -2010,15 +1933,17 @@ class GatewayLoopPort:
                 await bus.publish_data(
                     event_to_json(AgentError(request_id=request_id, error=swarm_turn_error))
                 )
-                await bus.publish_data(
-                    event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
-                )
+                if not turn_complete_published:
+                    await bus.publish_data(
+                        event_to_json(TurnComplete(request_id=request_id, usage=UsageTotals()))
+                    )
+                    turn_complete_published = True
         finally:
             if in_flight:
                 end_in_flight_turn()
             if executor is not None:
                 killed_jobs = await executor.aclose()
-                if killed_jobs:
+                if killed_jobs and not turn_complete_published:
                     killed_event = AgentError(
                         request_id=request_id,
                         error=jobs_killed_at_turn_end_error(killed_jobs),
@@ -2041,12 +1966,6 @@ class GatewayLoopPort:
 
 
 def bind_goal_tick_port(fastapi_app: FastAPI) -> tuple[GatewayLoopPort, SessionRegistry]:
-    """Run goal ticks on the app whose lifespan opened storage.
-
-    Desktop dev serves ``gateway.realtime.app`` and calls ``_startup`` on that
-    app. An unbound port falls back to the SSE module app, whose ``state``
-    never receives ``storage``.
-    """
     registry = getattr(fastapi_app.state, "registry", None)
     if not isinstance(registry, SessionRegistry):
         registry = _registry
@@ -2056,14 +1975,6 @@ def bind_goal_tick_port(fastapi_app: FastAPI) -> tuple[GatewayLoopPort, SessionR
 
 
 def _cors_allow_origins() -> list[str]:
-    """Browser origins allowed for cross-origin API calls (SSE, JSON).
-
-    Comma-separated ``MONKEYBOT_CORS_ALLOW_ORIGINS`` overrides the dev default
-    (``http://localhost:5173``). Use when the chat UI is hosted on another origin
-    and talks to the gateway directly (without a same-origin dev proxy).
-
-    Set to ``*`` to allow any origin (credentials disabled by Starlette rules for ``*``).
-    """
     raw = current_env("MONKEYBOT_CORS_ALLOW_ORIGINS", "").strip()
     if not raw:
         return ["http://localhost:5173"]
@@ -2074,17 +1985,13 @@ def _cors_allow_origins() -> list[str]:
 
 
 def _tool_denied_patterns(cfg: RuntimeConfig | None = None) -> list[str]:
-    """Substring deny list for :class:`RulesInspector`. An empty YAML list disables it."""
     if cfg is None:
         cfg = get_config_store().current_or_none()
     return resolve_tool_denied_patterns(cfg)
 
 
 async def _startup(fastapi_app: FastAPI) -> None:
-    """Wire storage backend, MCP, inspectors, and provider."""
     started = time.perf_counter()
-    # The root .env and YAML defaults must be available before any optional
-    # initializer reads its environment (notably OpenTelemetry in ASGI mode).
     layout = ensure_gateway_runtime_env()
     log_gateway_startup(layout)
 
@@ -2105,6 +2012,9 @@ async def _startup(fastapi_app: FastAPI) -> None:
     await backend.open(run_schema=auto_schema_enabled_from_config())
     fastapi_app.state.storage = backend
     fastapi_app.state.usage = _UsageStoreAdapter(backend.usage())
+    session_flags_fn = getattr(backend, "session_flags", None)
+    if callable(session_flags_fn):
+        gateway_runtime.loops_registry.bind_store(session_flags_fn())
     logger.info("gateway startup storage %.0fms", (time.perf_counter() - storage_started) * 1000)
 
     mcp_started = time.perf_counter()
@@ -2631,12 +2541,6 @@ async def _startup(fastapi_app: FastAPI) -> None:
 
 
 async def _release_orphaned_turn_locks(backend: StorageBackend) -> int:
-    """Free turn locks a killed gateway left in this agent's SQLite database.
-
-    Only the SQLite store is swept: its database belongs to this process, so
-    no claim in it can be live yet. Postgres and Firestore are shared by
-    replicas that may be mid-turn, and keep relying on the stale window.
-    """
     from monkeybot.core.persistence.session_turn_locks import SQLiteSessionTurnLockStore
 
     turns = backend.session_turns()
@@ -2646,7 +2550,6 @@ async def _release_orphaned_turn_locks(backend: StorageBackend) -> int:
 
 
 async def _shutdown(fastapi_app: FastAPI) -> None:
-    """Tear down the gateway, then close SDK HTTP clients even if a step failed."""
     from monkeybot.providers._sdk_client import aclose_sdk_clients
 
     try:
@@ -2656,7 +2559,6 @@ async def _shutdown(fastapi_app: FastAPI) -> None:
 
 
 async def _teardown_runtime(fastapi_app: FastAPI) -> None:
-    """Tear down MCP sessions and storage backend."""
     fastapi_app.state.gateway_runtime = None
     from monkeybot.observability import shutdown_observability
 
@@ -2665,7 +2567,6 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
     except Exception as exc:
         logger.warning("observability shutdown failed: %s", exc)
 
-    # Analyze any remaining session transcripts before the process exits.
     gateway_runtime.cancel_provider_warm()
     gateway_runtime.cancel_prefix_warm()
     if gateway_runtime.swarm_runtime is not None:
@@ -2686,6 +2587,9 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
         await _registry.remove_all_async()
     except Exception:
         logger.warning("transcript analysis on shutdown failed", exc_info=True)
+    from monkeybot.core.subprocess_groups import reap_registered_subagents
+
+    reap_registered_subagents()
 
     mcp = gateway_runtime.mcp
     if mcp is not None:
@@ -2723,6 +2627,8 @@ async def _teardown_runtime(fastapi_app: FastAPI) -> None:
     storage: StorageBackend | None = getattr(fastapi_app.state, "storage", None)
     if storage is not None:
         await storage.close()
+    gateway_runtime.loops_registry.bind_store(None)
+    gateway_runtime.provider_override = None
 
 
 @contextlib.asynccontextmanager
@@ -2731,8 +2637,6 @@ async def _gateway_lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         await _startup(fastapi_app)
         yield
     finally:
-        # Startup returns while autoConnect is still in flight. If it raises
-        # or the process is cancelled before yield, this is the only teardown.
         await run_cleanup(_shutdown(fastapi_app))
 
 
@@ -2751,6 +2655,6 @@ app.add_middleware(
 )
 
 
-def create_app() -> FastAPI:
-    """Return the module-level ASGI app (for symmetry with docs/tests)."""
+def create_app(*, provider_override: Provider | None = None) -> FastAPI:
+    gateway_runtime.provider_override = provider_override
     return app

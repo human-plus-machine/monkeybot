@@ -1,5 +1,3 @@
-"""Doom-loop detection: consecutive identical tool calls (ok or error)."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Sequence
@@ -45,7 +43,6 @@ def test_tool_call_fingerprint_stable_under_key_order() -> None:
 
 
 def test_doom_loop_tracker_exempts_polling_tools() -> None:
-    """``doom_loop_exempt`` tools (e.g. loop_status) never trip the guard."""
     tracker = _DoomLoopTracker(
         threshold=3,
         exempt_names=frozenset({"loop_status"}),
@@ -57,7 +54,6 @@ def test_doom_loop_tracker_exempts_polling_tools() -> None:
     assert tracker.take_error() is None
     assert tracker.streak_count == 0
 
-    # Non-exempt tools still trip.
     tracker.record("run_command", {"command": "x"})
     tracker.record("run_command", {"command": "x"})
     tracker.record("run_command", {"command": "x"})
@@ -65,7 +61,6 @@ def test_doom_loop_tracker_exempts_polling_tools() -> None:
 
 
 def test_await_command_polling_is_doom_loop_exempt() -> None:
-    """Repeated await_command on a running job must not trip the guard."""
     tracker = _DoomLoopTracker(
         threshold=3,
         exempt_names=frozenset({"await_command"}),
@@ -96,7 +91,6 @@ def test_doom_loop_exempt_names_from_tool_defs() -> None:
 async def test_run_does_not_doom_loop_on_loop_status_polling(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Documented start_loop / loop_status polling must not force recovery."""
     monkeypatch.setenv("DOOM_LOOP_THRESHOLD", "3")
 
     def _status_call(call_id: str) -> ToolCall:
@@ -143,7 +137,6 @@ async def test_run_does_not_doom_loop_on_loop_status_polling(
         isinstance(e, Error) and e.error.startswith("Doom loop detected:") for e in events
     )
     assert isinstance(events[-1], TurnComplete)
-    # Four status polls + final text reply — tools available on every status turn.
     assert prov.stream_tools[:4] == [["loop_status"]] * 4
     assert prov.stream_tools[4] == ["loop_status"]
 
@@ -161,13 +154,11 @@ def test_doom_loop_tracker_triggers_on_identical_failures() -> None:
     assert tracker.force_no_tools is True
     assert tracker.recovery_note == note
     assert tracker.take_error() is None
-    # While triggered (before consume_recovery), further records are no-ops.
     tracker.record("run_command", args)
     assert tracker.take_error() is None
 
 
 def test_doom_loop_tracker_triggers_on_identical_successes() -> None:
-    """Successful no-progress loops (e.g. screenshot spam) must trip the guard."""
     tracker = _DoomLoopTracker(threshold=3)
     args: dict[str, object] = {}
     tracker.record("browser__browser_screenshot", args)
@@ -180,18 +171,15 @@ def test_doom_loop_tracker_triggers_on_identical_successes() -> None:
 
 
 def test_doom_loop_tracker_success_does_not_reset_identical_streak() -> None:
-    """Ok vs error does not reset — mixed outcomes with same args still count."""
     tracker = _DoomLoopTracker(threshold=3)
     args = {"command": "echo hi"}
     tracker.record("run_command", args)
     tracker.record("run_command", args)
-    # Previously a success reset the streak; it must continue now.
     tracker.record("run_command", args)
     assert tracker.take_error() is not None
 
 
 def test_doom_loop_tracker_rearms_after_recovery() -> None:
-    """A second identical streak after recovery must trigger again."""
     tracker = _DoomLoopTracker(threshold=2)
     args = {"command": "echo hi"}
     tracker.record("run_command", args)
@@ -338,22 +326,33 @@ async def test_run_doom_loop_on_identical_successes(
 async def test_run_doom_loop_triggers_again_after_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """After recovery, a second identical streak must fire again.
+    from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 
-    Uses a whitespace-only recovery reply so the silent-model guard continues the
-    same user message (a normal text reply would end the turn after the first
-    recovery).
-    """
     monkeypatch.setenv("DOOM_LOOP_THRESHOLD", "2")
     fail = [_failing_call("c1"), Done()]
     scripts = [
         fail,
         fail,
-        [TextDelta(text="   "), Done()],
+        [TextDelta(text="rethinking approach."), Done()],
         fail,
         fail,
         [TextDelta(text="stopping for real."), Done()],
     ]
+    continued = False
+
+    async def _hold_for_gate(payload: HookPayload) -> None:
+        if not continued:
+            payload.hold_assistant_text = True
+
+    async def _continue_once(payload: HookPayload) -> None:
+        nonlocal continued
+        if not continued:
+            continued = True
+            payload.reject_final_answer = "continue with a different approach"
+
+    hooks = HookManager()
+    hooks.register(HookEvent.BEFORE_PROVIDER_REQUEST, _hold_for_gate)
+    hooks.register(HookEvent.PRE_FINAL_ANSWER, _continue_once)
     prov = ToolsRecordingProvider(scripts)
     events = []
     async for e in run(
@@ -363,6 +362,7 @@ async def test_run_doom_loop_triggers_again_after_recovery(
         history=FakeHistory(),
         inspectors=[AllowInspector()],
         tool_executor=RecordingExecutor(ToolExecutionResult.err("boom")),
+        hook_manager=hooks,
         max_turns=20,
     ):
         events.append(e)
@@ -372,7 +372,6 @@ async def test_run_doom_loop_triggers_again_after_recovery(
     ]
     assert len(doom_errors) == 2
     assert isinstance(events[-1], TurnComplete)
-    # fail, fail, recovery(no tools), fail, fail, recovery(no tools)
     assert prov.stream_tools == [
         ["run_command"],
         ["run_command"],
@@ -506,9 +505,6 @@ async def test_run_injects_doom_loop_note(
     assert prov.stream_tools[-1] == []
 
 
-# --- same tool + same path failing, other args differing ---
-
-
 def _edit_args(old: str) -> dict[str, object]:
     return {"path": "calc/ops.py", "old_string": old, "new_string": "x"}
 
@@ -525,7 +521,6 @@ def test_path_failure_streak_triggers_even_when_other_args_differ() -> None:
     assert error is not None and "failed 3 times in a row on 'calc/ops.py'" in error
     assert tracker.recovery_note is not None
     assert "Re-read the file" in tracker.recovery_note
-    # Same recovery path as the identical-call detector: one tool-less turn, then re-armed.
     force, note = tracker.consume_recovery()
     assert force and note and not tracker.triggered
     assert tracker.path_streak_count == 0
@@ -556,7 +551,7 @@ def test_path_streak_ignores_calls_without_a_path_or_that_succeed() -> None:
     tracker = _DoomLoopTracker(threshold=2)
     tracker.record("run_command", {"command": "a"}, failed=True)
     tracker.record("run_command", {"command": "b"}, failed=True)
-    assert not tracker.triggered  # no path argument: only the identical-call detector applies
+    assert not tracker.triggered
     tracker.record("replace_in_file", _edit_args("a"), failed=False)
     tracker.record("replace_in_file", _edit_args("b"), failed=False)
     assert not tracker.triggered
@@ -604,7 +599,7 @@ async def test_run_stops_a_retry_loop_of_slightly_different_failing_edits() -> N
     ]
     assert len(gates) == 1 and "failed 3 times in a row" in gates[0].detail
     assert any(isinstance(e, Error) and "failed 3 times" in e.error for e in events)
-    assert prov.stream_tools[-1] == []  # the recovery turn has no tools
+    assert prov.stream_tools[-1] == []
     assert isinstance(events[-1], TurnComplete)
 
 
@@ -623,7 +618,6 @@ def test_path_streak_treats_workspace_spellings_as_the_same_file() -> None:
     assert tracker.triggered
     error = tracker.take_error()
     assert error is not None and "failed 3 times in a row on 'calc/ops.py'" in error
-    # Re-armed, a parent-relative spelling is still that file.
     tracker.consume_recovery()
     for args in variants[1:]:
         tracker.record("replace_in_file", args, failed=True)
@@ -673,9 +667,6 @@ def test_apply_patch_retries_on_one_file_trip_the_path_streak() -> None:
         tracker.record("apply_patch", _patch(spelling, old), failed=True)
     assert tracker.triggered
     assert "calc/ops.py" in (tracker.take_error() or "")
-
-
-# --- the same two or three calls repeating ---
 
 
 def _alternate(i: int) -> tuple[str, dict[str, object]]:

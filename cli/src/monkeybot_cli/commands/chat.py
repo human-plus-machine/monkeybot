@@ -1,5 +1,3 @@
-"""monkeybot chat — gateway client (Textual TUI or plain fallback)."""
-
 from __future__ import annotations
 
 import argparse
@@ -51,7 +49,11 @@ from monkeybot_cli.opensandbox_lifecycle import (
     is_sandbox_enabled,
     server_url_from_config,
 )
-from monkeybot_cli.process_tree import popen_kwargs_for_platform, stop_process_group
+from monkeybot_cli.process_tree import (
+    assign_process_to_job,
+    popen_kwargs_for_platform,
+    stop_process_group,
+)
 from monkeybot_cli.runtime_python import DEFAULT_PORT, gateway_argv, prepare_runtime_python
 from monkeybot_cli.terminal_markdown import MarkdownPlainStream
 
@@ -69,7 +71,6 @@ _GROUNDING_SOURCES_MAX = 5
 
 
 def _hyperlink(url: str, label: str) -> str:
-    """OSC 8 terminal hyperlink; falls back to a plain URL on non-TTY streams."""
     if not url:
         return label
     if not sys.stdout.isatty():
@@ -140,8 +141,6 @@ class _SpinnerLine:
 
 
 class _TurnActivity:
-    """Animated status lines for tools (plain path + unit tests)."""
-
     def __init__(self) -> None:
         self._line: _SpinnerLine | None = None
         self._active_display = ""
@@ -155,16 +154,10 @@ class _TurnActivity:
     async def tool_started(
         self,
         tool: str,
-        label: str | None = None,
-        args: dict[str, object] | None = None,
         *,
         display: str | None = None,
         prefix: str | None = None,
     ) -> None:
-        # Compat: tests call tool_started(tool, label, args)
-        if display is None and label is not None and args is not None:
-            display = tool_display(tool, label, args)
-            prefix = tool_spinner_prefix(tool, label, args)
         self._active_display = display or tool
         await self._start(prefix or display or tool)
 
@@ -296,7 +289,6 @@ def _model_banner_fields(args: argparse.Namespace, config_path: Path | None) -> 
 
 
 def _print_context_ring(usage: SessionUsageView) -> None:
-    """Print a context-window ring line for the plain path."""
     if sys.stdout.isatty():
         ring = format_context_ring(
             estimated_prompt_tokens=usage.estimated_prompt_tokens,
@@ -310,8 +302,6 @@ def _print_context_ring(usage: SessionUsageView) -> None:
 
 
 class _PlainRenderer:
-    """Print-based sink for the non-TTY / CI path."""
-
     def __init__(self, *, animations_enabled: bool = True) -> None:
         self.animations_enabled = animations_enabled
         self.spinner = _SpinnerLine("thinking…")
@@ -490,9 +480,6 @@ class _PlainRenderer:
     def _on_stream_failed(self, p: dict, _controller: Any) -> None:
         print(str(p.get("message") or ""), file=sys.stderr)
 
-    def _on_thinking_trace(self, p: dict, _controller: Any) -> None:
-        print(f"{_DIM}[thinking] {p.get('text')}{_RESET}", flush=True)
-
     def _on_thinking_block_delta(self, p: dict, _controller: Any) -> None:
         text = str(p.get("text") or "")
         if not text:
@@ -515,7 +502,6 @@ class _PlainRenderer:
             self._last_usage = usage
             _print_context_ring(usage)
 
-    # Intentional no-ops for TUI-only / optional plain events (parity with EVENT_KINDS).
     def _on_session_ready(self, _p: dict, _controller: Any) -> None:
         return
 
@@ -579,7 +565,6 @@ async def _plain_chat_session(
         from monkeybot_cli.chat_session import HitlRequest
 
         assert isinstance(req, HitlRequest)
-        # Prompt already printed via _on_hitl_required; short line for input.
         label = "y/n" if req.kind == "confirm" else "input"
         ans = await _read_line(f"{label}: ", interrupt)
         if ans is None or interrupt.is_set():
@@ -702,15 +687,11 @@ def _spawn_gateway(config_path: Path | None, agent_root: Path, port: int) -> _Sp
         stderr=log_file,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
     return _SpawnedGateway(proc=proc, log_path=Path(log_file.name), log_file=log_file)
 
 
 def _resolve_continue_session_id(base: str) -> str | None:
-    """Look up the most recently used session id for this agent root, if any.
-
-    A malformed body is treated the same as an HTTP error: printed and
-    swallowed, never raised.
-    """
     try:
         with httpx.Client(timeout=5.0) as client:
             resp = client.get(f"{base}/api/chat-history", params={"limit": 1})
@@ -769,7 +750,9 @@ def run_chat(args: argparse.Namespace) -> int:
             return 1
         spawned = _spawn_gateway(config_path, agent_root, port)
         proc = spawned.proc
-        if not _wait_for_health(base, proc):
+
+    try:
+        if spawned is not None and proc is not None and not _wait_for_health(base, proc):
             print("Gateway failed to start.", file=sys.stderr)
             log_tail = _tail_gateway_log(spawned)
             if log_tail:
@@ -778,29 +761,26 @@ def run_chat(args: argparse.Namespace) -> int:
                 print(f"{_DIM}--- end log ---{_RESET}", file=sys.stderr)
             else:
                 print("Run `monkeybot run` to see logs.", file=sys.stderr)
-            stop_process_group(proc)
-            _cleanup_gateway_log(spawned)
             return 1
 
-    if getattr(args, "resume_last", False):
-        if getattr(args, "session", None):
-            print(f"{_DIM}--session was also passed — using it, ignoring --continue.{_RESET}")
-        else:
-            resolved = _resolve_continue_session_id(base)
-            if resolved:
-                print(f"{_DIM}Continuing session {resolved[:8]}…{_RESET}")
-                args.session = resolved
+        if getattr(args, "resume_last", False):
+            if getattr(args, "session", None):
+                print(f"{_DIM}--session was also passed — using it, ignoring --continue.{_RESET}")
             else:
-                print(f"{_DIM}No previous conversation found — starting a new session.{_RESET}")
+                resolved = _resolve_continue_session_id(base)
+                if resolved:
+                    print(f"{_DIM}Continuing session {resolved[:8]}…{_RESET}")
+                    args.session = resolved
+                else:
+                    print(f"{_DIM}No previous conversation found — starting a new session.{_RESET}")
 
-    provider, model = _model_banner_fields(args, config_path)
-    animations_enabled = not (
-        bool(getattr(args, "no_animations", False))
-        or os.environ.get("MONKEYBOT_CHAT_NO_ANIMATIONS", "").strip().lower()
-        in ("1", "true", "yes")
-    )
-    theme_choice = str(getattr(args, "theme", "auto") or "auto")
-    try:
+        provider, model = _model_banner_fields(args, config_path)
+        animations_enabled = not (
+            bool(getattr(args, "no_animations", False))
+            or os.environ.get("MONKEYBOT_CHAT_NO_ANIMATIONS", "").strip().lower()
+            in ("1", "true", "yes")
+        )
+        theme_choice = str(getattr(args, "theme", "auto") or "auto")
         if use_textual_tui():
             return run_chat_tui(
                 base=base,
@@ -827,8 +807,6 @@ def run_chat(args: argparse.Namespace) -> int:
         return 130
     finally:
         if proc is not None:
-            # Graceful group signal so the gateway can finish open sessions,
-            # then SIGKILL the tree if a shim exited and left the port held.
             stop_process_group(proc)
         if spawned is not None:
             _cleanup_gateway_log(spawned)

@@ -1,5 +1,3 @@
-"""Gateway tests for scheduled-loop REST API."""
-
 from __future__ import annotations
 
 import pytest
@@ -11,7 +9,7 @@ from monkeybot.gateway.sse.session_bus import SessionRegistry
 
 
 @pytest.fixture
-def scheduler_app():
+async def scheduler_app():
     reg = SessionRegistry()
 
     class _NoopLoop:
@@ -26,19 +24,18 @@ def scheduler_app():
             del session_id, request_id, user_content
 
     app = create_app(registry=reg, loop_port=_NoopLoop())
-
-    async def _open_storage() -> None:
-        backend = SQLiteStorageBackend("sqlite:///:memory:")
-        await backend.open()
-        app.state.storage = backend
-
-    return app, _open_storage
+    backend = SQLiteStorageBackend("sqlite:///:memory:")
+    await backend.open()
+    app.state.storage = backend
+    try:
+        yield app
+    finally:
+        await backend.close()
 
 
 @pytest.mark.asyncio
 async def test_scheduler_create_and_list_loop(scheduler_app) -> None:
-    app, open_storage = scheduler_app
-    await open_storage()
+    app = scheduler_app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         create = await client.post(
@@ -64,8 +61,7 @@ async def test_scheduler_create_and_list_loop(scheduler_app) -> None:
 
 @pytest.mark.asyncio
 async def test_scheduler_rejects_loop_without_guards(scheduler_app) -> None:
-    app, open_storage = scheduler_app
-    await open_storage()
+    app = scheduler_app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -84,8 +80,7 @@ async def test_scheduler_rejects_loop_without_guards(scheduler_app) -> None:
 
 @pytest.mark.asyncio
 async def test_scheduler_requires_confirmation(scheduler_app) -> None:
-    app, open_storage = scheduler_app
-    await open_storage()
+    app = scheduler_app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -104,13 +99,7 @@ async def test_scheduler_requires_confirmation(scheduler_app) -> None:
 
 @pytest.mark.asyncio
 async def test_scheduler_rejects_reserved_session_id(scheduler_app) -> None:
-    """Regression for PR #179 review: scheduler-created sessions bypassed the
-    POST /sessions reserved-prefix check entirely, so a loop's session_id
-    could collide with the internal 'subagent:' namespace and silently
-    disappear from list_threads/--continue with no indication why.
-    """
-    app, open_storage = scheduler_app
-    await open_storage()
+    app = scheduler_app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -131,8 +120,7 @@ async def test_scheduler_rejects_reserved_session_id(scheduler_app) -> None:
 
 @pytest.mark.asyncio
 async def test_scheduler_invoke_tick_rejects_reserved_session_id(scheduler_app) -> None:
-    app, open_storage = scheduler_app
-    await open_storage()
+    app = scheduler_app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         resp = await client.post(
@@ -150,8 +138,7 @@ async def test_scheduler_invoke_tick_rejects_reserved_session_id(scheduler_app) 
 
 @pytest.mark.asyncio
 async def test_scheduler_get_loop_includes_usage(scheduler_app) -> None:
-    app, open_storage = scheduler_app
-    await open_storage()
+    app = scheduler_app
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         create = await client.post(

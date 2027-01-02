@@ -1,23 +1,13 @@
-"""SQLite span exporter for local trace persistence (``OTEL_TRACES_EXPORTER=sqlite``).
-
-Persists completed OTel spans to ``MONKEYBOT_TRACES_DB``. Attribute sanitization
-re-applies the secret denylist at write time, but ``gen_ai.*`` keys (including
-``gen_ai.prompt`` / ``gen_ai.completion``) are intentionally kept so local
-trace UIs can show LLM I/O — this is a local file, not a redacted remote sink.
-Once-per-span I/O keys keep the same 1 MiB cap as the OTLP path instead of the
-4 KB persist clip. ``langfuse.*`` mirror keys are not persisted: they only
-duplicate ``input.value`` / ``output.value`` for a Langfuse backend.
-"""
-
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
 import sqlite3
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +15,8 @@ from typing import Any
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
-from monkeybot.core.context.secret_egress import SecretScanner, WITHHELD_TEXT, get_scanner
+from monkeybot.core.context.secret_egress import WITHHELD_TEXT, SecretScanner, get_scanner
+from monkeybot.core.persistence.sqlite_pragma import open_sync_sqlite
 from monkeybot.observability.spans import (
     is_attr_truncation_exempt,
     is_denied_attribute_key,
@@ -35,21 +26,13 @@ from monkeybot.observability.spans import (
 
 logger = logging.getLogger(__name__)
 
-# Third-party instrumentation and OTel ``record_exception`` bypass
-# ``set_span_attribute_safe``; re-apply denylist + truncation at persist time.
-# ``is_attr_truncation_exempt`` keys still truncate, at ``max_bytes_for_attr``
-# (1 MiB for once-per-span I/O, 8 KiB for the allowlist) instead of this 4 KiB clip.
 _MAX_PERSISTED_VALUE_BYTES = 4096
 
-# Mirror keys for Langfuse; the same text is already stored under input/output.value.
 _SKIPPED_ATTR_PREFIX = "langfuse."
 
 _SCHEMA_VERSION = "1"
 _RETENTION_INTERVAL_SEC = 60.0
 _CONNECT_TIMEOUT_SEC = 5.0
-# journal_mode=WAL takes a brief exclusive lock that bypasses busy_timeout;
-# retry a few times so concurrent first-openers do not fail the connection.
-_WAL_RETRY_DELAYS_MS = (0, 5, 10, 25, 50, 100)
 
 _SCHEMA_DDLS: tuple[str, ...] = (
     """create table if not exists schema_meta (
@@ -210,19 +193,6 @@ def _coerce_json_value(value: Any, *, key: str | None = None) -> Any:
 
 
 def _scan_trace_values(attrs: dict[str, Any], *, scanner: SecretScanner) -> dict[str, Any]:
-    """Credential broker phase 5.5: catches a secret that reached a span attribute
-    under a key the denylist above didn't recognize (e.g. embedded in prose, not
-    named ``*_token``/``*_secret``). No-ops (logs once, at scanner level) when
-    Spaces is not running — key-based filtering above remains the first line
-    regardless of whether this value-level scan can run.
-
-    ``scanner.scan`` is synchronous urllib, called here unwrapped (unlike the
-    turn-loop and tool-arg call sites): `SqliteSpanExporter.export` runs on
-    `BatchSpanProcessor`'s own background thread, not the gateway's asyncio
-    event loop, so it is not on the hot path a slow scan could stall.
-    """
-    # Mirrored I/O keys carry identical text; scan each distinct text once so the
-    # scanner's request body is not spent on copies.
     texts = list(dict.fromkeys(v for v in attrs.values() if isinstance(v, str) and v))
     if not texts:
         return attrs
@@ -282,21 +252,7 @@ def _duration_ms(start_time_ns: int, end_time_ns: int) -> float:
 
 
 def _is_root_candidate(span_name: str, parent_span_id: str | None) -> bool:
-    """True when this span may own the trace root (run span or parentless)."""
     return span_name == "monkeybot.run" or parent_span_id is None
-
-
-def _should_replace_root(
-    span_name: str, parent_span_id: str | None, existing_root_name: str | None
-) -> bool:
-    """True when an existing traces row should adopt this span as root.
-
-    ``monkeybot.run`` always wins; a parentless span only wins when the current
-    root is missing or is not already ``monkeybot.run``.
-    """
-    if span_name == "monkeybot.run":
-        return True
-    return parent_span_id is None and existing_root_name != "monkeybot.run"
 
 
 def _root_fields(
@@ -378,8 +334,8 @@ def _span_row(span: ReadableSpan, config: SqliteExporterConfig, now_ms: int) -> 
     }
 
 
-_UPSERT_SPAN_SQL = """
-insert or replace into spans (
+_INSERT_SPAN_IGNORE_SQL = """
+insert or ignore into spans (
   span_id, trace_id, parent_span_id, name, kind, start_time_ns, end_time_ns, duration_ms,
   status_code, status_message, service_name, thread_id, request_id, agent_name, workspace_id,
   parent_run_id, subagent_type, tool_name, model, input_tokens, output_tokens, total_tokens,
@@ -392,42 +348,87 @@ insert or replace into spans (
 )
 """
 
-# span_count/error_count/total_tokens start at 0/null; _UPDATE_TRACE_SQL always applies deltas
-# so concurrent first-inserts of the same trace_id cannot IntegrityError.
-_INSERT_TRACE_SQL = """
+_UPDATE_SPAN_SQL = """
+update spans set
+  trace_id = :trace_id,
+  parent_span_id = :parent_span_id,
+  name = :name,
+  kind = :kind,
+  start_time_ns = :start_time_ns,
+  end_time_ns = :end_time_ns,
+  duration_ms = :duration_ms,
+  status_code = :status_code,
+  status_message = :status_message,
+  service_name = :service_name,
+  thread_id = :thread_id,
+  request_id = :request_id,
+  agent_name = :agent_name,
+  workspace_id = :workspace_id,
+  parent_run_id = :parent_run_id,
+  subagent_type = :subagent_type,
+  tool_name = :tool_name,
+  model = :model,
+  input_tokens = :input_tokens,
+  output_tokens = :output_tokens,
+  total_tokens = :total_tokens,
+  input_value = :input_value,
+  output_value = :output_value,
+  attributes_json = :attributes_json,
+  events_json = :events_json,
+  inserted_at = :inserted_at
+where span_id = :span_id
+"""
+
+_UPSERT_TRACE_SQL = """
 insert into traces (
   trace_id, root_span_id, root_name, thread_id, request_id, agent_name, workspace_id,
   start_time_ns, end_time_ns, duration_ms, span_count, error_count, total_tokens,
   input_value, output_value, updated_at
 ) values (
   :trace_id, :root_span_id, :root_name, :thread_id, :request_id, :agent_name,
-  :workspace_id, :start_time_ns, :end_time_ns, :duration_ms, 0, 0, null,
+  :workspace_id, :start_time_ns, :end_time_ns, :duration_ms,
+  :span_delta, :error_delta, :token_delta,
   :input_value, :output_value, :updated_at
 )
-on conflict(trace_id) do nothing
-"""
-
-_UPDATE_TRACE_SQL = """
-update traces set
-  span_count = span_count + :span_delta,
-  error_count = error_count + :error_delta,
-  start_time_ns = min(start_time_ns, :start_time_ns),
-  end_time_ns = max(end_time_ns, :end_time_ns),
-  duration_ms = (max(end_time_ns, :end_time_ns) - min(start_time_ns, :start_time_ns)) / 1000000.0,
-  thread_id = coalesce(thread_id, :thread_id),
-  request_id = coalesce(request_id, :request_id),
-  agent_name = coalesce(agent_name, :agent_name),
-  workspace_id = coalesce(workspace_id, :workspace_id),
+on conflict(trace_id) do update set
+  span_count = traces.span_count + :span_delta,
+  error_count = traces.error_count + :error_delta,
+  start_time_ns = min(traces.start_time_ns, :start_time_ns),
+  end_time_ns = max(traces.end_time_ns, :end_time_ns),
+  duration_ms = (max(traces.end_time_ns, :end_time_ns) - min(traces.start_time_ns, :start_time_ns)) / 1000000.0,
+  thread_id = coalesce(traces.thread_id, :thread_id),
+  request_id = coalesce(traces.request_id, :request_id),
+  agent_name = coalesce(traces.agent_name, :agent_name),
+  workspace_id = coalesce(traces.workspace_id, :workspace_id),
   total_tokens = case
-    when :token_delta is not null then coalesce(total_tokens, 0) + :token_delta
-    else total_tokens
+    when :token_delta is not null then coalesce(traces.total_tokens, 0) + :token_delta
+    else traces.total_tokens
   end,
-  root_span_id = :root_span_id,
-  root_name = :root_name,
-  input_value = :input_value,
-  output_value = :output_value,
+  root_span_id = case
+    when :is_monkeybot_run = 1
+      or (:is_orphan_root = 1 and coalesce(traces.root_name, '') != 'monkeybot.run')
+    then :candidate_root_span_id
+    else traces.root_span_id
+  end,
+  root_name = case
+    when :is_monkeybot_run = 1
+      or (:is_orphan_root = 1 and coalesce(traces.root_name, '') != 'monkeybot.run')
+    then :candidate_root_name
+    else traces.root_name
+  end,
+  input_value = case
+    when :is_monkeybot_run = 1
+      or (:is_orphan_root = 1 and coalesce(traces.root_name, '') != 'monkeybot.run')
+    then :candidate_input_value
+    else traces.input_value
+  end,
+  output_value = case
+    when :is_monkeybot_run = 1
+      or (:is_orphan_root = 1 and coalesce(traces.root_name, '') != 'monkeybot.run')
+    then :candidate_output_value
+    else traces.output_value
+  end,
   updated_at = :updated_at
-where trace_id = :trace_id
 """
 
 _DELETE_ORPHAN_TRACES_SQL = (
@@ -459,21 +460,15 @@ where trace_id = ?
 """
 
 
-def _set_wal_mode(conn: sqlite3.Connection) -> None:
-    """Set WAL journal mode with bounded retry (exclusive lock bypasses busy_timeout)."""
-    last_err: sqlite3.OperationalError | None = None
-    for delay_ms in _WAL_RETRY_DELAYS_MS:
-        if delay_ms:
-            time.sleep(delay_ms / 1000.0)
-        try:
-            row = conn.execute("pragma journal_mode = WAL").fetchone()
-            if row is not None and str(row[0]).lower() == "wal":
-                return
-        except sqlite3.OperationalError as exc:
-            last_err = exc
-    if last_err is not None:
-        raise last_err
-    raise sqlite3.OperationalError("failed to set journal_mode=WAL")
+@contextlib.contextmanager
+def _immediate_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
 
 class SqliteSpanExporter(SpanExporter):
@@ -486,41 +481,26 @@ class SqliteSpanExporter(SpanExporter):
         self._disabled = False
         self._export_error_logged = False
 
+    def initialize(self) -> None:
+        with self._lock:
+            conn = self._ensure_connection()
+            self._ensure_schema(conn)
+
     def _ensure_connection(self) -> sqlite3.Connection:
         if self._conn is not None:
             return self._conn
-        db_path = self._config.db_path
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        # isolation_level=None: manual BEGIN IMMEDIATE so existence SELECTs sit
-        # under the write lock (Python's IMMEDIATE mode only begins before DML).
-        conn = sqlite3.connect(
-            db_path,
-            check_same_thread=False,
-            timeout=_CONNECT_TIMEOUT_SEC,
-            isolation_level=None,
+        conn = open_sync_sqlite(
+            self._config.db_path,
+            timeout_sec=_CONNECT_TIMEOUT_SEC,
+            busy_timeout_ms=5000,
         )
-        try:
-            conn.row_factory = sqlite3.Row
-            # busy_timeout before journal_mode so other waits honor it; WAL itself
-            # still needs its own retry (_set_wal_mode) because that exclusive lock
-            # does not go through the busy handler.
-            conn.execute("pragma busy_timeout = 5000")
-            _set_wal_mode(conn)
-            conn.execute("pragma synchronous = NORMAL")
-        except Exception:
-            conn.close()
-            raise
         self._conn = conn
         return conn
-
-    def _begin_immediate(self, conn: sqlite3.Connection) -> None:
-        conn.execute("BEGIN IMMEDIATE")
 
     def _ensure_schema(self, conn: sqlite3.Connection) -> None:
         if self._schema_ready:
             return
-        self._begin_immediate(conn)
-        try:
+        with _immediate_transaction(conn):
             for ddl in _SCHEMA_DDLS:
                 conn.execute(ddl)
             row = conn.execute(
@@ -535,19 +515,16 @@ class SqliteSpanExporter(SpanExporter):
                 raise RuntimeError(
                     f"unsupported traces DB schema_version={row[0]!r}, expected {_SCHEMA_VERSION!r}"
                 )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
         self._schema_ready = True
 
     def _upsert_trace(
         self, conn: sqlite3.Connection, row: dict[str, Any], *, is_new_span: bool
     ) -> None:
         claim = row["claim"]
-        updated_at = row["inserted_at"]
+        is_monkeybot_run = 1 if row["name"] == "monkeybot.run" else 0
+        is_orphan_root = 1 if row["parent_span_id"] is None else 0
         conn.execute(
-            _INSERT_TRACE_SQL,
+            _UPSERT_TRACE_SQL,
             {
                 "trace_id": row["trace_id"],
                 "root_span_id": claim["root_span_id"] if claim else None,
@@ -559,46 +536,18 @@ class SqliteSpanExporter(SpanExporter):
                 "start_time_ns": row["start_time_ns"],
                 "end_time_ns": row["end_time_ns"],
                 "duration_ms": row["duration_ms"],
-                "input_value": claim["input_value"] if claim else None,
-                "output_value": claim["output_value"] if claim else None,
-                "updated_at": updated_at,
-            },
-        )
-        existing = conn.execute(
-            "select root_span_id, root_name, input_value, output_value "
-            "from traces where trace_id = ?",
-            (row["trace_id"],),
-        ).fetchone()
-        if existing is None:
-            raise RuntimeError(f"trace row missing after insert for trace_id={row['trace_id']!r}")
-        replace = (
-            _root_fields(
-                span_name=row["name"],
-                span_id=row["span_id"],
-                input_value=row["input_value"],
-                output_value=row["output_value"],
-            )
-            if _should_replace_root(row["name"], row["parent_span_id"], existing["root_name"])
-            else None
-        )
-        conn.execute(
-            _UPDATE_TRACE_SQL,
-            {
-                "trace_id": row["trace_id"],
                 "span_delta": 1 if is_new_span else 0,
                 "error_delta": row["is_error"] if is_new_span else 0,
-                "start_time_ns": row["start_time_ns"],
-                "end_time_ns": row["end_time_ns"],
-                "thread_id": row["thread_id"],
-                "request_id": row["request_id"],
-                "agent_name": row["agent_name"],
-                "workspace_id": row["workspace_id"],
                 "token_delta": row["total_tokens"] if is_new_span else None,
-                "root_span_id": (replace["root_span_id"] if replace else existing["root_span_id"]),
-                "root_name": replace["root_name"] if replace else existing["root_name"],
-                "input_value": (replace["input_value"] if replace else existing["input_value"]),
-                "output_value": (replace["output_value"] if replace else existing["output_value"]),
-                "updated_at": updated_at,
+                "input_value": claim["input_value"] if claim else None,
+                "output_value": claim["output_value"] if claim else None,
+                "updated_at": row["inserted_at"],
+                "is_monkeybot_run": is_monkeybot_run,
+                "is_orphan_root": is_orphan_root,
+                "candidate_root_span_id": row["span_id"],
+                "candidate_root_name": row["name"],
+                "candidate_input_value": row["input_value"],
+                "candidate_output_value": row["output_value"],
             },
         )
 
@@ -608,24 +557,15 @@ class SqliteSpanExporter(SpanExporter):
         conn = self._ensure_connection()
         self._ensure_schema(conn)
         now_ms = int(time.time() * 1000)
-        # Build rows before taking the write lock: the secret scan makes loopback HTTP
-        # calls, which at 1 MiB per value could hold the lock past other writers' busy_timeout.
         rows = [_span_row(span, self._config, now_ms) for span in spans]
-        self._begin_immediate(conn)
-        try:
+        with _immediate_transaction(conn):
             for row in rows:
-                existing = conn.execute(
-                    "select span_id from spans where span_id = ?", (row["span_id"],)
-                ).fetchone()
-                conn.execute(
-                    _UPSERT_SPAN_SQL,
-                    {k: v for k, v in row.items() if k not in {"claim", "is_error"}},
-                )
-                self._upsert_trace(conn, row, is_new_span=existing is None)
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+                params = {k: v for k, v in row.items() if k not in {"claim", "is_error"}}
+                cur = conn.execute(_INSERT_SPAN_IGNORE_SQL, params)
+                is_new_span = cur.rowcount == 1
+                if not is_new_span:
+                    conn.execute(_UPDATE_SPAN_SQL, params)
+                self._upsert_trace(conn, row, is_new_span=is_new_span)
 
     def _maybe_run_retention(self, *, force: bool = False) -> None:
         if self._config.retention_days <= 0 and self._config.max_spans <= 0:
@@ -649,8 +589,7 @@ class SqliteSpanExporter(SpanExporter):
     def _run_retention_locked(self, conn: sqlite3.Connection) -> None:
         if self._config.retention_days > 0:
             cutoff_ns = int((time.time() - self._config.retention_days * 86400) * 1_000_000_000)
-            self._begin_immediate(conn)
-            try:
+            with _immediate_transaction(conn):
                 affected = {
                     str(row[0])
                     for row in conn.execute(
@@ -661,14 +600,9 @@ class SqliteSpanExporter(SpanExporter):
                 conn.execute("delete from spans where start_time_ns < ?", (cutoff_ns,))
                 conn.execute(_DELETE_ORPHAN_TRACES_SQL)
                 self._recompute_trace_rollups(conn, affected)
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
 
         if self._config.max_spans > 0:
-            self._begin_immediate(conn)
-            try:
+            with _immediate_transaction(conn):
                 count_row = conn.execute("select count(*) from spans").fetchone()
                 span_count = int(count_row[0]) if count_row is not None else 0
                 overage = span_count - self._config.max_spans
@@ -690,10 +624,6 @@ class SqliteSpanExporter(SpanExporter):
                     )
                     conn.execute(_DELETE_ORPHAN_TRACES_SQL)
                     self._recompute_trace_rollups(conn, affected)
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         if not spans:
@@ -706,13 +636,11 @@ class SqliteSpanExporter(SpanExporter):
             self._maybe_run_retention()
             return SpanExportResult.SUCCESS
         except sqlite3.OperationalError as exc:
-            # Transient lock / busy — BatchSpanProcessor will retry next batch.
             if not self._export_error_logged:
                 logger.warning("sqlite span export failed (will retry): %s", exc)
                 self._export_error_logged = True
             return SpanExportResult.FAILURE
         except Exception as exc:
-            # Unrecoverable (bad path, schema mismatch, etc.): stop trying.
             self._disabled = True
             if not self._export_error_logged:
                 logger.warning("sqlite span export failed: %s", exc)

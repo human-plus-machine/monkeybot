@@ -1,12 +1,10 @@
-"""Extended instrumentation: provider wrapper, FastAPI, hook span events, trace id helpers."""
-
 from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from monkeybot.core.context import TurnContext
+from monkeybot.core.context import ActiveToolSet, TurnContext
 from monkeybot.core.llm.provider import (
     Message,
     Provider,
@@ -27,8 +25,6 @@ HookPhase = Literal["pre_tool", "post_tool"]
 
 
 class ObservingProvider:
-    """Wraps a :class:`~monkeybot.core.llm.provider.Provider` for direct (non-loop) ``stream`` calls."""
-
     def __init__(self, inner: Provider, *, turn_ctx: TurnContext | None = None) -> None:
         self._inner = inner
         self._turn_ctx = turn_ctx
@@ -100,7 +96,7 @@ class ObservingProvider:
             agent_md="",
             memory_index=[],
             skills=[],
-            tools=[],
+            tools=ActiveToolSet(),
             user_id=None,
             parent_run_id=None,
             model=model,
@@ -108,7 +104,6 @@ class ObservingProvider:
 
 
 def instrument_fastapi_app(app: object) -> None:
-    """Instrument a FastAPI app with OTel HTTP server spans (idempotent, defensive)."""
     if not is_observability_enabled():
         return
     if getattr(app, "_monkeybot_otel_fastapi_instrumented", False):
@@ -125,7 +120,6 @@ def instrument_fastapi_app(app: object) -> None:
 
 
 def get_current_trace_id_hex_optional() -> str | None:
-    """Return W3C trace id (32 lower-hex chars) for the current span, or ``None``."""
     if not is_observability_enabled():
         return None
     from opentelemetry import trace
@@ -139,7 +133,6 @@ def get_current_trace_id_hex_optional() -> str | None:
 
 
 def add_tool_hook_span_event(*, phase: HookPhase, tool_name: str) -> None:
-    """Record a hook lifecycle event on the active span (``monkeybot.tool`` when in loop)."""
     if not is_observability_enabled():
         return
     from opentelemetry import trace

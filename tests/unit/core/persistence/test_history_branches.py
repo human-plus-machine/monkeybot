@@ -1,5 +1,3 @@
-"""Branch store, branch ops, and the row-id navigator."""
-
 from __future__ import annotations
 
 import json
@@ -118,9 +116,6 @@ def _record(
     )
 
 
-# --- store -------------------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_create_adds_inactive_root_and_keeps_one_active(env) -> None:
     store = env.branches
@@ -163,9 +158,6 @@ async def test_active_non_root_and_delete(env) -> None:
     deleted = await env.branches.delete_session(SESSION)
     assert {r.branch_id for r in deleted} == {ROOT_BRANCH_ID, "b1"}
     assert await env.branches.list(SESSION) == []
-
-
-# --- ops ---------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -223,7 +215,6 @@ async def test_ops_refuse_rows_at_or_before_the_summary(env) -> None:
     await env.turn("u1", "a1")
     rows = await env.rows()
     summary = _text("assistant", f"{CONTEXT_SUMMARY_PREFIX}\nearlier")
-    # Compaction mid-turn: the continuation after the summary has no user row of its own.
     await env.history.reset(await env.thread(), [rows[0], summary, _text("assistant", "continued")])
     rows = await env.rows()
     for op, row in [("regenerate", rows[2]), ("edit", rows[0]), ("rewind", rows[0])]:
@@ -258,7 +249,6 @@ async def test_ops_after_the_summary_and_forks_are_allowed(env) -> None:
         anchor_row_id=rows[0].row_id,
     )
     assert [m.row_id for m in await env.history.load(forked.session_id)] == [rows[0].row_id]
-    # Cutting right after a user row before the summary would drop it.
     for row in (rows[2], rows[0]):
         with pytest.raises(HistoryRewriteError) as exc:
             await env.op("rewind", row.row_id)
@@ -266,7 +256,6 @@ async def test_ops_after_the_summary_and_forks_are_allowed(env) -> None:
         with pytest.raises(HistoryRewriteError) as exc:
             await _truncate(env, row.row_id)
         assert exc.value.code == "SUMMARIZED"
-    # The summary row's turn started before it, but rewinding there keeps it.
     for row in (rows[4], rows[3]):
         await env.op("rewind", row.row_id)
         assert await env.texts() == folded
@@ -335,9 +324,6 @@ async def test_activate_unbranched_root_is_noop_and_unknown_is_404(env) -> None:
     with pytest.raises(HistoryRewriteError) as exc:
         await activate_branch(branches=env.branches, session_id=SESSION, branch_id="nope")
     assert exc.value.status_code == 404
-
-
-# --- navigator ---------------------------------------------------------------
 
 
 @pytest.mark.asyncio
@@ -418,7 +404,6 @@ async def test_unrelated_branch_shows_no_point(env) -> None:
     await activate_branch(branches=env.branches, session_id=SESSION, branch_id=ROOT_BRANCH_ID)
     await env.op("edit", rows[2].row_id)
     await env.turn("v2", "b2")
-    # The second branch left before u3, so only its own point (at u2) shows.
     [point] = await env.points()
     assert point["anchor"] == {"row_id": (await env.rows())[2].row_id}
     assert len(point["options"]) == 2
@@ -516,9 +501,6 @@ async def test_random_ops_keep_every_branch_reachable(env, seed: int) -> None:
         assert sum(r.is_active for r in records) == 1
 
 
-# --- sidebar & purge -----------------------------------------------------------
-
-
 @pytest.mark.asyncio
 async def test_list_threads_hides_branches_and_overlay_shows_active(env) -> None:
     await env.turn("u1", "a1")
@@ -545,9 +527,6 @@ async def test_purge_wipes_every_thread_and_branch_row(env) -> None:
 @pytest.mark.asyncio
 async def test_resolve_without_branch_support_stays_on_session() -> None:
     assert await resolve_active_thread_id(object(), SESSION) == SESSION
-
-
-# --- truncate and fork -------------------------------------------------------
 
 
 async def _truncate(env: _Env, row_id: str | None) -> Any:
@@ -594,7 +573,6 @@ async def test_truncate_refuses_to_strand_a_branch(env) -> None:
     await env.turn("v2", "b2")
     branch_rows = await env.rows()
 
-    # The edit forked at a1; dropping it from either side loses the navigator.
     with pytest.raises(HistoryRewriteError) as exc:
         await _truncate(env, branch_rows[0].row_id)
     assert exc.value.code == "BRANCHES_IN_TAIL"
@@ -603,7 +581,6 @@ async def test_truncate_refuses_to_strand_a_branch(env) -> None:
         await _truncate(env, root_rows[0].row_id)
     assert exc.value.code == "BRANCHES_IN_TAIL"
 
-    # Keeping the fork row keeps both versions reachable.
     await _truncate(env, root_rows[1].row_id)
     assert await env.texts() == ["u1", "a1"]
     [point] = await env.points()
@@ -650,3 +627,68 @@ async def test_fork_copies_active_prefix_and_its_attachments(env, tmp_path) -> N
     assert not store.exists(result.session_id, later.attachment_id)
     assert await env.rows() == rows
     assert await env.branches.list(result.session_id) == []
+
+
+@pytest.mark.asyncio
+async def test_truncate_deletes_rows_directly_without_reset_fallback(
+    env: _Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await env.turn("u1", "a1")
+    await env.turn("u2", "a2")
+    rows = await env.rows()
+
+    async def fail_reset(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("truncate_active must delete rows without calling reset")
+
+    monkeypatch.setattr(env.history, "reset", fail_reset)
+    result = await _truncate(env, rows[0].row_id)
+    assert result.dropped == 3
+    assert [m.row_id for m in await env.rows()] == [rows[0].row_id]
+
+
+@pytest.mark.asyncio
+async def test_branch_and_fork_deduplicate_legacy_duplicate_row_ids(env: _Env) -> None:
+    await env.history._conn.execute(
+        """
+        INSERT INTO conversation_history
+            (thread_id, role, content, created_at, agent_scope, row_id)
+        VALUES
+            (?, 'user', ?, 1, 'a', 'dup'),
+            (?, 'assistant', ?, 2, 'a', 'dup'),
+            (?, 'user', ?, 3, 'a', 'u2'),
+            (?, 'assistant', ?, 4, 'a', 'a2')
+        """,
+        (
+            SESSION,
+            json.dumps([Text(text="u1").to_dict()]),
+            SESSION,
+            json.dumps([Text(text="a1").to_dict()]),
+            SESSION,
+            json.dumps([Text(text="u2").to_dict()]),
+            SESSION,
+            json.dumps([Text(text="a2").to_dict()]),
+        ),
+    )
+    await env.history._conn.commit()
+
+    forked = await fork_session(
+        history=env.history,
+        branches=env.branches,
+        attachments=None,
+        session_id=SESSION,
+        anchor_row_id="u2",
+    )
+    fork_rows = await env.history.load(forked.session_id)
+    assert len(fork_rows) == 3
+    assert len({m.row_id for m in fork_rows}) == 3
+    assert fork_rows[0].row_id == "dup"
+    assert fork_rows[1].row_id != "dup"
+    assert fork_rows[2].row_id == "u2"
+
+    branched = await env.op("rewind", "u2")
+    branch_rows = await env.history.load(branched.thread_id)
+    assert len(branch_rows) == 3
+    assert len({m.row_id for m in branch_rows}) == 3
+    assert branch_rows[0].row_id == "dup"
+    assert branch_rows[1].row_id != "dup"
+    assert branch_rows[2].row_id == "u2"

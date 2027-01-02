@@ -1,5 +1,3 @@
-"""Amazon S3 :class:`WorkspaceStorage` (``boto3``)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -13,8 +11,6 @@ _log = logging.getLogger(__name__)
 
 
 class S3WorkspaceStorage:
-    """Object-prefix layout: ``s3://bucket/{prefix}/{path}``."""
-
     def __init__(self, bucket: str, prefix: str = "") -> None:
         import boto3
 
@@ -166,6 +162,11 @@ class S3WorkspaceStorage:
             "s3 gc_prefix: skipped — configure S3 lifecycle rules on the bucket for prefix cleanup"
         )
         return {"scanned": 0, "deleted": 0, "errors": 0}
+
+    async def aclose(self) -> None:
+        closer = getattr(self._s3, "close", None)
+        if callable(closer):
+            await asyncio.to_thread(closer)
 
 
 __all__ = ["S3WorkspaceStorage"]

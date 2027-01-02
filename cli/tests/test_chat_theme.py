@@ -1,5 +1,3 @@
-"""Tests for chat TUI theme resolution."""
-
 from __future__ import annotations
 
 import re

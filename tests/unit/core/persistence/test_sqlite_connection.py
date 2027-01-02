@@ -1,10 +1,3 @@
-"""configure_connection must survive a concurrent first switch to WAL.
-
-``PRAGMA journal_mode=WAL`` takes an exclusive lock that does not honor
-``busy_timeout``. Parallel opens of a new database file raise
-``database is locked`` unless that one statement is retried.
-"""
-
 from __future__ import annotations
 
 import os
@@ -47,12 +40,6 @@ _CHILD = textwrap.dedent(
 
 
 class _ScriptedConnection:
-    """Forwards executes to a real connection.
-
-    The first ``failures`` ``PRAGMA journal_mode=WAL`` calls raise
-    ``database is locked``. ``failures is None`` raises on every attempt.
-    """
-
     def __init__(self, conn: aiosqlite.Connection, failures: int | None) -> None:
         self._conn = conn
         self._failures_left = failures
@@ -148,7 +135,6 @@ async def test_open_connection_memory_db() -> None:
 
 @pytest.mark.slow
 def test_concurrent_opens_do_not_lock(tmp_path: Path) -> None:
-    """Ten processes opening one new file must all finish. Five rounds."""
     script = tmp_path / "open_child.py"
     script.write_text(_CHILD)
     env = os.environ.copy()

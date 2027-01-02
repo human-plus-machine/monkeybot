@@ -1,15 +1,3 @@
-"""``CustomTool`` implementations that let the agent act on the user's Mac.
-
-Every tool here does the hard-safety check (``computer/safety.py``) itself,
-independent of whatever the soft ``permissions.yaml`` ask/allow ruleset decides
-to prompt for — see the module docstring in ``safety.py`` for why.
-
-Return convention matches the built-in tools' error envelope
-(``core/tools/core_tool_executor.py:_built_in_tool_error``): a JSON string,
-``{"ok": false, "error_kind": "validation"|"policy"|"runtime", "message", "hint"}``
-on failure, ``{"ok": true, ...}`` on success.
-"""
-
 from __future__ import annotations
 
 import json
@@ -26,8 +14,6 @@ from monkeybot.core.tools.core_tool_executor import _built_in_tool_error
 from monkeybot.core.tools.fs_worker import FsCancel, FsCancelledError, current_cancel, run_fs
 from monkeybot.core.types.types_tools import ToolDef
 
-# Directories skipped when recursing in ``computer_find``: caches, VCS internals,
-# dependency trees, and build outputs that bloat home-directory scans.
 _FIND_SKIP_DIRS: frozenset[str] = frozenset(
     {
         ".git",
@@ -65,8 +51,6 @@ _FIND_SKIP_DIRS: frozenset[str] = frozenset(
     }
 )
 
-# macOS opaque package bundles: matchable by their own name (e.g. ``Notes.app``),
-# but never descended into during ``computer_find``.
 _FIND_OPAQUE_BUNDLE_SUFFIXES: frozenset[str] = frozenset(
     {
         ".app",
@@ -93,13 +77,8 @@ _FIND_OPAQUE_BUNDLE_SUFFIXES: frozenset[str] = frozenset(
 
 _FIND_SKIPPED_DIRS_CAP = 20
 
-# Every tool name here must also appear in ``COMPUTER_TOOL_NAMES`` and
-# ``ALWAYS_SCOPE`` in ``computer/__init__.py`` — the tests pin that invariant.
-
 
 def _err(kind: safety.ErrorKind, message: str, hint: str) -> str:
-    # Delegates to the built-in tools' own envelope builder instead of
-    # duplicating its shape here, so the two can't drift apart.
     return _built_in_tool_error(kind, message, hint)
 
 
@@ -145,7 +124,6 @@ def _raise_if_cancelled() -> None:
 
 
 async def _run(fn: Callable[[], str]) -> str:
-    """Run a tool body off the event loop, translating errors into the error envelope."""
     cancel = FsCancel()
 
     def _exec() -> str:
@@ -192,7 +170,7 @@ class ComputerOpenTool:
                 return _err("validation", "path is required", "Pass a path string.")
             reveal = bool(args.get("reveal", False))
             app = args.get("app")
-            resolved = safety.resolve_user_path(raw_path, must_exist=True, allow_workspace=True)
+            resolved = safety.validate_open_path(raw_path, must_exist=True)
             if isinstance(app, str) and app.strip():
                 safety.open_path_with_app(resolved, app)
                 return _ok(path=str(resolved), opened_with=app)
@@ -317,7 +295,7 @@ class ComputerListDirTool:
             raw_path = args.get("path")
             if not isinstance(raw_path, str):
                 return _err("validation", "path is required", "Pass a directory path.")
-            resolved = safety.resolve_user_path(raw_path, must_exist=True)
+            resolved = safety.validate_browse_path(raw_path, must_exist=True)
             if not resolved.is_dir():
                 return _err("validation", f"Not a directory: {resolved}", "Pass a directory path.")
             include_hidden = bool(args.get("include_hidden", False))
@@ -402,7 +380,7 @@ class ComputerFindTool:
                 return _err("validation", "path is required", "Pass a directory path.")
             if not isinstance(raw_query, str) or not raw_query.strip():
                 return _err("validation", "query is required", "Pass a search string.")
-            resolved_root = safety.resolve_user_path(raw_path, must_exist=True)
+            resolved_root = safety.validate_browse_path(raw_path, must_exist=True)
             if not resolved_root.is_dir():
                 return _err(
                     "validation", f"Not a directory: {resolved_root}", "Pass a directory path."
@@ -574,16 +552,12 @@ class ComputerMoveTool:
                 return _err("validation", "path is required", "Pass the item to move.")
             if not isinstance(raw_dest, str):
                 return _err("validation", "destination is required", "Pass a destination path.")
-            src = safety.resolve_user_path(raw_path, must_exist=True, allow_workspace=True)
-            dest = safety.resolve_user_path(raw_dest, must_exist=False)
+            src, exporting = safety.validate_move_source(raw_path, must_exist=True)
+            dest = safety.validate_move_destination(raw_dest)
             overwrite = bool(args.get("overwrite", False))
-            exporting = safety.is_workspace_path(src)
-            if exporting:
-                safety.check_workspace_document(src, allow_dir=False)
 
             if dest.is_dir():
-                dest = dest / src.name
-                dest = safety.resolve_user_path(str(dest), must_exist=False)
+                dest = safety.validate_move_destination(str(dest / src.name))
 
             if src.is_dir() and (dest == src or safety.is_within(dest, src)):
                 return _err(
@@ -598,12 +572,6 @@ class ComputerMoveTool:
                     "Pass overwrite=true to replace it, or pick a different name.",
                 )
             if dest.exists() and overwrite:
-                # Trash the clobbered item rather than deleting it outright —
-                # "trash, never delete" is a hard invariant of this tool family,
-                # and an overwrite is exactly the kind of destructive step a
-                # user could regret. check_trashable's protected-folder checks
-                # also apply here as a second guard against clobbering something
-                # like a top-level home folder.
                 safety.trash_path(dest)
 
             if exporting:
@@ -626,13 +594,18 @@ class ComputerTrashTool:
         },
     )
 
+    def __init__(self, *, home_root: Path | None = None) -> None:
+        self._home_root = home_root
+
     async def execute(self, args: dict[str, object]) -> str:
         def body() -> str:
             raw_path = args.get("path")
             if not isinstance(raw_path, str):
                 return _err("validation", "path is required", "Pass the item to trash.")
-            resolved = safety.resolve_user_path(raw_path, must_exist=True)
-            dest = safety.trash_path(resolved)
+            resolved = safety.validate_trash_path(
+                raw_path, must_exist=True, home_root=self._home_root
+            )
+            dest = safety.trash_path(resolved, home_root=self._home_root)
             return _ok(path=str(resolved), trashed_to=str(dest))
 
         return await _run(body)

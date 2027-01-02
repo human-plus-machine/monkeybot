@@ -1,5 +1,3 @@
-"""Native durable goal lifecycle over scheduled-loop persistence."""
-
 from __future__ import annotations
 
 import asyncio

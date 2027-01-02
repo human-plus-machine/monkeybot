@@ -1,5 +1,3 @@
-"""T5 statistics and baseline comparison, with no live trial and no real baseline write."""
-
 from __future__ import annotations
 
 import json
@@ -27,14 +25,6 @@ from regression.t5.trials import (
 )
 from testkit.failure_ledger import LedgerWriter
 
-# Wilson score interval at z = 1.96, computed independently of stats.wilson_interval:
-#   denom = 1 + z²/n
-#   center = (p + z²/(2n)) / denom
-#   margin = z * sqrt(p(1-p)/n + z²/(4n²)) / denom
-# 4/8 → 0.215212526824 .. 0.784787473176
-# 6/8 → 0.409269879103 .. 0.928522311142
-# 2/8 → 0.071477688858 .. 0.590730120897
-# 6/10 → 0.312669547450 .. 0.831822418796
 _W4_8 = (0.215212526824, 0.784787473176)
 _W6_8 = (0.409269879103, 0.928522311142)
 _W2_8 = (0.071477688858, 0.590730120897)

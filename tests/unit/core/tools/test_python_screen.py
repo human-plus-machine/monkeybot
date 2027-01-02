@@ -1,5 +1,3 @@
-"""Tests for the ``wsp.python_screen`` heredoc handling and Python AST screen."""
-
 from __future__ import annotations
 
 import json
@@ -64,9 +62,6 @@ def _bash(script: str) -> InspectorToolCall:
     return _call(argv=["bash", "-c", script])
 
 
-# --------------------------------------------------------------------- heredoc split
-
-
 def test_split_heredocs_cuts_bodies_and_keeps_here_strings() -> None:
     script = "cat > f <<'EOF'\nhello $x\nEOF\npython3 <<< 'print(1)'\n"
     split = split_heredocs(script)
@@ -103,16 +98,13 @@ def test_segments_attribute_stdin_to_its_reader() -> None:
         {"argv": ["bash", "-c", "python3 - <<EOF\nprint(1)\nEOF\nbash <<X\nrm -rf build\nX\n"]},
         io=io,
     )
-    assert "rm -rf build" in segments  # a shell-read body is screened as a script
+    assert "rm -rf build" in segments
     assert io.stdin == [StdinSource(owner=("python3", "-"), text="print(1)", expands=True)]
 
 
 def test_segments_without_inputs_still_refuse_heredocs() -> None:
     with pytest.raises(UnscreenableScript, match="heredoc"):
         shell_script_segments({"argv": ["bash", "-c", "cat <<EOF\nx\nEOF\n"]})
-
-
-# --------------------------------------------------------------------- AST screen
 
 
 def _names(code: str, **kw: Any) -> list[str]:
@@ -167,9 +159,6 @@ def test_screen_deny_imports() -> None:
 def test_screen_needs_review(code: str) -> None:
     findings = screen_python(code, DEFAULT_WSP_DENY_CALLS, ())
     assert findings and all(f.kind == "needs_review" for f in findings)
-
-
-# --------------------------------------------------------------------- sources
 
 
 @pytest.mark.parametrize(
@@ -237,9 +226,6 @@ def test_stdin_of_a_script_is_data_not_code(tmp_path: Path) -> None:
     assert [s.code for s in sources] == ["print(1)"]
 
 
-# --------------------------------------------------------------------- inspector
-
-
 @pytest.mark.asyncio
 async def test_inspector_off_allows_everything() -> None:
     call = _call(argv=["python3", "-c", "import os; os.system('rm -rf /')"])
@@ -289,9 +275,6 @@ async def test_inspector_ignores_other_tools() -> None:
     assert (await PythonScreenInspector().check(call, _ctx(_ON))).kind == "allow"
 
 
-# --------------------------------------------------------------------- CommandTierInspector
-
-
 def _tier(tmp_path: Path) -> CommandTierInspector:
     path = tmp_path / "policy.yaml"
     path.write_text(
@@ -310,7 +293,7 @@ def _tier(tmp_path: Path) -> CommandTierInspector:
 async def test_tier_screens_heredocs_when_flag_on(tmp_path: Path) -> None:
     inspector = _tier(tmp_path)
     benign = _bash("cat > notes.md <<'EOF'\nhello\nEOF\n")
-    assert (await inspector.check(benign, _ctx(_OFF))).kind == "deny"  # today: refused
+    assert (await inspector.check(benign, _ctx(_OFF))).kind == "deny"
     assert (await inspector.check(benign, _ctx(_ON))).kind == "allow"
     shell_body = _bash("bash <<EOF\nrm -rf build\nEOF\n")
     assert (await inspector.check(shell_body, _ctx(_ON))).kind == "deny"
@@ -321,9 +304,6 @@ async def test_tier_unterminated_heredoc_still_denied_when_flag_on(tmp_path: Pat
     decision = await _tier(tmp_path).check(_bash("cat <<EOF\nno end\n"), _ctx(_ON))
     assert decision.kind == "deny"
     assert decision.message is not None and "unterminated heredoc" in decision.message
-
-
-# --------------------------------------------------------------------- review: shell bypasses
 
 
 def _unscreenable(script: str) -> str:
@@ -337,7 +317,7 @@ def _unscreenable(script: str) -> str:
     [
         "cat <<EOF\n$(rm -rf /)\nEOF\n",
         "cat <<EOF\n`rm -rf /`\nEOF\n",
-        "cat <<EOF\nx '$(rm -rf /)'\nEOF\n",  # quotes do not quote inside a heredoc
+        "cat <<EOF\nx '$(rm -rf /)'\nEOF\n",
     ],
 )
 def test_unquoted_heredoc_substitutions_are_screened(script: str) -> None:
@@ -368,7 +348,6 @@ def test_escaped_substitution_in_unquoted_heredoc_is_literal() -> None:
 
 @pytest.mark.parametrize("io", [None, ShellIO()])
 def test_comment_ends_at_its_line(io: ShellIO | None) -> None:
-    # Before: newlines became ``;`` and shlex dropped everything after ``#``.
     segments = shell_script_segments({"argv": ["bash", "-c", "# note\nrm -rf /"]}, io=io)
     assert "rm -rf /" in segments
     assert "echo 'a#b'" in shell_script_segments({"argv": ["bash", "-c", "echo a#b"]}, io=io)
@@ -417,9 +396,6 @@ def test_redirect_targets_are_recorded() -> None:
     io = ShellIO()
     shell_script_segments({"argv": ["bash", "-c", "echo x > a.py; echo y >> b.py 2>&1"]}, io=io)
     assert io.writes[:2] == ["a.py", "b.py"]
-
-
-# --------------------------------------------------------------------- review: Python bypasses
 
 
 @pytest.mark.parametrize(
@@ -569,9 +545,6 @@ async def test_tier_denies_review_examples_when_flag_on(tmp_path: Path) -> None:
         "cat <<'EOF' | bash\nrm -rf /\nEOF\n",
     ):
         assert (await inspector.check(_bash(script), _ctx(_ON))).kind == "deny", script
-
-
-# --------------------------------------------------------------------- re-review (b4dad238)
 
 
 @pytest.mark.parametrize(
@@ -735,9 +708,6 @@ async def test_unscreenable_script_with_python_names_the_shell_construct() -> No
     assert "cannot be checked" in decision.message and "eval" in decision.message
 
 
-# --------------------------------------------------------------------- re-review (3f530b6d)
-
-
 def test_same_script_twice_is_screened_once_and_not_its_own_writer(tmp_path: Path) -> None:
     (tmp_path / "x.py").write_text("print('running x.py')", encoding="utf-8")
     assert _codes(["bash", "-c", "python3 x.py && python3 x.py"], tmp_path) == [
@@ -754,7 +724,6 @@ def test_same_script_twice_named_by_another_step_does_not_crash(tmp_path: Path) 
 
 
 def test_overwrite_check_uses_code_as_read(tmp_path: Path) -> None:
-    # a.py names b.py and b.py names a.py: both are flagged, whichever is judged first.
     (tmp_path / "a.py").write_text("open('b.py', 'w')", encoding="utf-8")
     (tmp_path / "b.py").write_text("open('a.py', 'w')", encoding="utf-8")
     sources = _codes(["bash", "-c", "python3 a.py && python3 b.py"], tmp_path)

@@ -1,8 +1,3 @@
-"""Hardening tests for home-folder access (PR #431 review findings).
-
-One class per review issue; each test pins the behaviour a spike proved broken.
-"""
-
 from __future__ import annotations
 
 import shutil
@@ -57,9 +52,6 @@ def workspace(home: Path) -> Path:
     return ws
 
 
-# ---------------------------------------------------------------- Critical #1
-
-
 class TestHomeSearchDoesNotLeakCredentials:
     def _home_with_secrets(self, home: Path) -> None:
         (home / ".aws").mkdir()
@@ -102,7 +94,6 @@ class TestHomeSearchDoesNotLeakCredentials:
         assert seen, "ripgrep was not used"
         assert "!**/.env.*" in seen[0]
         assert "!**/Library/Mail/**" in seen[0]
-        # inside the workspace nothing is excluded: its own .env is the agent's
         seen.clear()
         (workspace / ".env").write_text("ZZTOPSECRET\n", encoding="utf-8")
         assert svc.grep("ZZTOPSECRET", root=str(workspace))["matches"]
@@ -137,9 +128,6 @@ class TestHomeSearchDoesNotLeakCredentials:
         assert "**/.ssh/**" in globs or "**/.ssh" in globs
 
 
-# ---------------------------------------------------------------- Critical #2
-
-
 class TestMountedRootIsNotACredentialRoot:
     def test_absolute_in_workspace_root_works_when_workspace_root_env_is_set(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -164,9 +152,6 @@ class TestMountedRootIsNotACredentialRoot:
         with pytest.raises(WorkspaceError) as exc:
             svc.glob_paths("*", root="~/.ssh")
         assert exc.value.code == "credential_denied"
-
-
-# ---------------------------------------------------------------- Critical #3
 
 
 class TestRunCommandCredentialsInGrantedFolder:
@@ -205,12 +190,6 @@ class TestRunCommandCredentialsInGrantedFolder:
     def test_validate_paths_allows_mempalace_search_in_dot_monkeybot_workspace(
         self, home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Desktop workspaces sit under ~/.monkeybot with subtree-only ALLOWED_PATHS.
-
-        ``cwd`` (``"."``) and non-path args like ``mempalace search <query>`` must not
-        trip ``Path '.' is a protected credential path`` while non-workspace config
-        files and sibling workspaces under ``~/.monkeybot`` stay denied.
-        """
         desktop_ws = home / ".monkeybot" / "workspaces" / "aurigaos" / "workspace"
         nested_sub = desktop_ws / "sub"
         nested_sub.mkdir(parents=True)
@@ -232,8 +211,6 @@ class TestRunCommandCredentialsInGrantedFolder:
             term._validate_paths(args, command=cmd, cwd=desktop_ws, extra_allowed_paths=[])
             term._validate_paths(args, command=cmd, cwd=nested_sub, extra_allowed_paths=[])
 
-        # Sibling agent config and other workspaces under ~/.monkeybot remain denied even
-        # when ~/.monkeybot itself is passed as a broad extra_allowed_paths grant.
         for forbidden in (agent_cfg / "permissions.yaml", other_ws / "secret.txt"):
             with pytest.raises(SecurityError, match="protected credential path"):
                 term._validate_paths(
@@ -243,7 +220,6 @@ class TestRunCommandCredentialsInGrantedFolder:
                     extra_allowed_paths=[home / ".monkeybot"],
                 )
 
-        # Using a sibling workspace as cwd must also stay denied.
         with pytest.raises(SecurityError, match="protected credential path"):
             term._validate_paths(
                 ["-la"],
@@ -259,9 +235,6 @@ class TestRunCommandCredentialsInGrantedFolder:
     def test_validate_paths_denies_nested_credentials_in_granted_workspace_like_subdirs(
         self, home: Path, proj: Path, rel_path: str
     ) -> None:
-        """Workspace-relative ALLOWED_PATHS (./src/, ./code/, ./tests/) must anchor to
-        ``workspace_root``, not to an external granted ``cwd`` — otherwise ``~/Projects/src/.env``
-        would be wrongly exempted by ``prefix_roots``."""
         desktop_ws = home / ".monkeybot" / "workspaces" / "aurigaos" / "workspace"
         desktop_ws.mkdir(parents=True)
         for rel_dir in ("src", "code/.ssh", "tests"):
@@ -275,9 +248,7 @@ class TestRunCommandCredentialsInGrantedFolder:
             allowed_path_prefixes=("./src/", "./code/", "./tests/", "../memory/"),
             workspace_root=desktop_ws,
         )
-        # Ordinary file in granted folder works.
         term._validate_paths(["./src/app.py"], command="cat", cwd=proj, extra_allowed_paths=[proj])
-        # Nested credentials in src/code/tests inside the granted folder stay denied.
         with pytest.raises(SecurityError, match="protected credential path"):
             term._validate_paths([rel_path], command="cat", cwd=proj, extra_allowed_paths=[proj])
 
@@ -285,7 +256,6 @@ class TestRunCommandCredentialsInGrantedFolder:
     async def test_executor_runs_commands_in_dot_monkeybot_workspace_and_blocks_granted_src_env(
         self, home: Path, proj: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """End-to-end CoreToolExecutor regression for Bug A + granted-folder credential screening."""
         desktop_ws = home / ".monkeybot" / "workspaces" / "aurigaos" / "workspace"
         desktop_ws.mkdir(parents=True)
         (desktop_ws / "hello.txt").write_text("hi\n", encoding="utf-8")
@@ -309,7 +279,6 @@ class TestRunCommandCredentialsInGrantedFolder:
         assert err is None and out is not None
         assert "hello.txt" in out
 
-        # Granted folder's src/.env must stay blocked even with CoreToolExecutor's default ./src/ prefix.
         ctx.turn_write_path_grants.add(str(proj.resolve()))
         out2, err2 = unwrap_tool_execution_result(
             await ex.execute(
@@ -379,9 +348,7 @@ class TestRunCommandCredentialsInGrantedFolder:
         proj.mkdir()
         profile = _seatbelt_jail_profile(JailRoots(read_write=(proj,), credential_scopes=(proj,)))
         assert "(regex" in profile
-        # case-insensitive character classes for the filename patterns
         assert "[eE][nN][vV]" in profile
-        # no scopes -> no rules (the workspace is deliberately not a scope)
         plain = _seatbelt_jail_profile(JailRoots(read_write=(proj,)))
         assert "(regex" not in plain
 
@@ -425,9 +392,6 @@ class TestRunCommandCredentialsInGrantedFolder:
         assert secret not in proc.stdout
 
 
-# ------------------------------------------------------------------- High #1
-
-
 class TestChangeStoreIgnoresOutOfWorkspaceWrites:
     def test_capture_skips_granted_home_files(self, home: Path, workspace: Path) -> None:
         desk = home / "Desktop"
@@ -457,9 +421,6 @@ class TestChangeStoreIgnoresOutOfWorkspaceWrites:
         store = ChangeStore(workspace)
         with pytest.raises(ChangeRevertError):
             store._restore("s1", "/etc/hosts", {"action": "modify", "before_sha": "x"})
-
-
-# ------------------------------------------------------------------- High #2
 
 
 class TestSharedTildeExpansion:
@@ -506,7 +467,7 @@ class TestSharedTildeExpansion:
         want = (home / "Desktop").resolve()
         assert want in roots.read_write
         assert want in roots.credential_scopes
-        assert want not in roots.read_only  # read grant covered by the write grant
+        assert want not in roots.read_only
         assert not [p for p in roots.read_write if "~" in str(p)]
 
     @pytest.mark.parametrize("raw", ["~nosuchuser/x.txt", "~nosuchuser/../../etc/hosts"])
@@ -552,9 +513,6 @@ class TestSharedTildeExpansion:
     ) -> None:
         term = TerminalExecutor(allowed_path_prefixes=[workspace])
         term._validate_paths(["~nosuchuser"], command="echo", cwd=workspace, extra_allowed_paths=[])
-
-
-# ------------------------------------------------------------------- High #3
 
 
 class TestInspectorSeesEveryArgumentAlias:
@@ -616,9 +574,6 @@ class TestInspectorSeesEveryArgumentAlias:
         assert d.kind == "allow"
 
 
-# ------------------------------------------------------------------- High #6
-
-
 class TestListDirHomeAndGrants:
     @pytest.fixture
     def tree(self, home: Path, workspace: Path) -> Path:
@@ -671,7 +626,6 @@ class TestListDirHomeAndGrants:
     def test_a_service_without_home_reads_stays_workspace_only(
         self, tree: Path, workspace: Path
     ) -> None:
-        """What ``/api/workspace/list`` builds: no home reads, no grants."""
         svc = WorkspaceFileService(workspace)
         assert {e["name"] for e in svc.list_directory(None)} == {"skills", "w.txt"}
         for raw in ("~/Desktop", str(tree), "../.."):
@@ -731,9 +685,6 @@ class TestListDirHomeAndGrants:
         assert "credential_denied" in err
 
 
-# ---------------------------------------------------------------- Medium #1
-
-
 class TestOpenSandboxRunCommandPaths:
     @pytest.mark.asyncio
     async def test_host_folder_path_is_denied_not_prompted_when_sandbox_is_active(
@@ -745,7 +696,6 @@ class TestOpenSandboxRunCommandPaths:
         d = await active.check(call, _ctx())
         assert d.kind == "deny"
         assert "OpenSandbox" in (d.message or "")
-        # Host mode (and the default) still asks for the folder.
         host = PathGrantInspector(workspace_root=workspace, sandbox_active=lambda: False)
         assert (await host.check(call, _ctx())).kind == "confirm"
         assert (await PathGrantInspector(workspace_root=workspace).check(call, _ctx())).kind == (
@@ -760,7 +710,6 @@ class TestOpenSandboxRunCommandPaths:
         insp = PathGrantInspector(workspace_root=workspace, sandbox_active=lambda: True)
         inside = InspectorToolCall("1", "run_command", {"argv": ["ls", str(workspace)]})
         assert (await insp.check(inside, _ctx())).kind == "allow"
-        # File tools run on the host even with a sandbox: they still ask per folder.
         write = InspectorToolCall("1", "write_file", {"path": "~/Desktop/a.txt"})
         assert (await insp.check(write, _ctx())).kind == "confirm"
 
@@ -772,7 +721,6 @@ class TestOpenSandboxRunCommandPaths:
         desktop = home / "Desktop"
         desktop.mkdir()
         monkeypatch.setenv("SANDBOX_ENABLED", "true")
-        # pytest's tmp_path lives under the OS temp dir, which is always an allowed cwd.
         elsewhere = home.parent / "os-temp"
         elsewhere.mkdir()
         monkeypatch.setattr("tempfile.gettempdir", lambda: str(elsewhere))
@@ -793,9 +741,6 @@ class TestOpenSandboxRunCommandPaths:
         )
         assert "or a folder the user has granted" not in text
         assert "granted home folders are not mounted" in text
-
-
-# ---------------------------------------------------------------- Medium #2
 
 
 class TestAbsoluteGrantedSymlinks:

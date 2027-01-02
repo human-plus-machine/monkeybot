@@ -1,5 +1,3 @@
-"""Tests for realtime client frame encoding helpers."""
-
 from __future__ import annotations
 
 import json

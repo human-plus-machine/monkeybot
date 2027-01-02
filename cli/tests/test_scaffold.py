@@ -1,5 +1,3 @@
-"""Tests for CLI scaffolding (``monkeybot_cli.scaffold``)."""
-
 from __future__ import annotations
 
 import argparse
@@ -10,7 +8,7 @@ import yaml
 
 from monkeybot_cli.compat import COMPATIBLE_CORE_RANGE
 from monkeybot_cli.scaffold import (
-    monkeybot_dep_for_provider,
+    monkeybot_requirement,
     run_new,
     run_refresh,
     write_agent_pyproject,
@@ -66,7 +64,7 @@ def test_run_new_creates_bundle(tmp_path: Path) -> None:
     assert f"monkeybot[gemini,sandbox,web-search,memory]{COMPATIBLE_CORE_RANGE}" in pyproject
     assert '"monkeybot-browser-mcp>=0.2.0,<1"' in pyproject
     assert "[tool.uv]\npackage = false" in pyproject
-    assert 'override-dependencies = ["pillow>=13"]' in pyproject
+    assert "override-dependencies" not in pyproject
     assert "[tool.uv.sources]" not in pyproject
 
 
@@ -172,8 +170,8 @@ def test_run_refresh_adds_template_commands_and_keeps_extras(tmp_path: Path) -> 
     assert "- mempalace\n" in text
     assert "officecli" in text
     assert "./custom-data/" in text
-    assert "- ./tests/\n" not in text  # create-only prefixes are not re-added by refresh
-    assert "- ./\n" not in text  # the whole workspace is never allowed by default
+    assert "- ./tests/\n" not in text
+    assert "- ./\n" not in text
     assert "../memory/mempalace/" in text
     assert "my-custom-deny" in text
     assert agent_md.read_text(encoding="utf-8") == "custom persona\n"
@@ -210,17 +208,20 @@ def test_run_refresh_requires_existing_agent(tmp_path: Path) -> None:
         run_refresh(dest=tmp_path)
 
 
-def test_monkeybot_dep_for_provider_aliases() -> None:
-    assert monkeybot_dep_for_provider("openai") == f"monkeybot[openai]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider("anthropic") == f"monkeybot[claude]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider("aws_bedrock") == f"monkeybot[bedrock]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider(None) == f"monkeybot[gemini]{COMPATIBLE_CORE_RANGE}"
-    assert monkeybot_dep_for_provider("fake") == f"monkeybot{COMPATIBLE_CORE_RANGE}"
+def test_monkeybot_requirement_provider_aliases() -> None:
+    assert monkeybot_requirement(provider="openai") == f"monkeybot[openai]{COMPATIBLE_CORE_RANGE}"
+    assert (
+        monkeybot_requirement(provider="anthropic") == f"monkeybot[claude]{COMPATIBLE_CORE_RANGE}"
+    )
+    assert (
+        monkeybot_requirement(provider="aws_bedrock")
+        == f"monkeybot[bedrock]{COMPATIBLE_CORE_RANGE}"
+    )
+    assert monkeybot_requirement(provider=None) == f"monkeybot[gemini]{COMPATIBLE_CORE_RANGE}"
+    assert monkeybot_requirement(provider="fake") == f"monkeybot{COMPATIBLE_CORE_RANGE}"
 
 
 def test_monkeybot_requirement_dedupes_provider_in_extras() -> None:
-    from monkeybot_cli.scaffold import monkeybot_requirement
-
     dep = monkeybot_requirement(provider="openai", extras=["openai", "postgres"])
     assert dep == f"monkeybot[openai,postgres]{COMPATIBLE_CORE_RANGE}"
 
@@ -269,9 +270,6 @@ def _command_denied(path: Path, args: dict[str, object]) -> bool:
     lines = [norm_run_command_line(args) or "", *shell_script_segments(args)]
     regexes = [re.compile(pattern, re.IGNORECASE) for pattern in policy.deny_patterns]
     return any(rx.search(line) for rx in regexes for line in lines if line)
-
-
-# --- coding template ---
 
 
 def test_default_template_is_unchanged_by_the_coding_template(tmp_path: Path) -> None:
@@ -328,9 +326,8 @@ def test_coding_template_installs_overlay_files(tmp_path: Path) -> None:
     ):
         assert binary in allow["allowed_commands"], binary
     assert "./" in allow["allowed_path_prefixes"]
-    assert any("pip" in p and "install" in p for p in allow["deny_patterns"])  # install deny kept
+    assert any("pip" in p and "install" in p for p in allow["deny_patterns"])
 
-    # The overrides file itself is a template input, never copied into the agent.
     assert not (cfg / "monkeybot.overrides.yaml").exists()
     assert _permission_effect(cfg / "permissions.yaml", "git commit -m msg") == "allow"
     assert _permission_effect(cfg / "permissions.yaml", "git push") == "ask"
@@ -402,7 +399,6 @@ def test_coding_template_merges_overrides_into_active_config(tmp_path: Path) -> 
     assert doc["runtime"]["transcript_enabled"] is True
     assert doc["model"]["context_window"] == 200000
     assert doc["model"]["max_turns"] == 100
-    # --provider/--model still win over the template, and unrelated keys survive the merge.
     assert doc["model"]["provider"] == "anthropic" and doc["model"]["name"] == "claude-x"
     assert doc["paths"]["workspace_root"] == "./workspace"
     assert doc["runtime"]["port"] == 8080
@@ -504,8 +500,6 @@ def test_coding_template_does_not_retemplate_an_existing_config(tmp_path: Path) 
     )
     cfg = tmp_path / "monkeybot_config"
     doc = yaml.safe_load((cfg / "monkeybot.yaml").read_text(encoding="utf-8"))
-    # Existing live config is never re-templated without --force, but an explicit
-    # provider/model on a later `new` still updates those fields.
     assert "coding" not in doc
     assert doc["model"]["provider"] == "anthropic"
     assert doc["model"]["name"] == "claude-x"

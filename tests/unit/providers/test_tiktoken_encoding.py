@@ -1,5 +1,3 @@
-"""The shared tiktoken encoding is loaded once, at import."""
-
 from __future__ import annotations
 
 import logging
@@ -16,8 +14,6 @@ from monkeybot.providers._openai_compat import (
     tiktoken_encoding_for_model,
 )
 
-# tiktoken/load.py fetches this URL with requests.get when the on-disk cache misses.
-# urllib3 raises requests.ConnectionError; the text is that pool error for this host.
 _COLD_CACHE_CONNECTION_ERROR = (
     "HTTPSConnectionPool(host='openaipublic.blob.core.windows.net', port=443): "
     "Max retries exceeded with url: /encodings/cl100k_base.tiktoken "
@@ -87,10 +83,6 @@ def test_preload_failure_does_not_break_import_or_poison_the_cache(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A cold cache that cannot reach the encoding file must not fail the import.
-
-    The count path still raises that error, and a later successful read is used.
-    """
     import requests
     import tiktoken
 

@@ -1,5 +1,3 @@
-"""History append + durable outbox enqueue."""
-
 from __future__ import annotations
 
 import logging
@@ -24,7 +22,6 @@ def is_synthetic_wake_text(text: str) -> bool:
 
 
 def visible_text(message: Message) -> str:
-    """User-visible text only (skip thinking and tool-request blocks)."""
     parts = [b.text for b in message.content if isinstance(b, Text) and b.text.strip()]
     return "\n".join(parts).strip()
 
@@ -64,7 +61,6 @@ async def _append_atomic(
     message_id: str,
     outbox: dict[str, Any],
 ) -> None:
-    """Persist history + outbox using ``message_id`` as the idempotency key."""
     await append_with(
         thread_id,
         message,
@@ -84,11 +80,6 @@ async def persist_message(
     ingest: bool,
     message_id: str | None = None,
 ) -> None:
-    """Append a history row and, when ``ingest`` is set, enqueue a memory outbox row.
-
-    History is canonical. An outbox failure after a successful history commit is
-    logged and does not fail the turn.
-    """
     mid = message_id or new_message_id()
     text = visible_text(message) if ingest else ""
     should_ingest = bool(

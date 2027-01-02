@@ -1,11 +1,3 @@
-"""In-process gateway app for scripted scenarios.
-
-Builds the production ``create_app`` with its lifespan, a temporary agent
-root, and ``MODEL_PROVIDER=fake`` pointed at ``MONKEYBOT_FAKE_PROVIDER_SCRIPT``.
-HTTP JSON uses ``ASGITransport``. ``GET /events`` uses :mod:`testkit.sse`
-because that transport buffers until the body ends.
-"""
-
 from __future__ import annotations
 
 import os
@@ -40,8 +32,6 @@ _DEFAULT_CONFIG: dict[str, Any] = {
     "sandbox": {"enabled": False},
 }
 
-# Isolation defaults. A caller ``env`` mapping overrides these. Path keys are
-# forced again so a scenario cannot point the process at a live database.
 _ISOLATION: dict[str, str] = {
     "MONKEYBOT_OTEL_ENABLED": "false",
     "ATTACHMENTS_ENABLED": "false",
@@ -51,6 +41,10 @@ _ISOLATION: dict[str, str] = {
 }
 _DROP = (
     "MONKEYBOT_WORKSPACE_ROOT_OVERRIDE",
+    "MONKEYBOT_WORKSPACE_ROOT",
+    "AGENT_MD",
+    "MCP_CONFIG",
+    "SKILLS_PATH",
     "MONKEYBOT_FAKE_PROVIDER_EVENTS",
     "MONKEYBOT_AGENT_ID",
     "ARTIFACTS_PATH",
@@ -65,13 +59,10 @@ _DROP = (
 )
 
 
-class GatewayHarnessError(RuntimeError):
-    """The in-process gateway could not be prepared or called."""
+class GatewayHarnessError(RuntimeError): ...
 
 
 class GatewaySession:
-    """One running gateway. JSON routes go through ``client``."""
-
     def __init__(
         self,
         app: Any,
@@ -114,6 +105,28 @@ class GatewaySession:
 
 
 @asynccontextmanager
+async def _lifespan(
+    app: Any,
+    *,
+    startup_timeout: float = 60,
+    shutdown_timeout: float = 45,
+) -> AsyncIterator[None]:
+    manager = LifespanManager(
+        app,
+        startup_timeout=startup_timeout,
+        shutdown_timeout=shutdown_timeout,
+    )
+    started = False
+    try:
+        await manager.__aenter__()
+        started = True
+        yield
+    finally:
+        if started:
+            await manager.__aexit__(None, None, None)
+
+
+@asynccontextmanager
 async def open_gateway(
     *,
     script: str | Path,
@@ -121,16 +134,6 @@ async def open_gateway(
     env: Mapping[str, str] | None = None,
     db_from_config: bool = False,
 ) -> AsyncIterator[GatewaySession]:
-    """Start ``create_app`` inside a temp agent root and close it on exit.
-
-    ``script`` is the provider script file contents, or a path to read. The
-    gateway loads it through ``MONKEYBOT_FAKE_PROVIDER_SCRIPT``. No port is
-    bound.
-
-    ``db_from_config`` leaves ``DB_URL`` unset so ``paths.db_url`` in the
-    temp config is the database setting. The default pins a temp sqlite file
-    so a scenario cannot point the process at a live database.
-    """
     with tempfile.TemporaryDirectory(prefix="mb-gateway-") as raw:
         root = Path(raw)
         script_path = _install_script(root, script)
@@ -147,27 +150,18 @@ async def open_gateway(
             drop = (*_DROP, "DB_URL")
         else:
             updates["DB_URL"] = "sqlite:///data/monkeybot.db"
-        updates["MONKEYBOT_FAKE_PROVIDER_SCRIPT"] = str(script_path)
-        # Layout export writes absolute paths into the process. Pin this root's
-        # files here so a previous run cannot leave AGENT_MD on a deleted temp dir.
-        updates["AGENT_MD"] = str(config_dir / "AGENT.md")
-        updates["MCP_CONFIG"] = str(config_dir / "mcp.json")
-        updates["SKILLS_PATH"] = str(root / "skills")
-        updates["MONKEYBOT_WORKSPACE_ROOT"] = str(root / "workspace")
         previous = _push_env(updates, drop)
         reset_runtime_env_state_for_tests()
-        app = create_app()
+        from monkeybot.core.testing.mocks_provider import load_scripted_provider
+
+        app = create_app(provider_override=load_scripted_provider(script_path))
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 123)),
             base_url="http://gateway.test",
             timeout=30,
         )
-        manager = LifespanManager(app, startup_timeout=60, shutdown_timeout=45)
-        started = False
         try:
-            await manager.__aenter__()
-            started = True
-            async with client:
+            async with _lifespan(app), client:
                 yield GatewaySession(
                     app,
                     client,
@@ -175,10 +169,6 @@ async def open_gateway(
                     script_path=script_path,
                 )
         finally:
-            if started:
-                # Shutdown even when the body raised. LifespanManager skips it
-                # on an exception, and a live app would leak into the next test.
-                await manager.__aexit__(None, None, None)
             _pop_env(previous)
             reset_runtime_env_state_for_tests()
 

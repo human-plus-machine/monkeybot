@@ -1,5 +1,3 @@
-"""monkeybot mcp-login — browser sign-in for one remote MCP server."""
-
 from __future__ import annotations
 
 import argparse
@@ -20,7 +18,6 @@ CLIENT_SECRET_ENV = "MONKEYBOT_MCP_CLIENT_SECRET"
 
 
 def run_mcp_login(args: argparse.Namespace) -> int:
-    """Sign in, print JSON progress on stdout, and return 0 when the attempt finishes."""
     client_secret = args.client_secret or os.environ.get(CLIENT_SECRET_ENV, "")
     try:
         result = asyncio.run(
@@ -45,7 +42,6 @@ def run_mcp_login(args: argparse.Namespace) -> int:
 
 
 def register(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Register the ``mcp-login`` subcommand."""
     command = sub.add_parser(
         "mcp-login",
         help="Sign in to a remote MCP server in the browser",

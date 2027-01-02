@@ -1,10 +1,3 @@
-"""Store a repeated ``read_file`` result once.
-
-The ledger is a hint. A stub is stored only when the earlier result is still in
-this thread and its text still matches. Anything else — a different thread, a
-cleared ledger, a missing or trimmed row — stores the full text again.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -22,7 +15,6 @@ from monkeybot.core.types.content_blocks import ContentBlock, Text, ToolResponse
 
 logger = logging.getLogger(__name__)
 
-# Shorter results cost less than a history load plus a stub the model must interpret.
 READ_REPEAT_MIN_CHARS = 2000
 
 STUB_NOTE = (
@@ -40,12 +32,12 @@ class _ReadIdentity:
     total_lines: int
     truncated: bool
     next_offset: int | None
+    char_offset: int = 0
+    next_char_offset: int | None = None
 
 
 @dataclass(frozen=True)
 class _ReadDecision:
-    """What to record after the batch is stored, for one ``read_file`` result."""
-
     call_id: str
     thread_id: str
     path: str
@@ -53,10 +45,10 @@ class _ReadDecision:
     end_line: int
     original_text: str
     stub_text: str | None
+    char_offset: int = 0
 
 
 def text_hash(text: str) -> str:
-    """Stable hash of a stored tool result. The text itself is not kept."""
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
@@ -67,7 +59,6 @@ def _as_int(value: object) -> int | None:
 
 
 def _read_identity(text: str) -> _ReadIdentity | None:
-    """Path and line range of a successful ``read_file`` body, or ``None``."""
     try:
         payload = json.loads(text)
     except json.JSONDecodeError:
@@ -84,7 +75,18 @@ def _read_identity(text: str) -> _ReadIdentity | None:
         return None
     truncated = payload.get("truncated") is True
     next_offset = _as_int(payload.get("next_offset"))
-    return _ReadIdentity(path, start, end, total, truncated, next_offset)
+    char_offset = _as_int(payload.get("char_offset")) or 0
+    next_char_offset = _as_int(payload.get("next_char_offset"))
+    return _ReadIdentity(
+        path,
+        start,
+        end,
+        total,
+        truncated,
+        next_offset,
+        char_offset=char_offset,
+        next_char_offset=next_char_offset,
+    )
 
 
 def _stub_text(identity: _ReadIdentity) -> str:
@@ -97,10 +99,14 @@ def _stub_text(identity: _ReadIdentity) -> str:
         "total_lines": identity.total_lines,
         "note": STUB_NOTE,
     }
+    if identity.char_offset > 0:
+        stub["char_offset"] = identity.char_offset
     if identity.truncated:
         stub["truncated"] = True
     if identity.next_offset is not None:
         stub["next_offset"] = identity.next_offset
+    if identity.next_char_offset is not None:
+        stub["next_char_offset"] = identity.next_char_offset
     return json.dumps(stub, ensure_ascii=False)
 
 
@@ -111,7 +117,6 @@ def _response_text(block: ToolResponse) -> str:
 async def _stored_texts(
     history: HistoryStore, thread_id: str, call_ids: set[str]
 ) -> dict[str, str] | None:
-    """Text of the named tool responses, or ``None`` when history cannot be read."""
     try:
         rows = await history.load(thread_id)
     except Exception:
@@ -136,10 +141,6 @@ async def replace_repeated_reads(
     thread_id: str,
     ledger: FileReadLedger | None,
 ) -> tuple[list[ContentBlock], list[_ReadDecision]]:
-    """Replace a confirmed repeat with a stub. The first read of a range is unchanged.
-
-    History is loaded only when a ledger hint says this exact text was stored before.
-    """
     prepared = list(blocks)
     if ledger is None:
         return prepared, []
@@ -154,7 +155,13 @@ async def replace_repeated_reads(
         identity = _read_identity(text)
         if identity is None:
             continue
-        shown = ledger.shown_read(thread_id, identity.path, identity.start_line, identity.end_line)
+        shown = ledger.shown_read(
+            thread_id,
+            identity.path,
+            identity.start_line,
+            identity.end_line,
+            identity.char_offset,
+        )
         if shown is None or shown.stubbed or shown.text_hash != text_hash(text):
             continue
         candidates.append((index, block, identity, shown.call_id))
@@ -170,7 +177,11 @@ async def replace_repeated_reads(
         if stored is None or text_hash(stored) != text_hash(text):
             if confirmed is not None:
                 ledger.forget_shown_read(
-                    thread_id, identity.path, identity.start_line, identity.end_line
+                    thread_id,
+                    identity.path,
+                    identity.start_line,
+                    identity.end_line,
+                    identity.char_offset,
                 )
             continue
         stub = _stub_text(identity)
@@ -189,6 +200,7 @@ async def replace_repeated_reads(
                 end_line=identity.end_line,
                 original_text=text,
                 stub_text=stub,
+                char_offset=identity.char_offset,
             )
         )
         logger.info(
@@ -222,6 +234,7 @@ async def replace_repeated_reads(
                 end_line=identity.end_line,
                 original_text=text,
                 stub_text=None,
+                char_offset=identity.char_offset,
             )
         )
     return prepared, decisions
@@ -232,11 +245,6 @@ def remember_stored_reads(
     decisions: Sequence[_ReadDecision],
     ledger: FileReadLedger | None,
 ) -> None:
-    """Record a read only when the stored text is the text the tool returned.
-
-    A stub marks the existing hint so the next read of that range is sent in full.
-    A trimmed result is not recorded, and a later read sends the file again.
-    """
     if ledger is None or not decisions:
         return
     by_id: dict[str, str] = {}
@@ -258,6 +266,7 @@ def remember_stored_reads(
                     decision.path,
                     decision.start_line,
                     decision.end_line,
+                    decision.char_offset,
                 )
             continue
         if kept != decision.original_text:
@@ -270,4 +279,5 @@ def remember_stored_reads(
             call_id=decision.call_id,
             text_hash=text_hash(kept),
             stubbed=False,
+            char_offset=decision.char_offset,
         )

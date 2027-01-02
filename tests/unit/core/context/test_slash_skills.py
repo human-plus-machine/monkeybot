@@ -1,5 +1,3 @@
-"""Leading `/skill` invocation resolution and prompt injection."""
-
 from dataclasses import replace
 
 from monkeybot.core.context import GOAL_TOOL_NAMES, SkillRef, TurnContext
@@ -72,7 +70,6 @@ def test_prompt_includes_invoked_skill_and_keeps_user_text() -> None:
         chat_messages=[Message(role="user", content=[Text(text=user)])],
     )
     assert "browser" in parts["invoked_skill"]
-    # History stays the original command text; only turn context is annotated.
     assert user == "/browser open the account page"
     assert next_ctx.agent_md == ctx.agent_md
     assert next_ctx.skills == ctx.skills

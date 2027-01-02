@@ -1,5 +1,3 @@
-"""Per-chat daemons, registries, locks, and the 10-tab cap."""
-
 from __future__ import annotations
 
 import inspect
@@ -79,8 +77,6 @@ def test_daemon_url_carries_chat(monkeypatch: pytest.MonkeyPatch, tmp_path) -> N
     assert "run=run-123" in bound
     assert "chat=chat-a" in bound
     assert "token=secret-token" in bound
-    # The process-wide URL must not pick up this chat, or the other chat's
-    # daemon would be restarted onto it.
     assert "chat=" not in (os.environ.get("BU_CDP_WS") or "")
 
 
@@ -113,7 +109,6 @@ def test_chats_do_not_block_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
     fast.join(timeout=3)
     assert not slow.is_alive()
     assert not fast.is_alive()
-    # chat-b takes its own lock and finishes while chat-a still holds its lock.
     assert order.index("chat-b-out") < order.index("chat-a-out")
 
 
@@ -143,7 +138,14 @@ def test_send_router_targets_the_chat_daemon(monkeypatch: pytest.MonkeyPatch) ->
 
     def connect(name: str, timeout: float = 5.0):
         seen["name"] = name
-        return type("Conn", (), {"close": lambda self: None})(), "tok"
+        return (
+            type(
+                "Conn",
+                (),
+                {"settimeout": lambda self, value: None, "close": lambda self: None},
+            )(),
+            "tok",
+        )
 
     def request(connection: object, token: object, req: object):
         seen["req"] = req
@@ -163,7 +165,6 @@ def test_send_router_targets_the_chat_daemon(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_send_router_applies_response_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """browser-harness 0.1.13 cdp() always passes response_timeout."""
     import browser_harness.helpers as helpers
 
     seen: dict[str, object] = {}
@@ -192,6 +193,35 @@ def test_send_router_applies_response_timeout(monkeypatch: pytest.MonkeyPatch) -
     assert seen["timeout"] == 60
     assert seen["req"] == {"method": "Page.captureScreenshot"}
     assert seen["closed"] is True
+
+
+def test_send_router_scales_timeout_for_large_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    import browser_harness.helpers as helpers
+
+    seen: dict[str, object] = {}
+    monkeypatch.setattr(chat_context, "_router_installed", False)
+    monkeypatch.setattr(helpers, "_monkeybot_send_routed", False, raising=False)
+
+    class Conn:
+        def settimeout(self, value: float) -> None:
+            seen["timeout"] = value
+
+        def close(self) -> None:
+            return None
+
+    def connect(name: str, timeout: float = 5.0):
+        return Conn(), "tok"
+
+    def request(connection: object, token: object, req: object):
+        return {"result": {}}
+
+    monkeypatch.setattr(chat_context._harness_ipc, "connect", connect)
+    monkeypatch.setattr(chat_context._harness_ipc, "request", request)
+    chat_context.install_send_router()
+    helpers._send(
+        {"method": "Runtime.evaluate", "params": {"data": "x" * (2 << 20)}}, response_timeout=10
+    )
+    assert seen["timeout"] == 12
 
 
 def test_send_router_reports_ipc_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,50 +259,6 @@ def test_context_lookup_is_not_on_the_tool_hot_path(
     assert calls == []
 
 
-def test_reset_clears_only_the_active_chat(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
-    monkeypatch.delenv("MONKEYBOT_RUN_ID", raising=False)
-    first = chat_context.context_for_call("reset-a")
-    second = chat_context.context_for_call("reset-b")
-    first.announced = True
-    second.announced = True
-    tokens = chat_context.enter(first)
-    try:
-        chat_scope.reset()
-    finally:
-        chat_context.leave(tokens)
-    assert first.announced is False
-    assert second.announced is True
-
-
-def test_unsupported_latch_does_not_cross_chats(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
-    monkeypatch.delenv("MONKEYBOT_RUN_ID", raising=False)
-    chat_a = chat_context.context_for_call("unsup-a")
-    chat_b = chat_context.context_for_call("unsup-b")
-    calls: list[str] = []
-
-    class Bad:
-        def cdp(self, method: str, **kwargs: object) -> None:
-            raise RuntimeError("unknown method")
-
-    class Good:
-        def cdp(self, method: str, **kwargs: object) -> None:
-            calls.append(method)
-
-    tokens = chat_context.enter(chat_a)
-    try:
-        chat_scope.announce(Bad(), "unsup-a")
-    finally:
-        chat_context.leave(tokens)
-    tokens = chat_context.enter(chat_b)
-    try:
-        chat_scope.announce(Good(), "unsup-b")
-    finally:
-        chat_context.leave(tokens)
-    assert calls == ["Monkeybot.setChatScope"]
-
-
 def test_idle_sweep_stops_daemon_and_keeps_aliases(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
     monkeypatch.setenv("MONKEYBOT_RUN_ID", "idle-run")
@@ -290,6 +276,37 @@ def test_idle_sweep_stops_daemon_and_keeps_aliases(monkeypatch: pytest.MonkeyPat
     assert again.registry.get("target-kept") is not None
     assert again.bh is None
     assert stopped == [ctx.daemon_name]
+
+
+def test_idle_sweep_skips_active_call_and_sweeps_after_leave(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(in_app_cdp, "_env_set_from_in_app_file", True)
+    monkeypatch.setenv("MONKEYBOT_RUN_ID", "active-idle-run")
+    stopped: list[str] = []
+    monkeypatch.setattr(
+        chat_context, "_stop_daemon", lambda ctx: stopped.append(ctx.daemon_name or "")
+    )
+    ctx = chat_context.context_for_call("active-idle-chat")
+    ctx.bh = ("helpers", "admin")
+    tokens = chat_context.enter(ctx)
+    try:
+        assert ctx.active_calls == 1
+        ctx.last_used = time.monotonic() - (chat_context.IDLE_SECONDS + 5)
+        chat_context._sweep_idle()
+        assert stopped == []
+        assert ctx.bh == ("helpers", "admin")
+        assert ctx.daemon_released is False
+    finally:
+        chat_context.leave(tokens)
+    assert ctx.active_calls == 0
+    chat_context._sweep_idle()
+    assert stopped == []
+    ctx.last_used = time.monotonic() - (chat_context.IDLE_SECONDS + 5)
+    chat_context._sweep_idle()
+    assert stopped == [ctx.daemon_name]
+    assert ctx.bh is None
+    assert ctx.daemon_released is True
 
 
 def test_drop_keeps_the_in_flight_lock(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -327,7 +344,7 @@ def test_app_tab_limit_uses_code_and_scope() -> None:
     assert tab_ops._is_app_tab_limit(
         RuntimeError("{'code': -32010, 'message': 'too many live tabs'}")
     )
-    assert tab_ops._is_app_tab_limit(
+    assert not tab_ops._is_app_tab_limit(
         RuntimeError("{'code': -32000, 'message': 'Tab limit reached (12)'}")
     )
     assert not tab_ops._is_app_tab_limit(
@@ -341,12 +358,30 @@ def test_app_tab_limit_uses_code_and_scope() -> None:
     assert reg.cap_error_payload()["scope"] == "chat"
 
 
-def test_registered_tools_run_async() -> None:
+def test_registered_tools_run_async(monkeypatch: pytest.MonkeyPatch) -> None:
+    import anyio
+    from browser_mcp import backend
     from browser_mcp.server import mcp
 
     tools = mcp._tool_manager.list_tools()
     assert tools
     assert all(tool.is_async and inspect.iscoroutinefunction(tool.fn) for tool in tools)
+
+    seen: dict[str, int] = {}
+
+    class Helpers:
+        def page_info(self) -> dict[str, object]:
+            seen["worker"] = threading.get_ident()
+            return {"url": "https://example.test", "title": "Example"}
+
+    monkeypatch.setattr(backend, "browser_harness", lambda: (Helpers(), None))
+
+    async def main() -> None:
+        seen["loop"] = threading.get_ident()
+        await mcp.call_tool("browser_page_info", {})
+
+    anyio.run(main)
+    assert seen["worker"] != seen["loop"]
 
 
 def test_async_entry_looks_up_context_off_the_event_loop() -> None:
@@ -359,7 +394,7 @@ def test_async_entry_looks_up_context_off_the_event_loop() -> None:
         seen["lookup"] = threading.get_ident()
         return original(None)
 
-    @app._public_tool
+    @app._async_tool_entry
     def probe() -> str:
         return "ok"
 
@@ -367,7 +402,7 @@ def test_async_entry_looks_up_context_off_the_event_loop() -> None:
         seen["loop"] = threading.get_ident()
         chat_context.context_for_call = wrapped  # type: ignore[method-assign]
         try:
-            await probe._async_entry()
+            await probe()
         finally:
             chat_context.context_for_call = original  # type: ignore[method-assign]
 

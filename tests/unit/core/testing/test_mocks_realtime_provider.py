@@ -1,10 +1,9 @@
-"""Tests for ``monkeybot.core.testing.mocks_realtime_provider``."""
-
 from __future__ import annotations
 
 from monkeybot.core.llm.realtime_provider import (
     RealtimeDone,
     RealtimePartialTranscript,
+    RealtimeTextDelta,
     RealtimeTurnBoundary,
 )
 from monkeybot.core.testing.mocks_realtime_provider import (
@@ -56,6 +55,52 @@ class TestScriptedRealtimeSession:
         assert session.input_format.encoding == "pcm_s16le"
         assert session.input_format.sample_rate_hz == 24000
         assert session.output_format.channels == 1
+
+    async def test_paced_turns_release_on_signals_and_track_remaining(self) -> None:
+        session = ScriptedRealtimeSession.paced(
+            [
+                [RealtimeTextDelta(text="one"), RealtimeTurnBoundary(role="assistant")],
+                [RealtimeTextDelta(text="two"), RealtimeTurnBoundary(role="assistant")],
+            ]
+        )
+        assert session.finished_turns == 0
+        assert session.remaining_turns == 2
+
+        stream = session.events()
+        await session.send_text("first")
+        first = await anext(stream)
+        assert isinstance(first, RealtimeTextDelta) and first.text == "one"
+        boundary = await anext(stream)
+        assert isinstance(boundary, RealtimeTurnBoundary)
+        assert session.finished_turns == 1
+        assert session.remaining_turns == 1
+
+        await session.send_tool_results([("c1", "tool", {"ok": True}, False)])
+        second = await anext(stream)
+        assert isinstance(second, RealtimeTextDelta) and second.text == "two"
+        boundary2 = await anext(stream)
+        assert isinstance(boundary2, RealtimeTurnBoundary)
+        assert session.finished_turns == 2
+        assert session.remaining_turns == 0
+
+        await session.close(reason="done")
+        rest = [ev async for ev in stream]
+        assert rest == []
+
+    async def test_paced_pause_after_text_stops_on_interrupt(self) -> None:
+        session = ScriptedRealtimeSession.paced(
+            [[RealtimeTextDelta(text="partial"), RealtimeTurnBoundary(role="assistant")]],
+            pause_after_text=True,
+        )
+        stream = session.events()
+        await session.send_text("go")
+        delta = await anext(stream)
+        assert isinstance(delta, RealtimeTextDelta) and delta.text == "partial"
+        await session.interrupt()
+        rest = [ev async for ev in stream]
+        assert rest == []
+        assert session.finished_turns == 0
+        assert session.remaining_turns == 1
 
 
 class TestScriptedRealtimeProvider:

@@ -1,16 +1,17 @@
-"""Tests for `monkeybot chat -c/--continue` (auto-resume most recent session)."""
-
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
 from monkeybot_cli.commands.chat import (
+    _cleanup_gateway_log,
     _plain_chat_session,
     _resolve_continue_session_id,
+    _SpawnedGateway,
     run_chat,
 )
 from monkeybot_cli.main import build_parser
@@ -87,11 +88,6 @@ def test_resolve_continue_session_id_http_error(
 def test_resolve_continue_session_id_malformed_json(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Regression for PR #179 review: a 2xx response with malformed JSON must
-    be swallowed like an HTTP error, not raised — run_chat calls this before
-    entering its cleanup try/finally, so an uncaught exception here would
-    leave a spawned gateway process and log file behind.
-    """
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"not json {{{")
@@ -114,10 +110,6 @@ def test_resolve_continue_session_id_malformed_json(
 def test_resolve_continue_session_id_invalid_threads_shape(
     monkeypatch: pytest.MonkeyPatch, body: object
 ) -> None:
-    """A 2xx response with valid JSON but an unexpected shape (non-object body,
-    threads not a list, or a non-dict thread entry) must resolve to None
-    rather than raising AttributeError/TypeError out of run_chat.
-    """
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json=body)
@@ -142,8 +134,6 @@ def test_run_chat_continue_resolves_and_sets_session(
 def test_run_chat_continue_with_explicit_session_prefers_session(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """--session wins silently unless we say so — a user who passes both flags
-    needs to know which one took effect."""
     resolve_mock = MagicMock()
     monkeypatch.setattr("monkeybot_cli.commands.chat._resolve_continue_session_id", resolve_mock)
     args = build_parser().parse_args(
@@ -194,3 +184,48 @@ def test_bye_prints_continue_hint_in_plain_path(capsys: pytest.CaptureFixture[st
     out = capsys.readouterr().out
     assert "Goodbye" in out
     assert "monkeybot chat --continue" in out
+
+
+def test_run_chat_stops_gateway_and_cleans_log_when_continue_resolution_raises(
+    tmp_path: Path,
+) -> None:
+    cfg_dir = tmp_path / "monkeybot_config"
+    cfg_dir.mkdir()
+    cfg_path = cfg_dir / "monkeybot.yaml"
+    cfg_path.write_text(
+        "model:\n  provider: gemini\n  name: test\nruntime:\n  port: 18080\n",
+        encoding="utf-8",
+    )
+    proc = MagicMock()
+    proc.pid = 42
+    proc.poll.return_value = None
+    log_path = tmp_path / "gateway.log"
+    log_path.write_text("gateway log\n", encoding="utf-8")
+    log_file = log_path.open("r+", encoding="utf-8")
+    spawned = _SpawnedGateway(proc=proc, log_path=log_path, log_file=log_file)
+
+    args = build_parser().parse_args(["chat", "--cwd", str(tmp_path), "--continue"])
+    with (
+        patch("monkeybot_cli.commands.chat.resolve_config", return_value=cfg_path),
+        patch("monkeybot_cli.commands.chat.resolve_agent_root", return_value=tmp_path),
+        patch("monkeybot_cli.commands.chat.load_agent_dotenv", return_value=None),
+        patch("monkeybot_cli.commands.chat._occupied_gateway_message", return_value=None),
+        patch("monkeybot_cli.commands.chat.is_sandbox_enabled", return_value=False),
+        patch("monkeybot_cli.commands.chat._spawn_gateway", return_value=spawned),
+        patch("monkeybot_cli.commands.chat._wait_for_health", return_value=True),
+        patch(
+            "monkeybot_cli.commands.chat._resolve_continue_session_id",
+            side_effect=RuntimeError("boom"),
+        ),
+        patch("monkeybot_cli.commands.chat.stop_process_group") as stop_mock,
+        patch(
+            "monkeybot_cli.commands.chat._cleanup_gateway_log",
+            wraps=_cleanup_gateway_log,
+        ) as cleanup_mock,
+        pytest.raises(RuntimeError, match="boom"),
+    ):
+        run_chat(args)
+
+    stop_mock.assert_called_once_with(proc)
+    cleanup_mock.assert_called_once_with(spawned)
+    assert not log_path.exists()

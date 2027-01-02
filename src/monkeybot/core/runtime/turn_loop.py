@@ -1,5 +1,3 @@
-"""Inner turn loop: prepare → compact → stream → empty/final or tool dispatch."""
-
 from __future__ import annotations
 
 import asyncio
@@ -72,6 +70,7 @@ from monkeybot.core.types.types_tools import ToolDef
 from monkeybot.core.verifier.intervention import correction_text
 from monkeybot.core.verifier.mailbox import VerdictMailbox
 from monkeybot.core.verifier.severity import cap_severity
+from monkeybot.providers._openai_compat import note_openai_compat_token_estimate_observation
 from monkeybot.providers._utils import note_anthropic_token_estimate_observation
 from monkeybot.providers.pricing import estimate_cost
 
@@ -81,8 +80,10 @@ from .doom_loop import (
     _DoomLoopTracker,
     _effective_doom_loop_threshold,
 )
+from .error_text import CONTEXT_OVERFLOW_ERROR as CONTEXT_OVERFLOW_ERROR
 from .error_text import client_error_text
 from .events import (
+    ERROR_CODE_MAX_TURNS,
     AgentEvent,
     AssistantDelta,
     AssistantTextEnded,
@@ -153,6 +154,7 @@ from .prompt_ledger import PromptTokenLedger
 from .provider_retry import (
     RESUME_NOTE,
     RESUME_NOTICE,
+    RetryPolicy,
     classify,
     idle_timeout_s,
     policy_for,
@@ -164,15 +166,18 @@ from .tool_dispatch import ToolBatchState, dispatch_tool_batch
 
 logger = logging.getLogger("monkeybot.core.runtime.loop.turn_loop")
 
-# Emitted as an ``Error`` event when a run hits its turn budget. The parent task
-# tool matches on this exact value to report ``exit_reason="max_turns"``, so it is
-# a contract between the loop and the subagent completion payload, not a message.
 MAX_TURNS_ERROR = "Max turns exceeded"
-CONTEXT_OVERFLOW_ERROR = (
-    "This request is too large for the model's context window. Send it in smaller pieces."
+_OPENAI_COMPAT_CALIBRATED_PROVIDERS = frozenset(
+    {
+        "fireworks",
+        "openrouter",
+        "nvidia",
+        "huggingface",
+        "ollama",
+        "ollama-cloud",
+        "ollama-local",
+    }
 )
-# A text answer that hit the output limit is continued this many times, then
-# delivered with a notice. Separate from the resume budget for a failed stream.
 _TRUNCATED_TEXT_CONTINUES = 2
 TRUNCATED_ANSWER_NOTICE = "This answer was cut off at the model's output limit."
 
@@ -193,8 +198,6 @@ _POST_TOOL_EMPTY_COMPLETION_NOTE = (
 _EMPTY_COMPLETION_EXHAUSTED_ERROR = (
     "Empty model completion after recovery: ending turn with no reply"
 )
-# A reply that hit the output limit while still thinking. Each retry doubles
-# the cap. Three retries from 8,192 reach 65,536, still under a 128K limit.
 _TRUNCATED_THINKING_RETRIES = 3
 _TRUNCATED_THINKING_NOTE = (
     "[Harness] Output limit reached while reasoning: the previous response "
@@ -206,7 +209,6 @@ _TRUNCATED_THINKING_EXHAUSTED_ERROR = (
     "ending turn with no reply"
 )
 _BACKGROUND_JOB_NUDGES = 3
-# Upper bound on PRE_FINAL_ANSWER refusals per user message; hooks apply their own, lower cap.
 _FINAL_ANSWER_REJECTIONS = 3
 
 
@@ -223,7 +225,6 @@ def _rebind_summary_transcript(
     request_id: str,
     inner_turn: int,
 ) -> None:
-    """Point summary recording at this inner turn. A background job keeps the previous binding."""
     if holder is None:
         return
     current = holder[0]
@@ -254,6 +255,8 @@ async def _run_inner(
     vertex_google_search: bool = False,
     input_admission: InputAdmission | None = None,
     input_provenance: str = "human",
+    retry_policy: RetryPolicy | None = None,
+    stream_idle_timeout_s: float | None = None,
 ) -> AsyncIterator[AgentEvent]:
     from monkeybot.observability.spans import set_run_output, span_run
 
@@ -281,6 +284,8 @@ async def _run_inner(
                 input_admission=input_admission,
                 input_provenance=input_provenance,
                 summary_token=summary_token,
+                retry_policy=retry_policy,
+                stream_idle_timeout_s=stream_idle_timeout_s,
             ):
                 yield evt
         finally:
@@ -307,7 +312,6 @@ async def _run_inner(
 
 
 def _verdict_grace_s(ctx: TurnContext) -> float:
-    """Seconds a drain may wait on an in-flight judge. Production ships at 0."""
     if ctx.config is None:
         return 0.0
     try:
@@ -322,7 +326,6 @@ async def _drain_steers(
     history: HistoryStore,
     ctx: TurnContext,
 ) -> AsyncIterator[AgentEvent]:
-    """Inject queued steer messages at a safe boundary (before next provider call)."""
     if input_admission is not None:
         while True:
             item = input_admission.pop_steer()
@@ -354,8 +357,6 @@ async def _drain_steers(
                 text=preview,
                 queued_request_id=item.queued_request_id or "",
             )
-        # The preempt that woke this step must not abort the provider call
-        # that is about to see the injected text.
         input_admission.clear_preempt()
     async for verdict_evt in _drain_verdicts(ctx, history):
         yield verdict_evt
@@ -364,12 +365,6 @@ async def _drain_steers(
 async def _take_ready(
     mailbox: VerdictMailbox, thread_id: str, request_id: str, *, grace_s: float
 ) -> list[VerifierVerdict]:
-    """Pop ready verdicts for this request.
-
-    Waits out ``grace_s`` only while a request-specific judge call is still in
-    flight. Fast failures (pending drops to zero) return immediately instead of
-    paying the full deadline.
-    """
     collected = mailbox.take_ready(thread_id, request_id)
     if grace_s <= 0 or not mailbox.pending(thread_id, request_id):
         return collected
@@ -392,7 +387,6 @@ async def _drain_verdicts(
     *,
     grace_s: float = 0.0,
 ) -> AsyncIterator[AgentEvent]:
-    """Commit ready verdicts at a safe boundary. Never waits on a judge unless ``grace_s``."""
     mailbox = ctx.verdict_mailbox
     if mailbox is None:
         return
@@ -468,15 +462,10 @@ async def _drain_verdicts(
 def _stash_escalation(
     mailbox: VerdictMailbox, thread_id: str, capped: str, verdict: VerifierVerdict
 ) -> None:
-    """Arm a sticky nudge or one-shot replan for this verdict's own request."""
     mailbox.arm_escalation(thread_id, verdict, max_severity=capped)
 
 
 def _arm_replan_from_mailbox(state: _TurnState) -> str | None:
-    """Reuse doom-loop ``force_no_tools`` for a drained ``replan`` verdict.
-
-    Returns the replan note when one was armed, otherwise ``None``.
-    """
     mailbox = state.ctx.verdict_mailbox
     if mailbox is None:
         return None
@@ -532,12 +521,6 @@ def _admit_steer_to_ledger(
 
 
 def _tools_schema_digest(tools: Sequence[ToolDef]) -> tuple[str, int]:
-    """Hash and character length of the tool schema the provider is sent.
-
-    Key order is part of the hash. A cache key is the wire prefix, and a
-    schema whose keys moved is a different prefix even when the character
-    length is not. One serialization supplies both numbers.
-    """
     payload = [t.to_model_schema() for t in tools]
     blob = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
     digest = hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
@@ -545,7 +528,6 @@ def _tools_schema_digest(tools: Sequence[ToolDef]) -> tuple[str, int]:
 
 
 def _mcp_known_servers(tool_executor: ToolExecutorPort) -> list[str]:
-    """Server names the executor's MCP client has seen. Empty when there is none."""
     mcp = getattr(tool_executor, "mcp", None)
     names = getattr(mcp, "known_server_names", None)
     if not callable(names):
@@ -554,12 +536,6 @@ def _mcp_known_servers(tool_executor: ToolExecutorPort) -> list[str]:
 
 
 def _note_mcp_idle_turn(state: _TurnState, tool_executor: ToolExecutorPort) -> None:
-    """Count this model call against servers whose tools were offered.
-
-    A recovery call that sent no tools (``tools_suppressed``) does not count.
-    Calls the model made reset a visible server. Hiding itself waits until a
-    history rewrite, which already replaces the cached message prefix.
-    """
     visibility = state.ctx.mcp_visibility
     if visibility is None:
         return
@@ -575,12 +551,6 @@ def _hide_due_mcp_on_history_rewrite(
     state: _TurnState,
     tool_executor: ToolExecutorPort | None,
 ) -> None:
-    """Hide idle MCP servers on the request that sends the rewritten history.
-
-    ``turn_tools`` was copied before this rewrite. When it is still the context
-    list, the in-place rebuild is enough. A hook's separate list is filtered
-    the same way, so a hidden server does not survive into this call.
-    """
     if tool_executor is None:
         return
     visibility = state.ctx.mcp_visibility
@@ -622,8 +592,6 @@ def _mark_tools_dirty(state: _TurnState, reason: str, tools: Sequence[ToolDef]) 
     digest, chars = _tools_schema_digest(tools)
     if digest != state.tools_schema_hash:
         state.tools_dirty = True
-        # First cause wins: a BEFORE_PROVIDER hook re-marking tools that MCP already
-        # dirtied must not relabel the change as its own.
         if state.tools_dirty_reason is None:
             state.tools_dirty_reason = reason
     state.tools_schema_hash = digest
@@ -632,8 +600,6 @@ def _mark_tools_dirty(state: _TurnState, reason: str, tools: Sequence[ToolDef]) 
 
 @dataclasses.dataclass
 class _TurnState:
-    """Long-lived + per-turn working state for one user message."""
-
     ctx: TurnContext
     user_text: str
     effective_max: int
@@ -642,29 +608,17 @@ class _TurnState:
     turn_index: int = 0
     needs_followup_after_tools: bool = False
     provider_messages_written: int = 0
-    # Independent of provider_messages_written: that counter only advances
-    # when a transcript_writer is configured (see
-    # _write_transcript_provider_request), but the egress scan must run
-    # every turn regardless of whether transcripts are enabled.
     provider_messages_scanned: int = 0
     tools_dirty: bool = False
     assistant_write_task: asyncio.Task[None] | None = None
     pre_turn_extra: str | None = None
     pre_tool_extra_next: str | None = None
-    # One-shot notes for this provider call (PRE_TOOL, doom loop, replan, and
-    # the recovery nudges). They ride the send-time tail, not the system text,
-    # so the system prefix stays byte-identical. History compaction rebuilds
-    # that tail; it must reattach these notes or a PRE_TOOL reminder is dropped
-    # before the model sees it.
     turn_one_shot_notes: str | None = None
     empty_completion_retries_left: int = _EMPTY_COMPLETION_RETRIES
     post_tool_empty_retries_left: int = _POST_TOOL_EMPTY_RETRIES
     background_job_nudges_left: int = _BACKGROUND_JOB_NUDGES
     background_jobs_reported: bool = False
-    # While background jobs run, a text-only reply may be blocked by the nudge,
-    # so assistant text events are held back until the turn knows it may finish.
     hold_assistant_text: bool = False
-    # Set by BEFORE_PROVIDER_REQUEST hooks for the next stream (see ``HookPayload``).
     hold_for_hooks: bool = False
     final_answer_rejections_left: int = _FINAL_ANSWER_REJECTIONS
     held_text_events: list[AgentEvent] = dataclasses.field(default_factory=list)
@@ -678,10 +632,7 @@ class _TurnState:
     resolved_messages: list[Message] = dataclasses.field(default_factory=list)
     stream_thinking: int | None = None
     action: TurnAction | None = None
-    # This inner turn consumed a verifier replan, so a text reply is the plan
-    # restatement and the loop calls the model once more with tools restored.
     verifier_replan_turn: bool = False
-    # Doom-loop and replan recovery empty the tool list for this inner turn.
     tools_suppressed: bool = False
     pending: dict[str, ToolCall] = dataclasses.field(default_factory=dict)
     assistant_text: str = ""
@@ -691,33 +642,22 @@ class _TurnState:
     last_preflight_tokens: int = 0
     prompt_ledger: PromptTokenLedger = dataclasses.field(default_factory=PromptTokenLedger)
     provider_stream_failed: bool = False
-    # Resumes keep text the client already saw. Capped for the whole user request.
     provider_resumes_used: int = 0
-    # Text answers cut off at the output limit. The prefix is every segment
-    # already shown; the next call continues it, up to the budget above.
     truncated_text_continues_left: int = _TRUNCATED_TEXT_CONTINUES
     truncated_reply_prefix: str = ""
-    # Thinking that hit the output limit. The override lasts for this user
-    # message; a later message starts again from the configured cap.
     truncated_thinking_retries_left: int = _TRUNCATED_THINKING_RETRIES
     output_cap_override: int | None = None
     truncated_thinking_escalated: bool = False
-    # One size rejection per send is answered by compacting and sending again.
     overflow_recovered: bool = False
     tools_dirty_reason: str | None = None
     tools_schema_hash: str = ""
     tools_schema_chars: int = 0
-    # Resolved attachment bytes for this user message. convert_to_provider runs
-    # more than once per inner turn; the second call must not read the file again.
     media_memo: MediaMemo = dataclasses.field(default_factory=dict)
+    retry_policy: RetryPolicy | None = None
+    stream_idle_timeout_s: float | None = None
 
 
 async def _reload_project_instructions(ctx: TurnContext) -> TurnContext:
-    """Re-read AGENTS.md so a change between inner turns opens a new epoch.
-
-    Instructions are part of the stable prefix. The file can change while a
-    reply is still running; the next provider call has to see the new text.
-    """
     config = ctx.config
     root = ctx.workspace_root
     if config is None or root is None:
@@ -730,12 +670,6 @@ async def _reload_project_instructions(ctx: TurnContext) -> TurnContext:
 
 
 def _call_tail(state: _TurnState, admit: EpochAdmit) -> str:
-    """Live sections plus this call's notes, for the send-time tail.
-
-    PRE_TURN notes (git status, recall) and one-shot notes both used to reach
-    the system text. A change there rewrites the cache from that point on, which
-    is the whole conversation. The tail is outside that prefix.
-    """
     notes = _combine_extras(state.pre_turn_extra, state.turn_one_shot_notes)
     return _send_tail(admit.context_tail, notes)
 
@@ -748,7 +682,6 @@ async def _prepare_turn_context(
     attachment_store: AttachmentStore | None,
     attachment_catalog: SessionAttachmentCatalog | None,
 ) -> AsyncIterator[AgentEvent]:
-    """Load history, memory, epoch admit, system + tool-definition hooks."""
     from monkeybot.observability.spans import set_turn_io
 
     state.chat_messages = await _load_agent_chat_history(history, state.ctx.thread_id)
@@ -823,7 +756,6 @@ async def _prepare_turn_context(
         )
     elif not state.tools_schema_hash:
         state.tools_schema_hash, state.tools_schema_chars = _tools_schema_digest(state.turn_tools)
-    # Preflight uses unshaped history; pressure shaping applied after token count.
     state.resolved_messages = convert_to_provider(
         state.chat_messages,
         attachment_store=attachment_store,
@@ -847,12 +779,6 @@ async def _refresh_prompt_after_history_change(
     begin_epoch: bool,
     tool_executor: ToolExecutorPort | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Reload chat history and rebuild system/provider messages after compaction.
-
-    When the rewrite opens a new epoch, an MCP server that has been idle long
-    enough is dropped from this same request. The message prefix is already
-    being replaced, so the tool-list change does not cost a second cache break.
-    """
     state.prompt_ledger.invalidate()
     if begin_epoch:
         state.epoch_tracker.begin_new_epoch()
@@ -894,8 +820,6 @@ async def _token_pressure_should_summarize(
 ) -> bool:
     if preflight < cap:
         return False
-    # Judge viability on the raw stored rows ``_summarize_history`` splits, not the
-    # coalesced ``transform_context`` view in ``state.chat_messages`` (fewer rows).
     try:
         raw = await history.load(thread_id)
     except Exception:
@@ -920,7 +844,6 @@ async def _preflight_prompt_tokens(
     provider: Provider,
     vertex_google_search: bool,
 ) -> int:
-    # Set even when the count is skipped: the stream still needs the budget.
     state.stream_thinking = _stream_thinking_budget(
         provider, state.resolved_messages, state.ctx.config
     )
@@ -989,7 +912,6 @@ async def _run_history_summarization(
     hook_manager: HookManager | None = None,
     tool_executor: ToolExecutorPort | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Shared summarize body: events, LLM compact, reload, optional post-token recount."""
     from monkeybot.observability.spans import set_summarize_turns, span_summarize
 
     logger.debug(
@@ -1012,8 +934,6 @@ async def _run_history_summarization(
         request_id=state.ctx.request_id,
     ):
         try:
-            # Reload raw rows: state.chat_messages is the provider-facing view
-            # and must never be persisted back via history.reset.
             turns_summarized = await _compact_history_if_needed(
                 thread_id=state.ctx.thread_id,
                 history=history,
@@ -1087,7 +1007,6 @@ async def _maybe_summarize_on_token_pressure(
     hook_manager: HookManager | None = None,
     tool_executor: ToolExecutorPort | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Compact when prompt tokens hit the context-window ratio threshold."""
     if not await _token_pressure_should_summarize(
         history=history,
         thread_id=state.ctx.thread_id,
@@ -1120,11 +1039,8 @@ async def _apply_history_load_max_safety(
     attachment_catalog: SessionAttachmentCatalog | None,
     tool_executor: ToolExecutorPort | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Last resort after compact failure: persist a truncated tail (no silent slide)."""
     if len(state.chat_messages) <= HISTORY_LOAD_MAX:
         return
-    # Truncate raw stored rows (not the provider-facing view) so pinned verdicts,
-    # thinking, attachments and row_ids survive the durable reset.
     raw = await history.load(state.ctx.thread_id)
     if len(raw) <= HISTORY_LOAD_MAX:
         return
@@ -1169,19 +1085,11 @@ async def _apply_pressure_and_before_provider(
     hook_manager: HookManager | None,
     attachment_store: AttachmentStore | None,
 ) -> AsyncIterator[AgentEvent]:
-    """Apply context-pressure shaping, BEFORE_PROVIDER hook, and SystemPromptSnapshot.
-
-    The tier follows the count of the request about to be sent. The per-request
-    peak on ``Usage`` is a report, and reading it here kept shaping on after a
-    compaction had already brought the prompt back down.
-    """
     system_msg, admit = _require_prompt(state)
     pressure_tier = compute_context_pressure_tier(
         state.last_preflight_tokens,
         state.ctx.context_window_tokens,
     )
-    # Moderate only starts a background summary. Reshaping older rows here would
-    # rewrite the cached prefix on the calls before compaction applies it.
     if pressure_tier == "aggressive":
         state.resolved_messages = convert_to_provider(
             state.chat_messages,
@@ -1231,8 +1139,6 @@ async def _apply_pressure_and_before_provider(
             ),
         )
 
-    # Prefer the tail on the messages. A before-provider hook may have extended
-    # it, and a recomputed tail would miss that text.
     _, attached_tail = _split_context_tail(state.provider_messages)
     tail = attached_tail or _call_tail(state, admit)
     snapshot_text = _system_prompt_snapshot_text(
@@ -1276,7 +1182,6 @@ async def _maybe_compact_and_shape(
     vertex_google_search: bool,
     tool_executor: ToolExecutorPort | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Token compaction, pressure shaping, before-provider hook."""
     _require_prompt(state)
 
     preflight = await _preflight_prompt_tokens(
@@ -1293,8 +1198,6 @@ async def _maybe_compact_and_shape(
         inner_turn=state.turn_index,
     )
     cap = max(1, int(state.ctx.context_window_tokens * SUMMARY_TRIGGER_RATIO))
-    # Schedule only. The model call runs beside this turn; the turn that crosses
-    # the bar applies it inside _compact_history_if_needed.
     await maybe_start(state.ctx, history, provider, preflight)
     async for evt in _maybe_summarize_on_token_pressure(
         state,
@@ -1331,11 +1234,8 @@ async def _write_transcript_provider_request(
     *,
     transcript_writer: TranscriptWriter | None,
 ) -> None:
-    """Write provider-request transcript delta and clear tools_dirty when written."""
     if transcript_writer is None:
         return
-    # The tail is not a history row. Counting it would make the next call,
-    # which rebuilds that row without the tail, look like a rewrite.
     durable_messages, context_tail = _split_context_tail(state.provider_messages)
     if state.provider_messages_written >= len(durable_messages):
         delta_messages = durable_messages
@@ -1350,8 +1250,6 @@ async def _write_transcript_provider_request(
     tools_dirty_reason: str | None = None
     if include_tools:
         if state.turn_index == 1:
-            # turn_index is the inner-loop counter, reset for every user message,
-            # so this fires once per user turn — not once per session.
             tools_include_reason = "first_inner_turn"
         elif messages_reset:
             tools_include_reason = "messages_reset"
@@ -1378,12 +1276,6 @@ async def _write_transcript_provider_request(
 
 @dataclasses.dataclass
 class _StreamStats:
-    """Token totals and the longest silence for one inner call, retries included.
-
-    The cumulative fields cover every attempt. The attempt fields cover only the
-    attempt in progress, so a retry's usage is not added to the prompt anchor.
-    """
-
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
@@ -1403,21 +1295,12 @@ class _StreamStats:
 
 
 def _text_reached_client(state: _TurnState, mapper: ProviderStreamMapper) -> bool:
-    """True when assistant text from this attempt was yielded to the client.
-
-    Held text is still private to the loop, so a retry may discard it.
-    """
     if state.hold_assistant_text:
         return False
     return bool((mapper.assistant_text or "").strip())
 
 
 def _thinking_close_events(mapper: ProviderStreamMapper) -> list[AgentEvent]:
-    """Close a thinking block the client saw. Drop any text-block close.
-
-    ``finish`` also ends an open text block. On a retry that text was held or
-    empty, and yielding its end would close a block the client never opened.
-    """
     return [evt for evt in mapper.finish() if isinstance(evt, ThinkingBlockComplete)]
 
 
@@ -1444,11 +1327,6 @@ async def _one_provider_attempt(
     idle: float | None,
     stats: _StreamStats,
 ) -> AsyncIterator[AgentEvent]:
-    """Read one provider stream into ``stream_mapper`` and ``state``.
-
-    Raises whatever the stream raises, including :class:`StreamStalledError`
-    when ``idle`` seconds pass with no event. Does not retry.
-    """
     clock = asyncio.get_running_loop().time
     last_event_at = clock()
     async with aclosing(
@@ -1516,8 +1394,6 @@ async def _one_provider_attempt(
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
 class _AttemptChoice:
-    """What the loop does with one failed provider attempt."""
-
     action: Literal["retry", "resume", "give_up"]
     retries_used: int
     stall_retries_used: int
@@ -1539,7 +1415,6 @@ def _recover_failed_attempt(
     stall_retries_used: int,
     stream_mapper: ProviderStreamMapper,
 ) -> _AttemptChoice:
-    """Classify ``exc`` and count it against the retry or stall budget."""
     if isinstance(exc, StreamStalledError):
         stats.max_event_gap_s = max(stats.max_event_gap_s, exc.idle_timeout_s)
     failure = classify(exc)
@@ -1597,7 +1472,6 @@ async def _resume_failed_attempt(
     stream_mapper: ProviderStreamMapper,
     kind: str,
 ) -> AsyncIterator[AgentEvent]:
-    """Keep text the client saw and tell the loop to continue it next turn."""
     state.provider_resumes_used += 1
     for aev in _hold_or_pass_text(state, stream_mapper.finish()):
         yield aev
@@ -1653,14 +1527,6 @@ async def _consume_provider_stream_body(
     cancelled: asyncio.Event | None = None,
     preempt: asyncio.Event | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Consume provider stream, write response transcript, fire after-response hook.
-
-    A transient failure is sent again when no assistant text reached the client,
-    or kept and continued on the next inner turn when it did. Sets
-    ``state.action = "return"`` on cancel or a final provider error,
-    ``state.action = "preempt"`` when a promoted steer aborts the stream, and
-    ``state.action = "resume"`` when a failed attempt's text was shown.
-    """
     from monkeybot.observability.spans import set_llm_io, set_llm_usage, span_llm
 
     stats = _StreamStats()
@@ -1668,8 +1534,8 @@ async def _consume_provider_stream_body(
         _provider_call_hints(state.ctx),
         max_tokens=state.output_cap_override,
     )
-    policy = policy_for(state.ctx.config)
-    idle = idle_timeout_s(state.ctx.config)
+    policy = policy_for(state.ctx.config, override=state.retry_policy)
+    idle = idle_timeout_s(state.ctx.config, override=state.stream_idle_timeout_s)
     stream_mapper = ProviderStreamMapper(state.ctx.request_id)
     retries_used = 0
     stall_retries_used = 0
@@ -1722,7 +1588,6 @@ async def _consume_provider_stream_body(
                     stall_retries_used = choice.stall_retries_used
                     for aev in _thinking_close_events(stream_mapper):
                         yield aev
-                    # A cancel or steer during the wait must not persist this attempt.
                     _discard_held_text(state)
                     stream_mapper = ProviderStreamMapper(state.ctx.request_id)
                     yield HarnessIntervention(
@@ -1755,7 +1620,6 @@ async def _consume_provider_stream_body(
                         preempt,
                         cancelled=cancelled,
                     )
-            # A completed send can recover from a later size rejection.
             state.overflow_recovered = False
             set_llm_usage(
                 input_tokens=stats.input_tokens,
@@ -1794,15 +1658,19 @@ async def _consume_provider_stream_body(
                     ),
                 )
             if state.last_preflight_tokens > 0 and actual_prompt > 0:
-                if state.prompt_ledger.last_preflight_was_real and provider.name in (
-                    "bedrock",
-                    "claude",
-                    "vertex-claude",
-                ):
-                    note_anthropic_token_estimate_observation(
-                        estimated=state.last_preflight_tokens,
-                        actual=actual_prompt,
-                    )
+                if state.prompt_ledger.last_preflight_was_real:
+                    if provider.name in ("bedrock", "claude", "vertex-claude"):
+                        note_anthropic_token_estimate_observation(
+                            estimated=state.last_preflight_tokens,
+                            actual=actual_prompt,
+                        )
+                    elif provider.name in _OPENAI_COMPAT_CALIBRATED_PROVIDERS:
+                        note_openai_compat_token_estimate_observation(
+                            provider=provider.name,
+                            model=state.ctx.model,
+                            estimated=state.last_preflight_tokens,
+                            actual=actual_prompt,
+                        )
                 logger.debug(
                     "prompt token preflight vs actual %s",
                     kv(
@@ -1989,12 +1857,6 @@ def _recover_context_overflow(
     exc: Exception,
     stream_mapper: ProviderStreamMapper,
 ) -> bool:
-    """True when a size rejection will be answered by compacting and sending again.
-
-    One recovery per send. A rejection that already produced assistant text, or a
-    second rejection of the same send, is reported by the caller. The raw provider
-    text is logged and is not the message the user sees.
-    """
     if not is_context_overflow(exc):
         return False
     logger.warning(
@@ -2015,17 +1877,10 @@ def _recover_context_overflow(
 
 
 def _provider_error_text(exc: Exception) -> str:
-    """Error text for a failed provider call; never blank (``httpx.ReadTimeout`` stringifies to "")."""
     return str(exc).strip() or f"Provider request failed ({type(exc).__name__})"
 
 
 def _thinking_block(state: _TurnState) -> ContentBlock | None:
-    """Wrap the turn's accumulated thinking text, if any, for persistence.
-
-    Emptiness uses ``.strip()``, but the persisted text stays unmodified so
-    Anthropic/Gemini signature replay after tool use still matches the
-    exact content the provider signed.
-    """
     raw = state.thinking_text or ""
     if not raw.strip():
         return None
@@ -2036,12 +1891,6 @@ def _thinking_block(state: _TurnState) -> ContentBlock | None:
 
 
 def _sync_stream_mapper_text(state: _TurnState, stream_mapper: ProviderStreamMapper) -> None:
-    """Copy streamed text/thinking/pending into turn state after an abort mid-stream.
-
-    Pending tool calls are copied so ``_persist_partial_assistant_on_abort`` can
-    settle ToolRequest + cancel ToolResponse pairs and keep history consistent
-    with any tool-call deltas the client already saw.
-    """
     state.assistant_text = stream_mapper.assistant_text
     state.thinking_text = stream_mapper.thinking_text
     state.thinking_signature = stream_mapper.thinking_signature
@@ -2056,13 +1905,6 @@ async def _persist_partial_assistant_on_abort(
     last_assistant: list[str],
     tool_result_text: Callable[[str], str] | None = None,
 ) -> None:
-    """Persist already-streamed assistant output so Stop/errors keep model context.
-
-    Early ``action=\"return\"`` and post-stream cancel skip the normal final-text /
-    tool-dispatch paths. Persist thinking + text the user already saw, and when
-    tool calls were finalized in the stream, settle matching cancel envelopes so
-    history never holds bare ``ToolRequest`` blocks.
-    """
     cleaned = (state.assistant_text or "").strip()
     ordered = list(state.pending.values())
     assist_blocks: list[ContentBlock] = []
@@ -2095,8 +1937,6 @@ async def _persist_partial_assistant_on_abort(
         thread_id=state.ctx.thread_id,
         turn_id=state.ctx.request_id,
         memory=state.ctx.memory,
-        # Skip memory ingest when only tool-call blocks were finalized — the
-        # cancel/interrupt envelopes carry the durable tool facts for this turn.
         ingest=bool(cleaned) and not ordered,
     )
     if ordered:
@@ -2124,16 +1964,6 @@ async def _persist_partial_assistant_on_abort(
 
 
 async def _scan_outbound_before_provider_call(state: _TurnState) -> AsyncIterator[AgentEvent]:
-    """Credential broker phase 5.3: scan + redact new assistant text / tool
-    results in ``state.provider_messages`` before they are ever sent to the
-    LLM provider. Runs before the transcript write too, so a caught secret
-    never lands durably on disk either.
-
-    On a hit during a routine (``MONKEYBOT_RUN_KIND=routine``), sets
-    ``state.action = "return"`` so the caller ends the turn without calling
-    the provider at all — an interactive chat instead gets the notice and
-    continues with the redacted messages.
-    """
     if state.provider_messages_scanned >= len(state.provider_messages):
         delta = state.provider_messages
         offset = 0
@@ -2155,7 +1985,6 @@ _TEXT_EVENT_TYPES = (AssistantTextStarted, AssistantDelta, AssistantTextEnded)
 
 
 def _hold_or_pass_text(state: _TurnState, events: Sequence[AgentEvent]) -> list[AgentEvent]:
-    """Buffer assistant text events while ``hold_assistant_text`` is set."""
     if not state.hold_assistant_text:
         return list(events)
     passed: list[AgentEvent] = []
@@ -2168,7 +1997,6 @@ def _hold_or_pass_text(state: _TurnState, events: Sequence[AgentEvent]) -> list[
 
 
 def _release_held_text(state: _TurnState) -> list[AgentEvent]:
-    """Return held assistant text events and stop holding."""
     state.hold_assistant_text = False
     released = state.held_text_events
     state.held_text_events = []
@@ -2176,12 +2004,6 @@ def _release_held_text(state: _TurnState) -> list[AgentEvent]:
 
 
 def _reset_uncommitted_reply(state: _TurnState) -> None:
-    """Drop assistant output this attempt has not committed to history.
-
-    A rejected final answer, a reply blocked because jobs are still running, and
-    the previous attempt's text must not be what abort persistence writes. The
-    next provider stream fills these fields from its own events.
-    """
     state.hold_assistant_text = False
     state.held_text_events.clear()
     state.assistant_text = ""
@@ -2192,7 +2014,6 @@ def _reset_uncommitted_reply(state: _TurnState) -> None:
 
 
 def _discard_held_text(state: _TurnState) -> None:
-    """Drop a reply the user was not shown and that must not be persisted."""
     _reset_uncommitted_reply(state)
 
 
@@ -2208,14 +2029,10 @@ async def _stream_provider_turn(
     cancelled: asyncio.Event | None = None,
     preempt: asyncio.Event | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Stream provider events; fill ``state.pending`` / text fields. May set action=return."""
-    # Previous attempt's text is not this call's partial output. Clearing it here
-    # covers every early return, including a rejected answer the gate already dropped.
     _reset_uncommitted_reply(state)
     try:
         state.hold_assistant_text = bool(_running_background_jobs(tool_executor))
     except Exception:
-        # Unknown job state: hold, the turn-end check fails closed anyway.
         state.hold_assistant_text = True
     state.hold_assistant_text = state.hold_assistant_text or state.hold_for_hooks
     async for evt in _scan_outbound_before_provider_call(state):
@@ -2252,11 +2069,6 @@ async def _nudge_or_error_on_background_jobs(
     state: _TurnState,
     tool_executor: object | None,
 ) -> AsyncIterator[AgentEvent]:
-    """Stop a final answer while jobs run, or when their status cannot be read.
-
-    Sets ``state.action`` to ``continue`` or ``break`` when the turn must not
-    finish. Leaves ``state.action`` unchanged when it may.
-    """
     if tool_executor is None:
         return
     try:
@@ -2275,7 +2087,6 @@ async def _nudge_or_error_on_background_jobs(
     if not running_jobs:
         return
     if state.turn_index < state.effective_max and state.background_job_nudges_left > 0:
-        # The blocked reply is never shown; the model retries after the nudge.
         _discard_held_text(state)
         state.background_job_nudges_left -= 1
         note = jobs_still_running_note(running_jobs)
@@ -2316,12 +2127,6 @@ async def _gate_final_answer(
     hook_manager: HookManager | None,
     candidate: str,
 ) -> AsyncIterator[AgentEvent]:
-    """Let ``PRE_FINAL_ANSWER`` hooks refuse ``candidate`` once the tools are done.
-
-    On refusal sets ``state.action = "continue"`` with the hook's note queued as the next
-    runtime note. A hook that errors or times out is a pass-through (``_fire_hook``
-    never raises), and refusals are capped per message so a hook cannot spin the turn.
-    """
     if (
         hook_manager is None
         or not candidate
@@ -2340,7 +2145,6 @@ async def _gate_final_answer(
     note = (payload.reject_final_answer or "").strip() if payload is not None else ""
     if not note:
         return
-    # The refused answer is never shown or persisted; the model answers again after the note.
     _discard_held_text(state)
     state.final_answer_rejections_left -= 1
     state.pre_tool_extra_next = _combine_extras(state.pre_tool_extra_next, note)
@@ -2364,7 +2168,6 @@ async def _gate_final_answer(
 
 
 def _joined_reply(prefix: str, segment: str) -> str:
-    """Segments of one answer, kept apart by a newline so a later join stays readable."""
     if not prefix:
         return segment
     return f"{prefix}\n{segment}"
@@ -2377,7 +2180,6 @@ async def _continue_truncated_answer(
     last_assistant: list[str],
     segment: str,
 ) -> AsyncIterator[AgentEvent]:
-    """Show the cut-off segment and ask the model to finish it on the next call."""
     for evt in _release_held_text(state):
         yield evt
     await _persist_partial_assistant_on_abort(state, history=history, last_assistant=last_assistant)
@@ -2412,11 +2214,6 @@ async def _continue_truncated_answer(
 
 
 def _refill_empty_budgets(state: _TurnState) -> None:
-    """Restore empty and cutoff retry counts after a real reply.
-
-    The raised output cap stays. Progress ends the cutoff streak, so a later
-    cutoff that cannot be raised falls through to the empty path again.
-    """
     state.empty_completion_retries_left = _EMPTY_COMPLETION_RETRIES
     state.post_tool_empty_retries_left = _POST_TOOL_EMPTY_RETRIES
     state.truncated_thinking_retries_left = _TRUNCATED_THINKING_RETRIES
@@ -2432,12 +2229,6 @@ def _configured_output_cap(state: _TurnState) -> int:
 
 
 def _next_output_cap(state: _TurnState, provider: Provider) -> int | None:
-    """Double the output cap, or None when this call cannot be raised.
-
-    The new cap never exceeds the model's published limit or the room left in
-    the context window. Unknown models and providers that ignore the override
-    return None.
-    """
     if not supports_output_cap_override(provider):
         return None
     from monkeybot.providers.model_capabilities import max_output_tokens
@@ -2465,14 +2256,11 @@ async def _handle_empty_or_final_text(
     tool_executor: object | None = None,
     hook_manager: HookManager | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """No tool calls: final assistant write, empty-completion retry, or exhausted Error."""
     cleaned_text = (state.assistant_text or "").strip()
     async for evt in _nudge_or_error_on_background_jobs(state, tool_executor):
         yield evt
     if state.action in ("continue", "break"):
         return
-    # A cut-off text answer is not finished. Continue it while the budget and
-    # the turn limit allow; otherwise the final path below says it was cut off.
     if (
         cleaned_text
         and state.stream_truncated
@@ -2487,9 +2275,6 @@ async def _handle_empty_or_final_text(
         ):
             yield evt
         return
-    # A replan emptied the tool list for this turn, so this text is the plan
-    # restatement and the loop calls the model once more with tools restored.
-    # A nudge does not hold the turn: the model may finish while it is showing.
     if cleaned_text and state.verifier_replan_turn:
         for evt in _release_held_text(state):
             yield evt
@@ -2498,7 +2283,6 @@ async def _handle_empty_or_final_text(
         if thinking is not None:
             assist_blocks.append(thinking)
         assist_blocks.append(Text(text=cleaned_text))
-        # The next provider call reloads history, so this write cannot be deferred.
         await persist_message(
             history,
             Message(role="assistant", content=assist_blocks),
@@ -2521,10 +2305,6 @@ async def _handle_empty_or_final_text(
     for evt in _release_held_text(state):
         yield evt
     if cleaned_text:
-        # Fire-and-forget: this is the final assistant turn (we break
-        # right after), so nothing reads it again in-loop. Keeping it
-        # off the await path means the Firestore write does not delay
-        # TurnComplete / the user-visible reply. Awaited at the tail.
         final_blocks: list[ContentBlock] = []
         thinking = _thinking_block(state)
         if thinking is not None:
@@ -2558,14 +2338,6 @@ async def _handle_empty_or_final_text(
             )
         state.action = "break"
         return
-    # Model returned no text (or only whitespace) and no tool calls.
-    # Post-tool silence: keep retrying until the turn budget so the
-    # user never sees tools then nothing — logged each time so
-    # scorecards / transcripts surface the stall, but not yielded
-    # as an Error since the harness is actively recovering and the
-    # user hasn't seen a failure yet. First-turn / thinking-only
-    # silence: bounded recovery (same non-fatal logging), then an
-    # exhausted Error once retries run out and the turn ends.
     rows = await _load_agent_chat_history(history, state.ctx.thread_id)
     owes_tool_followup = state.needs_followup_after_tools or (
         bool(rows)
@@ -2699,13 +2471,6 @@ async def _append_tool_requests_and_dispatch(
     attachment_catalog: SessionAttachmentCatalog | None,
     vertex_google_search: bool,
 ) -> AsyncIterator[AgentEvent]:
-    """Append assistant tool-request message and dispatch the tool batch.
-
-    Yields tool-batch events. On abort sets ``state.action = "return"`` so the
-    caller can exit the core loop.
-    """
-    # Preserve stream insertion order so Gemini thought_signature stays on the
-    # first functionCall part (parallel calls: only the first carries a sig).
     ordered = list(state.pending.values())
     assist_blocks: list[ContentBlock] = []
     thinking = _thinking_block(state)
@@ -2799,6 +2564,8 @@ async def _run_inner_core(
     input_admission: InputAdmission | None = None,
     input_provenance: str = "human",
     summary_token: list[Any] | None = None,
+    retry_policy: RetryPolicy | None = None,
+    stream_idle_timeout_s: float | None = None,
 ) -> AsyncIterator[AgentEvent]:
     from monkeybot.observability.spans import (
         begin_turn_span,
@@ -2816,6 +2583,8 @@ async def _run_inner_core(
             threshold=_effective_doom_loop_threshold(),
             exempt_names=_doom_loop_exempt_names(ctx.tools),
         ),
+        retry_policy=retry_policy,
+        stream_idle_timeout_s=stream_idle_timeout_s,
     )
 
     def _transcript_view() -> list[Message]:
@@ -2867,7 +2636,6 @@ async def _run_inner_core(
         return input_admission.preempt_event
 
     def _drop_steers_if_stopped() -> None:
-        """Stop ends the turn. Promoted messages go back to the follow-up queue."""
         if cancelled is not None and cancelled.is_set() and input_admission is not None:
             input_admission.clear_steer()
 
@@ -2883,8 +2651,6 @@ async def _run_inner_core(
         ):
             yield steer_evt
 
-        # Settlement barrier: fire-and-forget hooks from the prior tool batch
-        # must finish (or time out) before the next provider call.
         await _drain_hook_settlement(hook_manager)
 
         state.verifier_replan_turn = False
@@ -2991,9 +2757,6 @@ async def _run_inner_core(
             if state.action == "return":
                 for evt in _release_held_text(state):
                     yield evt
-                # Cancel/error mid-stream skips _handle_empty_or_final_text —
-                # persist any text already shown to the user before exiting.
-                # Break (do not return) so freeze_attachments_in_history still runs.
                 _drop_steers_if_stopped()
                 state.needs_followup_after_tools = False
                 await _persist_partial_assistant_on_abort(
@@ -3045,9 +2808,6 @@ async def _run_inner_core(
             state.action = None
 
             if cancelled is not None and cancelled.is_set():
-                # Stream already finished (and may have been shown over SSE).
-                # Persist text and settle any finalized tool calls the same way
-                # mid-stream abort does.
                 _drop_steers_if_stopped()
                 for evt in _release_held_text(state):
                     yield evt
@@ -3078,8 +2838,6 @@ async def _run_inner_core(
                 if state.action == "continue":
                     continue
                 if state.action == "break":
-                    # A promote that landed on this text-only step joins the
-                    # turn instead of waiting for a later one.
                     if input_admission is not None and input_admission.steer_depth > 0:
                         await _await_history_write(state.assistant_write_task)
                         state.assistant_write_task = None
@@ -3154,8 +2912,6 @@ async def _run_inner_core(
                     error=jobs_will_be_killed_error(still_running),
                 )
 
-    # Ensure the backgrounded assistant write has landed before any load/reset
-    # below (freeze) so the assistant row is durable and not overwritten.
     await _await_history_write(state.assistant_write_task)
 
     async for verdict_evt in _drain_verdicts(
@@ -3184,8 +2940,6 @@ async def _run_inner_core(
         ctx=state.ctx,
         timeout_s=0,
     )
-    # Settlement for POST_TURN / lingering POST_TOOL runs in run() finally
-    # before TurnComplete — do not drain twice here.
     if state.needs_followup_after_tools:
         yield HarnessIntervention(
             request_id=state.ctx.request_id,
@@ -3193,4 +2947,8 @@ async def _run_inner_core(
             inner_turn=state.turn_index,
             detail=MAX_TURNS_ERROR,
         )
-        yield Error(request_id=state.ctx.request_id, error=MAX_TURNS_ERROR)
+        yield Error(
+            request_id=state.ctx.request_id,
+            error=MAX_TURNS_ERROR,
+            error_code=ERROR_CODE_MAX_TURNS,
+        )

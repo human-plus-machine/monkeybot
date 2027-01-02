@@ -1,5 +1,3 @@
-"""Read and prune failure-ledger run files. Stdlib only."""
-
 from __future__ import annotations
 
 import contextlib
@@ -85,7 +83,6 @@ def write_json(path: Path, record: dict[str, Any]) -> None:
 
 
 def run_stamp_of(run_id: str) -> str:
-    """UTC start prefix of a run id, used as the folder name."""
     return run_id.split("-", 1)[0]
 
 
@@ -94,11 +91,6 @@ def run_folder(directory: Path, run_id: str) -> Path:
 
 
 def resolve_run_file(directory: Path, run_id: str) -> Path:
-    """Path of a run file. New runs live in ``<stamp>/<run id>.jsonl``.
-
-    A file written by an older ledger, directly under ``directory``, is
-    returned when it is the one that exists.
-    """
     nested = run_folder(directory, run_id) / f"{run_id}.jsonl"
     if nested.is_file():
         return nested
@@ -109,12 +101,6 @@ def resolve_run_file(directory: Path, run_id: str) -> Path:
 
 
 def list_run_files(directory: Path) -> list[Path]:
-    """Run files, oldest first.
-
-    A run's jsonl and outcomes gzip live in ``<stamp>/``. Files left at the
-    top level by older ledgers are included. ``index.jsonl``, ``LATEST.json``,
-    ``triage.json``, and other folders (such as ``phase0a/``) are not runs.
-    """
     if not directory.is_dir():
         return []
     files: list[Path] = []
@@ -192,7 +178,6 @@ def retention_limits() -> tuple[int, int]:
 
 
 def prune(directory: Path, *, keep: int | None = None, days: int | None = None) -> list[str]:
-    """Delete a run only when it is outside the newest ``keep`` and older than ``days``."""
     if keep is None or days is None:
         env_keep, env_days = retention_limits()
         if keep is None:
@@ -220,7 +205,6 @@ def prune(directory: Path, *, keep: int | None = None, days: int | None = None) 
 
 
 def mark_incomplete(directory: Path) -> list[str]:
-    """Append ``run_end`` with ``complete: false`` to every run file that lacks one."""
     marked: list[str] = []
     now = iso(utc_now())
     for path in list_run_files(directory):
@@ -250,7 +234,6 @@ def mark_incomplete(directory: Path) -> list[str]:
 
 
 def normalize_message(message: str) -> str:
-    """Drop hex ids, digit runs, and temp paths so the same bug shares a fingerprint."""
     text = _TEMP_PATH.sub("<tmp>", message)
     text = _UUID.sub("<hex>", text)
     text = _HEX_LITERAL.sub("<hex>", text)
@@ -259,7 +242,6 @@ def normalize_message(message: str) -> str:
 
 
 def top_in_repo_frame(traceback: str, root: Path | None = None) -> str:
-    """Deepest traceback frame under the repo, as ``path:function``."""
     repo = root or repo_root()
     prefix = str(repo)
     chosen = ""
@@ -289,7 +271,6 @@ def area_of(case: str | None) -> str | None:
 
 
 def tier_from_nodeid(nodeid: str) -> str | None:
-    """Goal 6: the tier is the path, except ``regression/selftest`` which is t1."""
     path = nodeid.split("::", 1)[0].replace("\\", "/")
     if path == "regression/selftest" or path.startswith("regression/selftest/"):
         return "t1"
@@ -391,7 +372,6 @@ def find_failure(directory: Path, key: str) -> dict[str, Any] | None:
 
 
 def open_failures(directory: Path) -> list[dict[str, Any]]:
-    """Fingerprints that have not passed in a later run, oldest first."""
     triage = load_triage(directory)
     open_by_fp: dict[str, dict[str, Any]] = {}
     for path in list_run_files(directory):

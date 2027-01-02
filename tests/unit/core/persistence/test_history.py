@@ -1,9 +1,7 @@
-"""Tests for SQLite DB helpers and conversation history."""
-
 from __future__ import annotations
 
-import importlib.util
 import logging
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, cast
@@ -27,8 +25,6 @@ from monkeybot.core.types.content_blocks import (
     ToolRequest,
     ToolResponse,
 )
-
-# Legacy ChatMessage + tool_* columns removed in story-2-persistence; see design 1B §7.8.
 
 
 def _repo_root() -> Path:
@@ -415,26 +411,25 @@ def test_sqlite_persistence_source_has_no_google_cloud() -> None:
 
 
 def test_importing_sqlite_does_not_import_google_cloud() -> None:
-    """Load ``sqlite.py`` in isolation so package ``__init__`` side effects are avoided."""
-    root = _repo_root()
-    sqlite_path = root / "src/monkeybot/core/persistence/sqlite.py"
-    before = {k for k in sys.modules if k.startswith("google.cloud")}
-    module_name = "_monkeybot_sqlite_standalone_test"
-    spec = importlib.util.spec_from_file_location(module_name, sqlite_path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[module_name] = module
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.modules.pop(module_name, None)
-    after = {k for k in sys.modules if k.startswith("google.cloud")}
-    assert after == before
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, monkeybot.core.persistence.sqlite; "
+                "bad = [k for k in sys.modules if k == 'google.cloud' or k.startswith('google.cloud.')]; "
+                "assert not bad, bad"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 @pytest.mark.asyncio
 async def test_history_reset_is_atomic_on_insert_failure(history_db) -> None:
-    """Crash mid-reset must not leave the thread empty after DELETE committed alone."""
     _conn, history = history_db
     thread_id = "t-atomic-reset"
     await history.append(thread_id, Message.text("user", "keep-me"))

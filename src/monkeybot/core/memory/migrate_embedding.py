@@ -35,7 +35,6 @@ logger = logging.getLogger(__name__)
 
 TARGET_EMBEDDING_MODEL = DEFAULT_EMBEDDING_MODEL
 LEGACY_EMBEDDING_MODELS = frozenset({"embeddinggemma-300m", "embeddinggemma_300m"})
-# A real MemPalace model. Switching one of these to MiniLM would orphan its vectors.
 PRESERVE_EMBEDDING_MODELS = frozenset({"embeddinggemma", "embeddinggemma2", "openai-compat"})
 _LEGACY_MODEL_LINE = re.compile(
     r"^(\s*embedding_model:\s*)(?:[\"']?)"
@@ -46,7 +45,6 @@ _LEGACY_MODEL_LINE = re.compile(
 
 
 def rewrite_legacy_embedding_model(text: str, *, model: str = TARGET_EMBEDDING_MODEL) -> str:
-    """Replace a legacy ``embedding_model`` value. Other lines stay put."""
     if not text:
         return text
     newline = "\r\n" if "\r\n" in text else "\n"
@@ -69,11 +67,6 @@ def rewrite_legacy_embedding_model(text: str, *, model: str = TARGET_EMBEDDING_M
 
 
 def _load_yaml(path: Path) -> tuple[dict[str, Any], bool]:
-    """Return ``(document, parse_ok)``.
-
-    ``parse_ok`` is false when the file exists but is not valid YAML or not a mapping.
-    Missing files are treated as parse-ok with an empty document.
-    """
     if not path.is_file():
         return {}, True
     try:
@@ -169,11 +162,6 @@ def _rewrite_config_files(config_dir: Path) -> bool:
 
 @contextmanager
 def _migration_lock(palace: Path) -> Iterator[bool]:
-    """Hold the migration lock, or report that another start already holds it.
-
-    The lock is non-blocking. The start that acquires it renames the model.
-    A second start skips and leaves the config unchanged.
-    """
     import fcntl
 
     lock_path = palace / ".embedding-migrate.lock"
@@ -208,9 +196,6 @@ def _migrate_agent_embedding(root: Path) -> dict[str, Any]:
     if not _needs_migration(configured=configured, identity=identity):
         return result
 
-    # Rewrite config before touching the palace identity. A palace with MiniLM
-    # vectors but a legacy identity string still opens once config says minilm;
-    # the reverse (identity=minilm, config=legacy) trips embedder mismatch.
     result["yaml_updated"] = _rewrite_config_files(config_dir)
     doc_after, yaml_ok_after = _load_yaml(config_path)
     if not yaml_ok_after:
@@ -245,10 +230,6 @@ def _migrate_agent_embedding(root: Path) -> dict[str, Any]:
 
 
 def migrate_agent_embedding(agent_root: Path) -> dict[str, Any]:
-    """Rewrite one agent's legacy embedder name to ``minilm``.
-
-    When another start already holds the palace lock, return without writing.
-    """
     root = agent_root.expanduser().resolve()
     doc, _yaml_ok = _load_yaml(root / "monkeybot_config" / "monkeybot.yaml")
     palace = _palace_for(root, doc)
@@ -270,7 +251,6 @@ def migrate_agent_embedding(agent_root: Path) -> dict[str, Any]:
 
 
 def migrate_all_agent_embeddings(*, include: Path | None = None) -> list[dict[str, Any]]:
-    """Migrate every local agent, plus ``include`` when it lives elsewhere."""
     results: list[dict[str, Any]] = []
     for root in discover_local_agent_roots(include=include):
         try:
@@ -289,7 +269,6 @@ def migrate_all_agent_embeddings(*, include: Path | None = None) -> list[dict[st
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Rename legacy embedder configs. Exits 1 when any agent fails."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--agent",

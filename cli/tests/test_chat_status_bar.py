@@ -1,5 +1,3 @@
-"""Tests for chat status / context-ring helpers."""
-
 from __future__ import annotations
 
 from monkeybot_cli.chat_status_bar import (

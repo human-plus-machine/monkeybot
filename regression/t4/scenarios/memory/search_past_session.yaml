@@ -9,7 +9,6 @@ sessions:
   - - >
       Use run_command to run `mempalace search` for the vault code from the earlier
       session, then answer with that code.
-session_pause_sec: 8
 assertions:
   per_session:
     2:

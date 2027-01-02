@@ -1,5 +1,3 @@
-"""Verifier ledger, tracker, judge, and nudge."""
-
 from __future__ import annotations
 
 import asyncio
@@ -9,7 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 
 from monkeybot.core.config.snapshot import RuntimeConfig
-from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
+from monkeybot.core.hooks import HookManager
 from monkeybot.core.persistence.branches import ROOT_BRANCH_ID, BranchRecord, branch_thread_id
 from monkeybot.core.persistence.runs import make_run_id
 from monkeybot.core.persistence.sqlite_backend import SQLiteStorageBackend
@@ -20,7 +18,7 @@ from monkeybot.core.verifier.ledger import GoalLedger
 from monkeybot.core.verifier.mailbox import VerdictMailbox
 from monkeybot.core.verifier.rewrite_effects import VerifierRewriteEffects
 from monkeybot.core.verifier.tracker import ProgressTracker
-from regression.drivers.bundles.protocol import Bundle, LoopDriverError, RunCtx
+from regression.drivers.bundles.protocol import Bundle, RunCtx
 from regression.schema.assertions import StoreView
 from regression.schema.scenario import Scenario
 from testkit.verifier import ScriptedClassifier, ScriptedJudge
@@ -28,8 +26,6 @@ from testkit.verifier import ScriptedClassifier, ScriptedJudge
 
 @dataclass
 class _VerifierRuntime:
-    """Ledger, mailbox, and judge installed for one scenario."""
-
     ledger: GoalLedger | None = None
     mailbox: VerdictMailbox | None = None
     tracker: ProgressTracker | None = None
@@ -38,21 +34,7 @@ class _VerifierRuntime:
 
 
 def _ledger_store_needed(hook_names: Sequence[str], cfg: RuntimeConfig) -> bool:
-    """True when the gateway would open a goal-ledger store for this scenario."""
     return "verifier" in hook_names and cfg.verifier.enabled and cfg.verifier.ledger.enabled
-
-
-def _register_goal_ledger(manager: HookManager, ledger: GoalLedger) -> None:
-    async def _on_user_message(payload: HookPayload) -> None:
-        await ledger.on_user_message(payload)
-        try:
-            await ledger.wait_idle(payload.thread_id)
-        except TimeoutError as exc:
-            raise LoopDriverError(
-                "goal ledger classifier did not finish before the next provider call"
-            ) from exc
-
-    manager.register(HookEvent.USER_MESSAGE, _on_user_message)
 
 
 def _install_verifier(
@@ -62,15 +44,6 @@ def _install_verifier(
     backend: SQLiteStorageBackend | None,
     hook_names: Sequence[str],
 ) -> _VerifierRuntime | None:
-    """Register the gateway verifier hooks.
-
-    ``verifier.enabled`` off registers nothing, the same as the gateway.
-    A set ``MONKEYBOT_CLASSIFIER_ROWS`` builds ``ScriptedClassifier``. A set
-    ``MONKEYBOT_JUDGE_SCRIPT`` builds ``ScriptedJudge`` for ``ProviderJudge``.
-    The user-message hook waits until that classification is stored: the
-    production hook only enqueues, and the loop settles ``USER_MESSAGE``
-    before the first provider call.
-    """
     if "verifier" not in hook_names or not cfg.verifier.enabled:
         return None
     runtime = _VerifierRuntime()
@@ -83,7 +56,7 @@ def _install_verifier(
                 classifier,
                 max_entries_per_thread=cfg.verifier.ledger.max_entries_per_thread,
             )
-            _register_goal_ledger(manager, runtime.ledger)
+            runtime.ledger.register(manager, priority=20, settle=True)
     if not cfg.verifier.tracker.enabled:
         return runtime
     runtime.mailbox = VerdictMailbox()
@@ -104,7 +77,11 @@ def _install_verifier(
 
         judge = JudgeWorker(
             runtime.mailbox,
-            ProviderJudge(_judge_provider, model=_judge_model),
+            ProviderJudge(
+                _judge_provider,
+                model=_judge_model,
+                prefer_injected_provider=True,
+            ),
             ledger_fn=lambda: runtime.ledger,
             config=cfg.verifier.judge,
             max_severity=cfg.verifier.escalation.max_severity,
@@ -116,8 +93,8 @@ def _install_verifier(
         config=cfg.verifier.tracker,
         judge=judge,
     )
-    runtime.tracker.register(manager)
-    NudgeActuator(runtime.mailbox).register(manager)
+    runtime.tracker.register(manager, priority=20)
+    NudgeActuator(runtime.mailbox).register(manager, priority=20)
     return runtime
 
 
@@ -130,12 +107,6 @@ def _store_spec(scenario: Scenario) -> Mapping[str, object]:
 
 
 async def verifier_store_snapshot(ctx: RunCtx, thread_id: str) -> StoreView | None:
-    """Count verifier ledger rows and conversation branches for ``store`` assertions.
-
-    A scenario that asks for branches is the history-rewrite case: copy the
-    ledger onto a new branch, then drop those copied rows. The source thread's
-    goal remains.
-    """
     ledger = ctx.goal_ledger
     backend = ctx.backend
     if ledger is None or backend is None:
@@ -189,7 +160,6 @@ async def _copy_goal_onto_branch(ctx: RunCtx, thread_id: str) -> None:
 
 
 async def _close_ledger(ledger: GoalLedger) -> None:
-    """Stop one ledger's workers before the temporary database closes."""
     with suppress(TimeoutError):
         await ledger.wait_all_idle()
     workers = list(ledger._workers.values())
@@ -199,7 +169,6 @@ async def _close_ledger(ledger: GoalLedger) -> None:
 
 
 async def _close_verifier(runtime: _VerifierRuntime | None) -> None:
-    """Stop judge and ledger workers before the temporary database closes."""
     if runtime is None:
         return
     if runtime.judge is not None:
@@ -211,7 +180,6 @@ async def _close_verifier(runtime: _VerifierRuntime | None) -> None:
 class _VerifierBundle(Bundle):
     order = 70
     hooks = ("verifier",)
-    after_eval = True
 
     async def prepare(self, ctx: RunCtx) -> None:
         if ctx.backend is None and _ledger_store_needed(ctx.hook_names, ctx.cfg):

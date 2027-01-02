@@ -1,5 +1,3 @@
-"""Unit tests for Phase 4 act-then-observe."""
-
 from __future__ import annotations
 
 import json

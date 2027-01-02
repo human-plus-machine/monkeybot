@@ -1,5 +1,3 @@
-"""Standalone scheduler worker (HTTP client to a running gateway)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,16 +19,12 @@ logger = logging.getLogger(__name__)
 
 
 class _NoopSessionBusyChecker:
-    """Remote busy detection is handled by :class:`HttpTickInvoker` (HTTP 409)."""
-
     def is_busy(self, session_id: str) -> bool:
         del session_id
         return False
 
 
 class _NoopSessionEnsurer:
-    """Session creation is handled by :class:`HttpTickInvoker` before each tick."""
-
     async def ensure_session(self, session_id: str) -> None:
         del session_id
 
@@ -47,10 +41,6 @@ def _gateway_base_url() -> str:
 async def _run() -> None:
     ensure_gateway_runtime_env()
     db_url = current_env("DB_URL", "sqlite:///data/monkeybot.db")
-    # No agent_scope: this worker only reads/writes .scheduled_loops(), never
-    # .history() (ticks are invoked over HTTP against the gateway's own
-    # already-scoped backend) — conversation_history's agent-scope isolation
-    # (PR #179) doesn't apply to what this process touches.
     backend: StorageBackend = create_storage_backend(db_url)
     await backend.open(run_schema=auto_schema_enabled_from_config())
     settings = scheduler_settings()

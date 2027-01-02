@@ -1,5 +1,3 @@
-"""Tool-batch dispatch for the text agent loop (inspectors, execute, budget append)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -61,11 +59,7 @@ from .events import (
     ToolCallStarted,
     ToolConfirmationRequestEvent,
 )
-from .history_compaction import (
-    HISTORY_LOAD_MAX,
-    _append_budgeted_tool_responses,
-    truncate_history_preserving_pins,
-)
+from .history_compaction import _append_budgeted_tool_responses
 from .loop_hooks import (
     _HOOK_PRE_TOOL_TIMEOUT_S,
     _fire_hook,
@@ -102,11 +96,6 @@ def _tool_outcome(
     *,
     duration_ms: int | None = None,
 ) -> tuple[ToolCallResult, ToolResponse]:
-    """Build the (event, history block) pair for a finished tool call.
-
-    Used by both the sequential and parallel ``task`` dispatch paths so that
-    result formatting stays in one place.
-    """
     is_error = result.error is not None
     body = "" if is_error else _blocks_to_sse_summary(result.blocks)
     text = result.error if is_error else body
@@ -140,6 +129,7 @@ def _tool_outcome(
         call_id=call.call_id,
         error_kind=_envelope_error_kind(result.error, body),
         duration_ms=duration_ms,
+        mcp_app=result.mcp_app,
     )
     response = ToolResponse(
         id=call.call_id,
@@ -151,7 +141,6 @@ def _tool_outcome(
 
 
 def file_change_events(request_id: str, result: ToolExecutionResult) -> list[FileChange]:
-    """SSE notices for workspace writes captured by the change recorder."""
     events: list[FileChange] = []
     for record in result.file_changes:
         events.append(
@@ -176,7 +165,6 @@ def _media_events(
     call_id: str,
     result: ToolExecutionResult,
 ) -> list[ImageBlock | FileBlock]:
-    """SSE image/document payloads for tool results with Image or File blocks."""
     if result.error is not None:
         return []
     events: list[ImageBlock | FileBlock] = []
@@ -195,14 +183,11 @@ def _media_events(
                     request_id=request_id,
                     image_id=block_id,
                     mime_type=b.mime_type,
-                    # Keep pixels only when there is no durable path (SSE omits data if path set).
                     data="" if path else b.data,
                     path=path,
                 )
             )
             continue
-        # FileBlock is path-only. PDFs are not downscaled the way ImageBlock
-        # previews are, so never put raw document bytes on the SSE wire.
         if not path:
             continue
         name_raw = meta.get("filename")
@@ -222,8 +207,6 @@ def _media_events(
 
 @dataclasses.dataclass
 class ToolBatchState:
-    """Mutable cross-cutting state updated by :func:`dispatch_tool_batch`."""
-
     ctx: TurnContext
     tools_dirty: bool
     pre_tool_extra_next: str | None
@@ -237,8 +220,6 @@ class ToolBatchState:
 
 @dataclasses.dataclass
 class _GateChunkResult:
-    """Outcome of inspector/cancel gating for one tool-call chunk."""
-
     allowed_exec: list[ToolCall] = dataclasses.field(default_factory=list)
     chunk_responses: list[ContentBlock] = dataclasses.field(default_factory=list)
     aborted: bool = False
@@ -247,8 +228,6 @@ class _GateChunkResult:
 
 @dataclasses.dataclass
 class _ExecuteChunkResult:
-    """Outcome of serial/parallel execution for one allowed tool-call chunk."""
-
     mcp_mutated: bool = False
     loops_mutated: bool = False
     aborted: bool = False
@@ -267,7 +246,6 @@ async def _emit_rejected_batch(
     finish_tool: _FinishTool,
     inner_turn: int,
 ) -> AsyncIterator[AgentEvent]:
-    """Yield ToolCallStarted + error results for a truncated/incomplete batch."""
     yield HarnessIntervention(
         request_id=ctx.request_id,
         intervention="truncated_batch",
@@ -298,8 +276,6 @@ async def _emit_rejected_batch(
 
 @dataclasses.dataclass
 class _InspectorGateOutcome:
-    """Allow/deny result after running inspectors for one tool call."""
-
     allowed: bool = True
     denial_message: str | None = None
     denial_code: str | None = None
@@ -308,9 +284,6 @@ class _InspectorGateOutcome:
     preempted: bool = False
 
 
-# Workspace tools whose ``path`` arg is a filesystem path. MCP / computer /
-# other tools may also send ``path``; resolving those against workspace_root
-# is misleading and was on the hot dispatch path for every such call.
 _RESOLVE_PATH_TOOLS: frozenset[str] = frozenset(
     {
         "read_file",
@@ -395,16 +368,10 @@ async def _resolve_inspector_decision(
     outcome: _InspectorGateOutcome,
     preempt: asyncio.Event | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Run inspectors for one call; may yield ``ToolConfirmationRequestEvent``.
-
-    Fills ``outcome`` with the final allow/deny decision. Propagates
-    ``asyncio.CancelledError`` from the confirm wait so the gate can distinguish
-    Stop (settle/abort) from turn-task cancellation (re-raise).
-    """
     inspector_call = InspectorToolCall(call_id=call.call_id, name=call.name, args=dict(call.args))
     confirms = 0
+    approved_stamps: set[tuple[str | None, str]] = set()
     for insp in inspectors:
-        approved_here: set[tuple[str | None, str]] = set()
         while True:
             decision = await insp.check(inspector_call, ctx)
             if decision.kind == "allow":
@@ -428,7 +395,7 @@ async def _resolve_inspector_decision(
                 return
             grant_resource = decision.grant_key or resource_for_call(inspector_call)
             stamp = (decision.grant_kind, grant_resource)
-            if stamp in approved_here:
+            if stamp in approved_stamps:
                 break
             confirms += 1
             if confirms > 8:
@@ -496,7 +463,7 @@ async def _resolve_inspector_decision(
                 return
             outcome.allowed = True
             outcome.decision = "confirm_always" if payload.get("always") else "confirm_approved"
-            approved_here.add(stamp)
+            approved_stamps.add(stamp)
             grant_session_access(ctx, kind=decision.grant_kind, resource=grant_resource)
             if payload.get("always"):
                 grant_persist = (
@@ -532,15 +499,7 @@ async def _gate_chunk_calls(
     result: _GateChunkResult,
     started_at: dict[str, float],
 ) -> AsyncIterator[AgentEvent]:
-    """Gate one chunk: cancel, parse_error, and inspector allow/deny/confirm.
-
-    Yields ToolCallStarted/results for denied and parse_error calls, and
-    ToolCallStarted for allowed calls. Fills ``result`` with allowed calls and
-    chunk responses. On cancel, yields ``Error`` then sets ``result.aborted``.
-    """
     allowed_exec: list[ToolCall] = []
-    # Collect ToolResponse blocks for this chunk; merged into
-    # ``all_tool_responses`` after every chunk completes.
     chunk_responses: list[ContentBlock] = []
     active_tool_names = {t.name for t in ctx.tools} if ctx.tool_scope.mode != "all" else None
 
@@ -552,10 +511,6 @@ async def _gate_chunk_calls(
             result.aborted = True
             return
 
-        # A provider couldn't parse the streamed tool JSON: args are
-        # empty and ``parse_error`` holds the reason. Surface it as a
-        # tool error result so the model can self-correct instead of
-        # executing the tool with empty arguments.
         if call.parse_error:
             yield _started_event(
                 call,
@@ -598,9 +553,6 @@ async def _gate_chunk_calls(
         except asyncio.CancelledError:
             bus = ctx.sse_bus
             if confirm_wait_stopped_by_user(bus, call.call_id, cancelled=cancelled):
-                # Stop during confirm cancels the pending future. Settle like the
-                # cancelled-event abort path so earlier completed tools still land
-                # in history instead of escaping before _fill_abort_tool_responses.
                 logger.info(
                     "SSE HITL cancelled %s",
                     kv(
@@ -661,7 +613,6 @@ async def _execute_one_tool_call(
     tool_executor: ToolExecutorPort,
     hook_manager: HookManager | None,
 ) -> ToolExecutionResult:
-    """Run PRE_TOOL hooks, execute one tool, fire POST_TOOL; return the result."""
     from monkeybot.observability.spans import record_tool_outcome, span_tool
 
     logger.debug(
@@ -740,14 +691,11 @@ async def _execute_serial_chunk(
     preempt: asyncio.Event | None = None,
     cancelled: asyncio.Event | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Execute a single allowed tool call serially."""
     mcp_mutated = result.mcp_mutated
     loops_mutated = result.loops_mutated
     call = allowed_exec[0]
     try:
         if preempt is None:
-            # Await inline so a fire-and-forget after-response hook still runs
-            # after PRE_TOOL is recorded, matching the unpreempted turn.
             tool_result = await _execute_one_tool_call(
                 call,
                 ctx=ctx,
@@ -817,7 +765,6 @@ async def _execute_parallel_chunk(
     result: _ExecuteChunkResult,
     preempt: asyncio.Event | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Execute multiple allowed tool calls concurrently (bounded semaphore)."""
     mcp_mutated = result.mcp_mutated
     loops_mutated = result.loops_mutated
 
@@ -944,14 +891,6 @@ async def _execute_allowed_chunk(
     finish_tool: _FinishTool,
     result: _ExecuteChunkResult,
 ) -> AsyncIterator[AgentEvent]:
-    """Execute allowed tools for one chunk (serial or parallel).
-
-    Yields ToolCallResult/image events and appends to ``chunk_responses``.
-    Updates ``result`` with registry mutation flags; on cancel yields ``Error``
-    and sets ``result.aborted``.
-    """
-    # ToolCallStarted already published via async-gen consumer;
-    # PRE_TOOL is awaited inside _execute_one_tool_call.
     parallel_chunk = all(c.name == "task" for c in allowed_exec) or (
         len(allowed_exec) > 1 and all(c.name in safe_names for c in allowed_exec)
     )
@@ -1001,11 +940,6 @@ def _attach_queued_idle_note(
     state: ToolBatchState,
     all_tool_responses: list[ContentBlock],
 ) -> None:
-    """Put a note queued by an earlier hide into the last tool result.
-
-    The note is a text block inside that result, not a separate user message.
-    A batch with no tool result leaves the note queued for a later one.
-    """
     visibility = state.ctx.mcp_visibility
     if visibility is None:
         return
@@ -1028,11 +962,6 @@ def _hide_mcp_servers_after_rewrite(
     doom_tracker: _DoomLoopTracker,
     prompt_ledger: PromptTokenLedger | None,
 ) -> None:
-    """Hide due servers now that this batch's compaction rewrote history.
-
-    A cancelled batch does not call this. The note waits for the next tool
-    result, so this batch's already-appended rows stay unchanged.
-    """
     visibility = state.ctx.mcp_visibility
     if visibility is None or not visibility.servers_due():
         return
@@ -1086,7 +1015,6 @@ async def _post_batch_budget_and_registry(
     prompt_tokens: int = 0,
     media_memo: MediaMemo | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Doom-loop error, budgeted history append, and MCP/loops registry refresh."""
     ctx = state.ctx
     doom_msg = doom_tracker.take_error()
     if doom_msg is not None:
@@ -1112,10 +1040,6 @@ async def _post_batch_budget_and_registry(
 
     summarized = 0
     if all_tool_responses:
-        # Compaction + load-max run before every provider call, so steady-state
-        # history is ≤ HISTORY_LOAD_MAX. Clamp the recount input defensively for
-        # any pre-compact / failed-compact window so we never tokenize an
-        # unbounded migrating thread on every tool batch.
         if prompt_ledger is not None:
             prompt_ledger.drop_if_tools_changed(ctx.tools)
         fast_budget = (
@@ -1127,22 +1051,6 @@ async def _post_batch_budget_and_registry(
             budget_used = fast_budget
         else:
             chat_for_budget = await _load_agent_chat_history(history, ctx.thread_id)
-            if len(chat_for_budget) > HISTORY_LOAD_MAX:
-                logger.warning(
-                    "post-batch budget history exceeds load max; recounting tail only %s",
-                    kv(
-                        request_id=ctx.request_id,
-                        thread_id=ctx.thread_id,
-                        message_count=len(chat_for_budget),
-                        load_max=HISTORY_LOAD_MAX,
-                    ),
-                )
-                chat_for_budget = truncate_history_preserving_pins(
-                    chat_for_budget, max_rows=HISTORY_LOAD_MAX
-                )
-            # A failed recount must not fall back to the request peak. That peak
-            # stays high after a compaction, and a moderate tier here trims the
-            # new results and forces another compaction.
             budget_used = prompt_tokens if prompt_tokens > 0 else usage.estimated_prompt_tokens
             try:
                 budget_used = await _prompt_input_tokens_for_history(
@@ -1251,11 +1159,6 @@ def _fill_abort_tool_responses(
     thread_id: str,
     result_text: Callable[[str], str] = cancelled_tool_result_text,
 ) -> list[ToolCallResult]:
-    """Merge pending chunk results; synthesize cancel envelopes for missing ids.
-
-    Mutates ``all_tool_responses`` in place. Returns SSE events for newly
-    synthesized cancel results (completed tools already emitted theirs).
-    """
     if pending_chunk_responses:
         all_tool_responses.extend(pending_chunk_responses)
 
@@ -1307,12 +1210,6 @@ async def dispatch_tool_batch(
     prompt_tokens: int = 0,
     media_memo: MediaMemo | None = None,
 ) -> AsyncIterator[AgentEvent]:
-    """Execute one provider tool-call batch; yield events; update ``state`` in place.
-
-    On cancellation mid-batch, settles completed results into history, synthesizes
-    cancel envelopes only for unrecorded call ids, sets ``state.aborted``, and
-    returns so the caller can ``return`` from the outer turn loop.
-    """
     ctx = state.ctx
 
     def _finish_tool(
@@ -1325,17 +1222,10 @@ async def dispatch_tool_batch(
         doom_tracker.record(call.name, dict(call.args), failed=result.error is not None)
         return event, response
 
-    # One user Message for the whole model tool-call turn (all chunks).
-    # Gemini 400s when functionResponse count != functionCall count on the
-    # preceding model turn; serial non-task tools are separate chunks but
-    # must still share a single user row.
     all_tool_responses: list[ContentBlock] = []
     mcp_registry_mutated = False
     loops_registry_mutated = False
     abort_pending: Sequence[ContentBlock] | None = None
-    # Computed once per batch and reused for both chunking and dispatch
-    # so the two stay consistent even if ctx.tools were ever mutated
-    # mid-batch (e.g. by an MCP registry reload).
     safe_names = _parallel_safe_names(ctx.tools)
     reject_batch = _should_reject_tool_batch(ordered, truncated=stream_truncated)
     if reject_batch:

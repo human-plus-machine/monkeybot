@@ -1,5 +1,3 @@
-"""Tests for content-aware tool output shaping."""
-
 from __future__ import annotations
 
 import json

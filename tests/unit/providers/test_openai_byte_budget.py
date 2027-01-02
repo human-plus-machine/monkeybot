@@ -1,5 +1,3 @@
-"""Byte-budget trimming and body-read 400 retry for OpenAI-compat providers."""
-
 from __future__ import annotations
 
 import sys
@@ -234,7 +232,7 @@ async def test_body_read_400_retries_once_without_media(
                 ),
             ],
             tools=[],
-            model="gpt-oss:20b",
+            model="gemma3:12b",
             temperature=0.2,
             max_tokens=64,
             max_request_bytes=50_000_000,
@@ -375,8 +373,9 @@ async def test_direct_openai_checks_budget_after_file_conversion(
         _messages: list[Message],
         *,
         hints: object = None,
+        supports_vision: bool = True,
     ) -> tuple[None, list[dict[str, Any]]]:
-        del hints
+        del hints, supports_vision
         assert isinstance(_messages[0].content[0], File)
         return None, [{"role": "user", "content": "X" * 20_000}]
 

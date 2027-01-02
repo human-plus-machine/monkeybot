@@ -1,21 +1,3 @@
-"""Durable, cross-agent "Always allow" store for `run_command` binaries and
-read-only folder access, plus the in-session ("Allow once") variants.
-
-Distinct from `computer/approvals.py`, which is per-agent (`monkeybot_config/
-approvals.json`) and only ever covers `computer_*` tools. The user's own
-"Always allow ffmpeg" click is meant to cover every agent on this machine, not
-just the one that happened to ask first — so this store lives at the
-Monkeybot *home* root (or, for a headless/CLI agent with no home concept,
-degrades to a per-agent file; see `core/layout.py`).
-
-Same on-disk contract as `computer/approvals.py`: JSON, mode 0600, atomic
-`os.replace`, and cross-process exclusive-create locking on a sibling
-`.lock` file (NOT `fcntl.flock` — the paired Electron-side reader/writer,
-`electron/main/grants.ts`, has no `flock` binding). Both sides must keep
-implementing the identical create-if-absent + stale-reclaim protocol against
-the identical path or the lock protects nothing.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -32,8 +14,6 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# (resolved path, sha256 of the unreadable bytes). The same damage warns once.
-# A later, different corruption has a new digest and warns again.
 _warned_unreadable: set[tuple[str, str]] = set()
 
 _LOCK_SUFFIX = ".lock"
@@ -51,7 +31,7 @@ class CommandGrant:
 @dataclass(frozen=True)
 class PathGrant:
     path: str
-    mode: str  # "read" or "write"; "write" implies read
+    mode: str
     created_at: str
 
 
@@ -65,37 +45,34 @@ def _lock_path(path: Path) -> Path:
     return path.with_suffix(path.suffix + _LOCK_SUFFIX)
 
 
+def _try_acquire_lock(lock_path: Path) -> int | None:
+    try:
+        return os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        try:
+            age = time.time() - lock_path.stat().st_mtime
+        except OSError:
+            age = None
+        if age is not None and age > _LOCK_STALE_S:
+            with contextlib.suppress(OSError):
+                lock_path.unlink()
+        return None
+
+
 @contextlib.contextmanager
 def _file_lock(path: Path) -> Iterator[None]:
-    """Cross-process mutual exclusion around `path` — see module docstring for
-    why this is exclusive-create + stale-reclaim rather than `flock`."""
     lock_path = _lock_path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     deadline = time.monotonic() + _LOCK_TIMEOUT_S
-    fd: int | None = None
-    while fd is None:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-        except FileExistsError:
-            try:
-                age = time.time() - lock_path.stat().st_mtime
-            except OSError:
-                # Lock file vanished (or is otherwise unreadable) between the
-                # EEXIST and this stat — fall through to the deadline check
-                # and sleep below instead of `continue`ing straight back to
-                # `os.open`, which would spin hot with no backoff and never
-                # time out if this keeps happening.
-                age = None
-            if age is not None and age > _LOCK_STALE_S:
-                with contextlib.suppress(OSError):
-                    lock_path.unlink()
-                continue
-            if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out waiting for the grants lock: {lock_path}") from None
-            time.sleep(_LOCK_POLL_S)
+    while (fd := _try_acquire_lock(lock_path)) is None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"Timed out waiting for the grants lock: {lock_path}") from None
+        time.sleep(_LOCK_POLL_S)
     try:
-        os.write(fd, str(os.getpid()).encode())
-        os.close(fd)
+        try:
+            os.write(fd, str(os.getpid()).encode())
+        finally:
+            os.close(fd)
         yield
     finally:
         with contextlib.suppress(OSError):
@@ -115,11 +92,6 @@ def _warn_unreadable(path: Path, raw: str) -> None:
 
 
 def _parse_grants(path: Path) -> Grants | None:
-    """Return the grants, or None when the file exists but is not a JSON object.
-
-    A missing file is an empty grant list. None means the bytes on disk were
-    left in place and must not be rewritten.
-    """
     if not path.exists():
         return Grants()
     try:
@@ -192,11 +164,6 @@ def _write_atomic(path: Path, grants: Grants) -> None:
 
 
 def add_command_grant(path: Path, *, command: str, created_at: str) -> bool:
-    """Append a command grant. Return False when the file is unreadable.
-
-    A damaged file is left on disk. Rewriting it would drop every approval
-    that was in the unreadable bytes.
-    """
     with _file_lock(path):
         grants = _parse_grants(path)
         if grants is None:
@@ -220,14 +187,12 @@ def remove_command_grant(path: Path, *, command: str) -> bool:
 
 
 def add_path_grant(path: Path, *, folder: str, mode: str, created_at: str) -> bool:
-    """Append a path grant. Return False when the file is unreadable."""
     with _file_lock(path):
         grants = _parse_grants(path)
         if grants is None:
             return False
         stored_mode = mode if mode in ("read", "write") else "read"
         existing = next((p for p in grants.paths if p.path == folder), None)
-        # A write grant already covers reads. Don't narrow it back to read.
         if existing is not None and existing.mode == "write" and stored_mode == "read":
             return True
         paths = [p for p in grants.paths if p.path != folder]
@@ -248,10 +213,6 @@ def remove_path_grant(path: Path, *, folder: str) -> bool:
         return True
 
 
-# Tools whose "always allow" click writes a folder read grant rather than a
-# command grant. The single source of truth for "which tools does a folder
-# grant cover" — path_grant_inspector.py and core_tool_executor.py both
-# import this rather than keeping their own copy.
 PATH_GRANT_TOOLS: frozenset[str] = frozenset({"read_file", "load_file", "glob", "grep", "list_dir"})
 WRITE_PATH_GRANT_TOOLS: frozenset[str] = frozenset(
     {"write_file", "replace_in_file", "apply_patch", "delete_file"}
@@ -259,15 +220,6 @@ WRITE_PATH_GRANT_TOOLS: frozenset[str] = frozenset(
 
 
 def build_grants_persist_hook(grants_path: Path) -> Callable[..., bool]:
-    """Build the ``persist`` callback for ``permission.remember_always_approval``,
-    wired onto ``TurnContext.grants_persist``.
-
-    ``grant_kind`` selects the store: ``command`` writes a command grant,
-    ``path`` a read-only folder grant, ``path_write`` a folder that may also
-    be written. When ``grant_kind`` is omitted (older callers), ``run_command``
-    is still a command grant and the read-path tools are still a read grant.
-    Anything else is a no-op (``True``, changing nothing).
-    """
 
     def _persist(tool: str, resource: str, grant_kind: str | None = None) -> bool:
         created_at = datetime.datetime.now(datetime.UTC).isoformat()
@@ -289,14 +241,6 @@ def build_grants_persist_hook(grants_path: Path) -> Callable[..., bool]:
 
 
 class GrantStoreCache:
-    """Mtime-cached reader so a grant written mid-session (by this process or
-    the Electron Settings UI) takes effect on the *next* tool call without a
-    gateway restart, without re-reading the file on every single check().
-
-    Mirrors `computer/permissions.py::ComputerAwarePermissionInspector`'s
-    `(mtime_ns, size, inode)` staleness check.
-    """
-
     def __init__(self, path: Path) -> None:
         self._path = path
         self._stamp: tuple[int, int, int] | None = None
@@ -320,7 +264,6 @@ class GrantStoreCache:
         return frozenset(c.command for c in self.get().commands)
 
     def read_path_names(self) -> frozenset[str]:
-        """Folders granted for reading. A write grant implies read."""
         return frozenset(p.path for p in self.get().paths)
 
     def write_path_names(self) -> frozenset[str]:

@@ -1,5 +1,3 @@
-"""Scenario config snapshot and the reloadable live config."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -76,7 +74,6 @@ def _snapshot_from_document(
     workdir: Path,
     revision: int,
 ) -> RuntimeConfig:
-    """Write ``merged`` and build a snapshot. The file, then ``env``, win over process pins."""
     config_path.write_text(yaml.safe_dump(dict(merged), sort_keys=False), encoding="utf-8")
     try:
         cfg = build_runtime_config(
@@ -95,13 +92,6 @@ def _snapshot_from_document(
 
 
 def refresh_scenario_env(cfg: RuntimeConfig, env: Mapping[str, str]) -> RuntimeConfig:
-    """Fold expanded scenario env into the snapshot the child process reads.
-
-    ``DB_URL`` and the other scenario keys are captured before ``{workspace}``
-    exists. The task worker prefers this snapshot over the process environment,
-    then anchors a relative sqlite URL at the agent root. Leaving the token
-    unexpanded writes ``{workspace}/child.db`` under the fixture config tree.
-    """
     merged = dict(cfg.env_values)
     merged.update(env)
     if merged == dict(cfg.env_values):
@@ -112,7 +102,6 @@ def refresh_scenario_env(cfg: RuntimeConfig, env: Mapping[str, str]) -> RuntimeC
 def _scenario_config(
     scenario: Scenario, workdir: Path
 ) -> tuple[RuntimeConfig, dict[str, str], dict[str, Any], Path]:
-    """Merge ``config`` over the base file and return the snapshot, ``env``, and document."""
     if not _BASE_CONFIG.is_file():
         raise LoopDriverError(f"base agent config is missing: {_BASE_CONFIG}")
     loaded = yaml.safe_load(_BASE_CONFIG.read_text(encoding="utf-8"))
@@ -129,8 +118,6 @@ def _scenario_config(
 
 @dataclass
 class _LiveConfig:
-    """Scenario config the ``reload_config`` step can rebuild for the next message."""
-
     cfg: RuntimeConfig
     env: dict[str, str]
     merged: dict[str, Any]
@@ -168,11 +155,6 @@ class _LiveConfig:
         )
 
     async def refresh_mcp(self) -> None:
-        """Re-read the workspace ``mcp.json`` after ``reload_config``.
-
-        Invalid JSON leaves the live sessions up. A changed spec reconnects
-        before the next provider call in this turn.
-        """
         client = self.mcp
         path = self.mcp_path
         self.mcp_pending = False

@@ -1,5 +1,3 @@
-"""A harness follow-up for a background command is not dropped for lack of run ids."""
-
 from __future__ import annotations
 
 import pytest

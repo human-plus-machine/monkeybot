@@ -1,11 +1,3 @@
-"""Drive :func:`monkeybot.core.runtime.loop.run` for one scripted scenario.
-
-Bundles under :mod:`regression.drivers.bundles` own setup. This module is the
-turn loop. ``EvalHook`` registers here, after the bundles that inject memory
-lines and before the verifier, so it still sees those lines. A new hook is a
-new bundle module. It does not edit this file.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -21,9 +13,8 @@ from monkeybot.core.context import (
     PendingResponseBusPort,
     TurnContext,
     _core_tool_defs,
-    refresh_tools_after_mcp_change,
 )
-from monkeybot.core.hooks import HookManager
+from monkeybot.core.hooks import HookEvent, HookManager, HookPayload
 from monkeybot.core.llm.provider import ToolCall
 from monkeybot.core.mcp.session_visibility import MCPSessionVisibility
 from monkeybot.core.runtime.events import Error, TurnComplete, event_from_json
@@ -45,10 +36,8 @@ from regression.drivers.bundles.session import (
 )
 from regression.drivers.bundles.store import apply_turn_usage
 from regression.drivers.bundles.subagents import (
-    _HeldCancel,
     _subagent_run_dir,
     _SubagentPublisher,
-    _task_cancel_step,
 )
 from regression.drivers.bundles.verifier import verifier_store_snapshot
 from regression.drivers.bundles.workspace import resolve_workspace
@@ -63,7 +52,6 @@ from regression.drivers.support.env import _expand_scenario_env, _pushed_env
 from regression.drivers.support.executor import _ObservedExecutor
 from regression.drivers.support.paths import _SESSION_ID
 from regression.drivers.support.tokens import (
-    _JudgeScriptProvider,
     _message_text,
     _ResultTokenProvider,
     _script_turns,
@@ -96,15 +84,12 @@ _HISTORICAL_HOOKS = (
     "memory",
     "verifier",
     "git_context",
-    "read_ledger_compaction",
     "evidence_guard",
     "secret_scanner",
 )
 
 
 class _SessionSlice:
-    """One session's events and history, split so each has its own turn end."""
-
     def __init__(self, events: list[object], history: list[Any]) -> None:
         self.events = events
         self.history = history
@@ -112,8 +97,6 @@ class _SessionSlice:
 
 @dataclass
 class LoopRun:
-    """Events the loop yielded, and the tool calls the executor recorded."""
-
     events: list[object]
     calls: list[ToolCall]
     view: RunView
@@ -176,12 +159,6 @@ def _reject_unsupported(scenario: Scenario) -> None:
 
 
 async def run_scenario(scenario: Scenario) -> LoopRun:
-    """Run ``scenario`` through the real loop, then invariants and assertions.
-
-    The temporary workspace is removed when this function returns. Checks run
-    while it still exists. A failed invariant or assertion raises
-    :class:`AssertionError`.
-    """
     _reject_unsupported(scenario)
     with tempfile.TemporaryDirectory(prefix="mb-loop-") as raw:
         return await _run(scenario, Path(raw))
@@ -211,30 +188,17 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
         ctx.record = EvalRecord()
         manager = HookManager()
         for bundle in discover():
-            if not bundle.after_eval:
-                bundle.register(manager, ctx)
-        # Last among the PRE_TURN injectors, so it sees the lines they added.
+            bundle.register(manager, ctx)
         EvalHook(ctx.record).register(manager)
         if ctx.todo_store is not None:
-            TodoListReminder().register(manager)
-        for bundle in discover():
-            if bundle.after_eval:
-                bundle.register(manager, ctx)
+            TodoListReminder().register(manager, priority=10)
         turns = _script_turns(scenario, ctx.tokens)
         provider_name = _scripted_provider_name(scenario)
-        scripted_judge = None if ctx.verifier is None else ctx.verifier.scripted_judge
-        if scripted_judge is None:
-            provider: ScriptedProvider = _ResultTokenProvider(turns, name=provider_name)
-        else:
-            # ProviderJudge prefers the bound session provider. Route only the
-            # judge prompt to ScriptedJudge so the agent script is not consumed.
-            provider = _JudgeScriptProvider(turns, scripted_judge, name=provider_name)
+        provider: ScriptedProvider = _ResultTokenProvider(turns, name=provider_name)
         history = FakeHistory(list(scenario.history))
         clock = FakeClock()
         _expand_scenario_env(ctx.env, ctx.workspace)
         ctx.cfg = refresh_scenario_env(ctx.cfg, ctx.env)
-        if isinstance(ctx.executor, _ObservedExecutor):
-            ctx.executor._inner._config = ctx.cfg
         groups = _session_groups(scenario, ctx.messages, ctx.workspace, ctx.tokens)
         with _pushed_env(ctx.env), _installed_secret_scanner(ctx.scanner_mode):
             events, slices = await _drive(
@@ -243,6 +207,7 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
                 provider=provider,
                 history=history,
                 executor=ctx.executor,
+                executor_factory=ctx.executor_factory,
                 manager=manager,
                 live=_LiveConfig(
                     cfg=ctx.cfg,
@@ -274,6 +239,8 @@ async def _run(scenario: Scenario, workdir: Path) -> LoopRun:
                 mcp_visibility=ctx.mcp_visibility,
                 attachment_store=ctx.attachment_store,
                 computer_inspector=ctx.computer_inspector,
+                run_ctx=ctx,
+                bundles=discover(),
             )
             view = _view(
                 scenario,
@@ -314,6 +281,7 @@ async def _drive(
     provider: ScriptedProvider,
     history: FakeHistory,
     executor: RecordingExecutor | _ObservedExecutor,
+    executor_factory: Callable[[Any, Path], Any] | None = None,
     manager: HookManager,
     live: _LiveConfig,
     workspace: Path | None,
@@ -334,6 +302,8 @@ async def _drive(
     mcp_visibility: MCPSessionVisibility | None = None,
     attachment_store: Any = None,
     computer_inspector: Any = None,
+    run_ctx: Any = None,
+    bundles: tuple[Any, ...] = (),
 ) -> tuple[list[object], list[_SessionSlice] | None]:
     events: list[object] = []
     needs_bus = any(
@@ -345,20 +315,12 @@ async def _drive(
         isinstance(step, (SteerStep, QueueFollowUpStep, PromoteFollowUpStep))
         for step in scenario.steps
     )
-    cancelled: asyncio.Event | None
-    if _task_cancel_step(scenario):
-        held = _HeldCancel()
-        held.hold = True
-        cancelled = held
-    elif any(isinstance(step, CancelStep) for step in scenario.steps):
-        cancelled = asyncio.Event()
-    else:
-        cancelled = None
+    cancelled: asyncio.Event | None = (
+        asyncio.Event() if any(isinstance(step, CancelStep) for step in scenario.steps) else None
+    )
     admission = InputAdmission()
     bus = PresetPendingBus() if needs_bus else None
     if bus is not None:
-        # The gateway session bus remembers an "always" approval. LoopStartInspector
-        # does not consult that set; PermissionInspector does.
         bus.session_approvals = SessionApprovals()
     memory_lines: list[str] | None = None
     if hook_memory is not None and any(
@@ -385,12 +347,7 @@ async def _drive(
         memory_lines=memory_lines,
     )
     schedule = StepSchedule(list(scenario.steps), bindings)
-    publisher = _SubagentPublisher(
-        events,
-        schedule,
-        cancelled if isinstance(cancelled, _HeldCancel) else None,
-        workspace,
-    )
+    publisher = _SubagentPublisher(events, schedule)
 
     def on_publish(raw: str) -> None:
         event = event_from_json(raw)
@@ -399,7 +356,7 @@ async def _drive(
 
     if bus is not None:
         bus.on_publish = on_publish
-    turn = _turn_context(
+    base_turn = _turn_context(
         live.cfg,
         workspace=workspace,
         read_ledger=read_ledger,
@@ -419,8 +376,8 @@ async def _drive(
         approvals_persist=approvals_persist,
         mcp_visibility=mcp_visibility,
     )
-    turn = apply_project_context(
-        turn,
+    base_turn = apply_project_context(
+        base_turn,
         project_instructions=project_instructions,
         repo_overview=repo_overview,
     )
@@ -433,18 +390,17 @@ async def _drive(
         thread_id = session_id if not multi else f"{session_id}-{session_index}"
         bindings.history = active_history
         bindings.thread_id = thread_id
-        # One tracker per scenario session, kept across that session's user messages.
         session_visibility = (
             mcp_visibility
             if session_index == 1 and mcp_visibility is not None
             else MCPSessionVisibility()
         )
-        turn = replace(turn, thread_id=thread_id, mcp_visibility=session_visibility)
-        # Production builds each chat's tool list from the shared client. The
-        # first session's hide mutates this list in place; the next session
-        # has to see the servers that are still connected.
-        if session_index > 1 and live.mcp is not None:
-            refresh_tools_after_mcp_change(turn, live.mcp)
+        turn = replace(
+            base_turn,
+            thread_id=thread_id,
+            mcp_visibility=session_visibility,
+            tools=list(base_turn.tools),
+        )
         for nth, message in enumerate(session_messages, start=1):
             start = len(events)
             if multi:
@@ -458,7 +414,10 @@ async def _drive(
                     "loop-scenario" if len(session_messages) == 1 else f"loop-scenario-{nth}"
                 )
             bindings.request_id = request_id
-            discovered = message_skills(executor, live.workdir, live.merged, live.env)
+            skills_path, discovered = message_skills(live.workdir, live.merged, live.env)
+            if isinstance(executor, _ObservedExecutor) and executor_factory is not None:
+                await executor.rebuild(executor_factory(live.cfg, skills_path))
+                live.dirty = False
             turn = replace(
                 turn,
                 request_id=request_id,
@@ -491,8 +450,20 @@ async def _drive(
                 slices.append(
                     _SessionSlice(events=list(events[start:]), history=list(active_history.rows))
                 )
-    if publisher.watch is not None:
-        await publisher.watch
+            if run_ctx is not None:
+                for bundle in bundles:
+                    await bundle.after_turn(run_ctx)
+        await manager.fire(
+            HookPayload(
+                event=HookEvent.SESSION_END,
+                thread_id=thread_id,
+                request_id=bindings.request_id,
+                ctx=turn,
+            ),
+            timeout_s=0,
+        )
+        await manager.drain_settlement()
+    await manager.drain_settlement()
     leftover = schedule.pending()
     if leftover:
         summary = ", ".join(
@@ -587,7 +558,6 @@ def _view(
 
 
 def _scripted_provider_name(scenario: Scenario) -> str:
-    """Name the scripted provider reports. Default ``fake`` is outside the budget set."""
     if scenario.config is None:
         return "fake"
     raw = scenario.config.model_dump().get("scripted_provider")
@@ -656,7 +626,6 @@ def _check(scenario: Scenario, view: RunView) -> None:
 
 
 def _boot_failure(scenario: Scenario, ctx: RunCtx) -> LoopRun:
-    """Surface a memory boot error without starting the turn."""
     clock = FakeClock()
     provider = _ResultTokenProvider(
         _script_turns(scenario, ctx.tokens),
@@ -682,12 +651,6 @@ def _boot_failure(scenario: Scenario, ctx: RunCtx) -> LoopRun:
 
 
 def _check_sessions(scenario: Scenario, combined: RunView, slices: list[_SessionSlice]) -> None:
-    """Invariant-check each user message. Assertions see the combined run.
-
-    Each message is one ``run()`` and one ``TurnComplete``. More than one
-    message is sliced per message so that invariant still holds.
-    ``strict_script`` applies to the last slice only.
-    """
     problems: list[str] = []
     last = len(slices) - 1
     for index, sliver in enumerate(slices):

@@ -1,9 +1,6 @@
-"""Attachment store, fake web search, and computer tools for a real executor."""
-
 from __future__ import annotations
 
 import os
-import shutil
 from pathlib import Path
 
 from monkeybot.computer import (
@@ -25,11 +22,6 @@ _HUGE_TRASH_ITEMS = 10_001
 
 
 def _web_search_tool(ctx: RunCtx) -> WebSearchTool | None:
-    """Install the backend the scenario names. Unset stays off.
-
-    ``fake`` is harness-only. ``build_backend`` does not know that name, and
-    a real backend would not return the titles these cases assert.
-    """
     name = ctx.env.get("WEB_SEARCH_BACKEND", "").strip().lower()
     if not name or name == "none":
         return None
@@ -41,34 +33,18 @@ def _web_search_tool(ctx: RunCtx) -> WebSearchTool | None:
     return WebSearchTool(backend, cfg=ctx.cfg)
 
 
-def _plant_huge_trash_tree(workspace: Path) -> Path:
-    """A home-directory tree large enough for ``check_trashable``.
-
-    ``computer_trash`` only counts items under the user's home. The scenario
-    path is ``{workspace}/huge``; that directory is a symlink to this tree so
-    the resolved path is inside home and the count still runs.
-    """
-    root = Path.home() / "Downloads" / f"mb-p1-17-comp06-{os.getpid()}"
-    if root.exists():
-        shutil.rmtree(root)
-    root.mkdir(parents=True)
+def _plant_huge_trash_tree(workdir: Path, workspace: Path) -> Path:
+    home_root = workdir / "computer-home"
+    tree = home_root / "Downloads" / "huge"
+    tree.mkdir(parents=True, exist_ok=True)
     for index in range(_HUGE_TRASH_ITEMS):
-        fd = os.open(root / f"{index}.txt", os.O_CREAT | os.O_WRONLY, 0o644)
+        fd = os.open(tree / f"{index}.txt", os.O_CREAT | os.O_WRONLY, 0o644)
         os.close(fd)
     link = workspace / "huge"
     if link.is_symlink() or link.exists():
         link.unlink()
-    link.symlink_to(root, target_is_directory=True)
-    return root
-
-
-def _remove_huge_trash_tree(root: Path | None) -> None:
-    if root is None:
-        return
-    shutil.rmtree(root, ignore_errors=True)
-    trashed = Path.home() / ".Trash" / root.name
-    if trashed.exists():
-        shutil.rmtree(trashed, ignore_errors=True)
+    link.symlink_to(tree, target_is_directory=True)
+    return home_root
 
 
 class _HostToolsBundle(Bundle):
@@ -90,20 +66,19 @@ class _HostToolsBundle(Bundle):
         if search is not None:
             ctx.host_tools.append(search)
             ctx.extra_tool_defs.append(search.tool_def)
+        home_root: Path | None = None
+        if ctx.scenario.case == "T2-COMP-06":
+            home_root = _plant_huge_trash_tree(ctx.workdir, ctx.workspace)
         if should_enable_computer_tools(ctx.cfg):
-            tools = build_computer_tools()
+            tools = build_computer_tools(home_root=home_root)
             ctx.host_tools.extend(tools)
             ctx.extra_tool_defs.extend(tool.tool_def for tool in tools)
             approvals = ctx.workdir / "computer-approvals.json"
             permissions = ctx.workdir / "computer-permissions.yaml"
-            ctx.computer_inspector = build_computer_permission_inspector(permissions, approvals)
+            ctx.computer_inspector = build_computer_permission_inspector(
+                permissions, approvals, home_root=home_root
+            )
             ctx.approvals_persist = build_persist_hook(approvals)
-        if ctx.scenario.case == "T2-COMP-06":
-            ctx.huge_trash_root = _plant_huge_trash_tree(ctx.workspace)
-
-    async def close(self, ctx: RunCtx) -> None:
-        _remove_huge_trash_tree(ctx.huge_trash_root)
-        ctx.huge_trash_root = None
 
 
 BUNDLE = _HostToolsBundle()

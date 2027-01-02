@@ -1,5 +1,3 @@
-"""monkeybot run must not import TUI/Textual modules at startup."""
-
 from __future__ import annotations
 
 import subprocess

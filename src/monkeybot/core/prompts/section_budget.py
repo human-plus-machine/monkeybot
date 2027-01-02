@@ -1,10 +1,3 @@
-"""Fixed character caps for prompt sections that otherwise grow without a bound.
-
-The numbers are harness policy, like the pressure ratios in ``context_budget``.
-They are character counts because a per-section token count would be a provider
-round trip, and the same text must stay byte-identical for an unchanged input.
-"""
-
 from __future__ import annotations
 
 SECTION_CHAR_CAPS: dict[str, int] = {
@@ -19,11 +12,6 @@ _RUNTIME_NOTES_MARKER = "… [runtime notes truncated]"
 
 
 def clip_lines(body: str, cap: int, *, note: str) -> str:
-    """Keep a prefix of whole lines, then ``note``, within ``cap`` characters.
-
-    A first line longer than the remaining budget is cut so the note still fits.
-    ``body`` is returned unchanged when it already fits.
-    """
     if cap <= 0:
         return ""
     if len(body) <= cap:
@@ -48,11 +36,6 @@ def clip_lines(body: str, cap: int, *, note: str) -> str:
 
 
 def clip_head_and_tail(text: str, cap: int, *, marker: str = _RUNTIME_NOTES_MARKER) -> str:
-    """Keep the start and the end of ``text``, with ``marker`` between them.
-
-    The tail is what a caller joined last, so a note added at the end survives.
-    ``text`` is returned unchanged when it already fits.
-    """
     if cap <= 0:
         return ""
     if len(text) <= cap:

@@ -1,24 +1,3 @@
-"""Gateways for live runs: one per effective scenario config.
-
-A scenario's effective config is its ``config:`` (agent-config overrides, dotted or nested,
-plus ``env`` for the gateway process), the base config file, and whether it reloads config
-mid-run. The base is ``monkeybot.yaml``; a scenario with ``verifier_on`` / ``verifier_off``
-blocks boots on ``monkeybot.verifier-tracker.yaml`` (or the file ``EVAL_VERIFIER_CONFIG``
-names) when ``EVAL_VERIFIER_MODE`` is ``on``.
-
-Scenarios with the default config run against the gateway at ``--agent-url``. Any other
-config gets a gateway this module starts: ``uv run -m monkeybot.gateway.main`` from
-``regression/t4/agent``, with the merged config written into ``monkeybot_config/`` (so the
-agent root and the config's relative paths do not move), its own port and its own SQLite
-database. Config ``includes:`` are not used for this because an include wins over the file
-that includes it. Process env wins over YAML, which is how ``PORT``, ``DB_URL`` and the
-scenario's ``env`` reach the gateway.
-
-Scenarios are grouped by config so a suite boots each gateway once. A scenario with a
-``reload_config`` step gets a gateway of its own, stopped after it, since the reload changes
-that gateway's config file. Nothing here runs at import or collection time.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -46,12 +25,6 @@ AGENT_ROOT_ENV = "REGRESSION_AGENT_ROOT"
 
 
 def resolve_run_agent_root() -> Path:
-    """Agent project for this process.
-
-    Unset, this is ``regression/t4/agent``. ``REGRESSION_AGENT_ROOT`` points a
-    parallel suite at its own copy so its memory, workspace, and database stay
-    off the copy another suite is using.
-    """
     raw = os.environ.get(AGENT_ROOT_ENV, "").strip()
     if not raw:
         return AGENT_ROOT
@@ -81,14 +54,11 @@ STOP_TIMEOUT_SEC = 15.0
 T = TypeVar("T")
 
 
-class GatewayError(RuntimeError):
-    """A gateway could not be prepared, started, or reconfigured."""
+class GatewayError(RuntimeError): ...
 
 
 @dataclass(frozen=True)
 class GatewaySpec:
-    """Everything that decides which gateway a scenario runs on."""
-
     base: str = DEFAULT_BASE
     overrides_json: str = "{}"
     env: tuple[tuple[str, str], ...] = ()
@@ -124,7 +94,6 @@ class GatewaySpec:
 
 
 def nest_overrides(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """``{"model.context_window": 6000}`` and ``{"model": {"context_window": 6000}}`` agree."""
     nested: dict[str, Any] = {}
     for key, value in raw.items():
         if not isinstance(key, str) or not key.strip():
@@ -151,7 +120,6 @@ def deep_merge(base: Mapping[str, Any], over: Mapping[str, Any]) -> dict[str, An
 
 
 def effective_verifier_mode(suite_mode: str | None = None) -> str | None:
-    """``EVAL_VERIFIER_MODE`` from the environment, else the suite's ``verifier_mode``."""
     raw = os.environ.get(VERIFIER_MODE_ENV, "").strip().lower()
     if raw in ("on", "off"):
         return raw
@@ -160,7 +128,6 @@ def effective_verifier_mode(suite_mode: str | None = None) -> str | None:
 
 @contextlib.contextmanager
 def verifier_mode_env(mode: str | None) -> Iterator[None]:
-    """Set ``EVAL_VERIFIER_MODE`` to ``mode`` while the environment has none."""
     if mode is None or os.environ.get(VERIFIER_MODE_ENV, "").strip():
         yield
         return
@@ -178,7 +145,6 @@ def spec_from_fields(
     reload_steps: bool,
     verifier_mode: str | None,
 ) -> GatewaySpec:
-    """The spec for raw scenario fields; collection uses this on the YAML alone."""
     raw = dict(config or {})
     env_raw = raw.pop("env", None) or {}
     if not isinstance(env_raw, Mapping):
@@ -206,10 +172,6 @@ def spec_for(scenario: Scenario, verifier_mode: str | None) -> GatewaySpec:
 
 
 def group_in_order(items: Sequence[T], spec_of: Callable[[T], GatewaySpec]) -> list[T]:
-    """Items with the same spec run together, groups in order of first appearance.
-
-    An exclusive spec is a group of one: its gateway is never shared.
-    """
     groups: dict[object, list[T]] = {}
     for index, item in enumerate(items):
         spec = spec_of(item)
@@ -238,8 +200,6 @@ def _write_yaml(path: Path, document: Mapping[str, Any], *, note: str) -> None:
 
 @dataclass
 class Gateway:
-    """A gateway a scenario talks to. ``managed`` ones were started by this module."""
-
     url: str
     spec: GatewaySpec
     managed: bool = False
@@ -249,7 +209,6 @@ class Gateway:
     log: IO[bytes] | None = field(default=None, repr=False)
 
     def rewrite_config(self, changes: Mapping[str, Any]) -> None:
-        """Merge ``changes`` into this gateway's config file (before ``/admin/config/reload``)."""
         if not self.managed or self.config_path is None:
             raise GatewayError(
                 "reload_config needs a gateway the runner started; "
@@ -282,19 +241,17 @@ def launch_env(
     data_dir: Path,
     base_env: Mapping[str, str],
 ) -> dict[str, str]:
-    """Process env for a managed gateway. The runner's own values win over ``spec.env``."""
     env = dict(base_env)
     env.pop("VIRTUAL_ENV", None)
     env.update(dict(spec.env))
     env["PORT"] = str(port)
     env["MONKEYBOT_CONFIG"] = str(config_path)
     env["DB_URL"] = f"sqlite:///{(data_dir / 'monkeybot.db').resolve()}"
+    env.setdefault("REPO_ROOT", str(EVAL_ROOT.parent.parent))
     return env
 
 
 class SubprocessLauncher:
-    """Start ``uv run -m monkeybot.gateway.main`` in the agent project and wait for ``/health``."""
-
     def __init__(
         self,
         *,
@@ -313,9 +270,6 @@ class SubprocessLauncher:
         )
         log_path = data_dir / "gateway.log"
         log = log_path.open("wb")
-        # ``--project`` is the real agent checkout so ``uv`` can see monkeybot.
-        # ``cwd`` stays the suite's private home, which is what ``REGRESSION_AGENT_ROOT``
-        # selected, so memory and workspace stay isolated.
         command = list(self._command)
         if "--project" not in command:
             command = ["uv", "run", "--project", str(AGENT_ROOT), "-m", "monkeybot.gateway.main"]
@@ -383,11 +337,6 @@ def _wait_healthy(url: str, process: Any, timeout_sec: float, log_path: Path) ->
 
 
 class GatewayPool:
-    """Hand each scenario its gateway: the external one, the running managed one, or a new one.
-
-    At most one managed gateway runs at a time; asking for a different spec stops it first.
-    """
-
     def __init__(
         self,
         *,
@@ -432,7 +381,6 @@ class GatewayPool:
         return gateway
 
     def release(self, gateway: Gateway) -> None:
-        """Done with ``gateway`` for one scenario. An exclusive one stops now."""
         if gateway.managed and gateway.spec.exclusive and gateway is self._current:
             self._stop_current()
 

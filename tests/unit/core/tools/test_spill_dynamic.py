@@ -1,5 +1,3 @@
-"""Window-derived soft spill and unified read_file char budgets."""
-
 from __future__ import annotations
 
 import json
@@ -93,18 +91,30 @@ def _ctx(
     )
 
 
-@pytest.mark.parametrize("window", [1, 2, 3, 8_000, 128_000, 200_000, 1_000_000])
+@pytest.mark.parametrize("window", [-5, 0, 1, 2, 3, 8_000, 128_000, 200_000, 1_000_000])
 def test_spill_budgets_scale_and_order(window: int) -> None:
     b = spill_budgets_from_window(window)
-    assert b.spill_threshold < b.inline_budget < b.spill_read_budget
+    assert 0 < b.spill_threshold < b.inline_budget < b.spill_read_budget
+    assert b.summary_max_chars >= 1
     if window < 8_000:
-        # Tiny / misconfigured windows must still return ordered budgets.
         return
     window_chars = window * 4
     assert b.inline_budget <= max(16_000, int(window_chars * 0.15) + 1)
     if window == 8_000:
-        # No single result should exceed ~15% of window_chars inline.
         assert b.inline_budget <= window_chars * 0.15 + 1
+
+
+def test_spill_budgets_rejects_invalid_ordering() -> None:
+    from monkeybot.core.tools.spill_inventory import SpillBudgets
+
+    with pytest.raises(ValueError, match="spill budget ordering broken"):
+        SpillBudgets(
+            spill_threshold=100,
+            inline_budget=100,
+            spill_read_budget=200,
+            inline_hard_cap=200,
+            summary_max_chars=10,
+        )
 
 
 def test_soft_spill_inlines_body_without_duplicate_preview() -> None:
@@ -142,7 +152,6 @@ def test_write_spill_soft_keeps_body_and_file(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_million_window_40k_result_never_truncated_without_file() -> None:
-    """Invariant 1: at 1M window, 40k result is below threshold — never bare-chopped."""
     from monkeybot.core.context.tool_result_ingress import cap_tool_result_text
 
     budgets = spill_budgets_from_window(1_000_000)
@@ -174,13 +183,11 @@ async def test_run_command_soft_spill_survives_budgeter_at_low_pressure(tmp_path
 
 @pytest.mark.asyncio
 async def test_ordinary_read_end_line_matches_content(tmp_path: Path) -> None:
-    """Invariant 2: no post-hoc chop — content lines match reported end_line."""
     root = tmp_path
     mem = tmp_path / "mem"
     mem.mkdir()
     skills = tmp_path / "skills"
     skills.mkdir()
-    # ~80k chars of numbered-ish content (2000 lines * ~40 chars).
     lines = [f"{'word' * 10}-{i}" for i in range(2500)]
     (root / "big.py").write_text("\n".join(lines), encoding="utf-8")
     ex = CoreToolExecutor(
@@ -199,7 +206,6 @@ async def test_ordinary_read_end_line_matches_content(tmp_path: Path) -> None:
     reported = payload["end_line"] - payload["start_line"] + 1
     assert len(content_lines) == reported
     assert "truncated" not in payload["content"].lower() or payload["truncated"] is True
-    # Encoded payload under read budget.
     budgets = spill_budgets_from_window(200_000)
     assert len(out) <= budgets.spill_read_budget
 
@@ -229,7 +235,6 @@ async def test_spill_path_read_chars_only_no_default_line_limit(tmp_path: Path) 
     )
     assert err is None and out is not None
     payload = json.loads(out)
-    # Chars-only: can exceed the ordinary 2000-line default when window allows.
     n = payload["end_line"] - payload["start_line"] + 1
     assert n > 2000 or payload["truncated"] is False
     assert len(out) > 32_768 or n > 2000
@@ -268,7 +273,6 @@ def test_single_line_longer_than_budget_advances(tmp_path: Path) -> None:
 
 
 def test_complete_read_is_not_reported_truncated(tmp_path: Path) -> None:
-    """Invariant 2: a read that reaches EOF must not claim truncation."""
     svc = WorkspaceFileService(tmp_path)
     (tmp_path / "small.txt").write_text(
         "\n".join(f"line {i}" for i in range(1, 101)), encoding="utf-8"
@@ -290,8 +294,44 @@ def test_hard_sliced_line_is_marked_and_omits_dead_next_offset(tmp_path: Path) -
     result = svc.read_file("tail.txt", offset=2, max_chars=500, apply_default_limit=False)
     assert result["truncated"] is True
     assert "line cut at char budget" in result["content"]
-    # Last line: the remainder is unreachable via offset, so do not point past EOF.
     assert "next_offset" not in result
+    assert "next_char_offset" in result
+
+
+def test_char_offset_pages_entire_single_line(tmp_path: Path) -> None:
+    svc = WorkspaceFileService(tmp_path)
+    payload = "".join(f"[{i:04d}]" for i in range(120))
+    (tmp_path / "minified.txt").write_text(payload, encoding="utf-8")
+    chunks: list[str] = []
+    char_offset = 0
+    while True:
+        result = svc.read_file(
+            "minified.txt",
+            offset=1,
+            max_chars=120,
+            char_offset=char_offset,
+            apply_default_limit=False,
+        )
+        line = result["content"].split("|", 1)[1]
+        marker = " …[line cut at char budget]"
+        if line.endswith(marker):
+            line = line[: -len(marker)]
+        chunks.append(line)
+        if "next_char_offset" not in result:
+            assert result["truncated"] is False
+            break
+        assert result["next_char_offset"] > char_offset
+        char_offset = result["next_char_offset"]
+    assert "".join(chunks) == payload
+
+
+def test_char_offset_rejects_negative(tmp_path: Path) -> None:
+    from monkeybot.core.tools.workspace_service import WorkspaceError
+
+    svc = WorkspaceFileService(tmp_path)
+    (tmp_path / "a.txt").write_text("hello", encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        svc.read_file("a.txt", char_offset=-1)
 
 
 def test_oversized_json_inlines_valid_json(tmp_path: Path) -> None:
@@ -305,7 +345,7 @@ def test_oversized_json_inlines_valid_json(tmp_path: Path) -> None:
         payload, ".monkeybot/spill/t/c.txt", tool_name="mcp__x", inline_budget=budget
     )
     assert len(body) <= budget
-    json.loads(body)  # must stay parseable, not a raw prefix
+    json.loads(body)
     assert "(+" in body and "more items)" in body
     assert "array-capped" in note
     assert ".monkeybot/spill/t/c.txt" in note
@@ -351,7 +391,6 @@ async def test_env_vars_do_not_change_sizing(
     )
     assert err is None and out is not None
     payload = json.loads(out)
-    # Env says default_lines=1, but YAML-only config still uses code default 2000.
     assert payload["end_line"] - payload["start_line"] + 1 > 1
 
     small = "x" * 100
@@ -363,7 +402,6 @@ async def test_env_vars_do_not_change_sizing(
         )
     )
     assert err2 is None and out2 is not None
-    # Env says spill at 1 char — must NOT spill a tiny result.
     assert "Spill inventory" not in out2
     assert not (root / ".monkeybot" / "spill").exists()
 
@@ -387,11 +425,9 @@ async def test_yaml_read_max_still_applies(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("MONKEYBOT_READ_DEFAULT_LINES", "1")
     workspace_settings_from_config.cache_clear()
     settings = workspace_settings_from_config()
-    # read_default_lines is retired — harness default wins over YAML and env.
     assert settings.WORKSPACE_READ_DEFAULT_LINES == AGENT_READ_DEFAULT_LINES
     assert settings.WORKSPACE_READ_MAX_LINES == 50
     assert settings.WORKSPACE_READ_DEFAULT_LINES != 1
-    # Omitted limit must still honor read_max_lines (default must not escape the cap).
     assert AGENT_READ_DEFAULT_LINES > 50
     (tmp_path / "wide.txt").write_text("\n".join(f"L{i}" for i in range(200)), encoding="utf-8")
     svc = WorkspaceFileService(tmp_path, settings)

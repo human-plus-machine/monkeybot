@@ -1,5 +1,3 @@
-"""Freeze attachment refs and tool-result media to Text in history."""
-
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -13,6 +11,7 @@ from monkeybot.core.types.content_blocks import (
     AttachmentRef,
     ContentBlock,
     File,
+    FrozenAttachmentMetadata,
     Image,
     Text,
     ToolResponse,
@@ -92,7 +91,6 @@ def _is_pdf_media(block: ContentBlock) -> bool:
 
 
 def _media_locator(block: ContentBlock) -> tuple[str | None, str | None]:
-    """``(attachment_id, path)`` carried by a tool image, file, or reference."""
     if isinstance(block, AttachmentRef):
         attachment_id = block.attachment_id.strip() or None
         meta = block.metadata or {}
@@ -107,6 +105,43 @@ def _media_locator(block: ContentBlock) -> tuple[str | None, str | None]:
     return attachment_id, path
 
 
+def _frozen_metadata_for_block(block: ContentBlock) -> FrozenAttachmentMetadata | None:
+    if not _is_tool_media(block):
+        return None
+    attachment_id, path = _media_locator(block)
+    if isinstance(block, Image):
+        kind = "image"
+        mime_type = block.mime_type
+        meta = block.metadata
+    elif isinstance(block, File):
+        kind = "pdf" if block.mime_type == "application/pdf" else "file"
+        mime_type = block.mime_type
+        meta = block.metadata
+    elif isinstance(block, AttachmentRef):
+        if block.mime_type in IMAGE_MIME_TYPES:
+            kind = "image"
+        elif block.mime_type == "application/pdf":
+            kind = "pdf"
+        else:
+            kind = "file"
+        mime_type = block.mime_type
+        meta = block.metadata
+    else:
+        return None
+    filename: str | None = None
+    if isinstance(meta, dict):
+        raw_name = meta.get("filename") or meta.get("name")
+        if isinstance(raw_name, str) and raw_name.strip():
+            filename = raw_name.strip()
+    return FrozenAttachmentMetadata(
+        kind=kind,
+        mime_type=mime_type,
+        attachment_id=attachment_id,
+        path=path,
+        filename=filename,
+    )
+
+
 def _freeze_tool_responses(msg: Message) -> Message:
     new_content: list[ContentBlock] = []
     changed = False
@@ -117,21 +152,21 @@ def _freeze_tool_responses(msg: Message) -> Message:
         if not any(_is_tool_media(b) for b in block.result):
             new_content.append(block)
             continue
-        # A pdf wins over an image when one result holds both, matching the
-        # previous order: image first, then a pdf overwrites the kind.
         kind = "image" if any(_is_image_media(b) for b in block.result) else "file"
         if any(_is_pdf_media(b) for b in block.result):
             kind = "pdf"
         attachment_id: str | None = None
         path: str | None = None
+        frozen_meta: list[FrozenAttachmentMetadata] = []
         for b in block.result:
+            meta_block = _frozen_metadata_for_block(b)
+            if meta_block is not None:
+                frozen_meta.append(meta_block)
             found_id, found_path = _media_locator(b)
             if attachment_id is None:
                 attachment_id = found_id
             if path is None:
                 path = found_path
-            if attachment_id is not None and path is not None:
-                break
         summary = render_tool_media_freeze_text(
             tool_name=block.tool_name,
             attachment_id=attachment_id,
@@ -143,7 +178,7 @@ def _freeze_tool_responses(msg: Message) -> Message:
             ToolResponse(
                 id=block.id,
                 tool_name=block.tool_name,
-                result=[Text(text=summary)],
+                result=[Text(text=summary), *frozen_meta],
                 is_error=block.is_error,
             )
         )
@@ -159,7 +194,6 @@ async def freeze_attachments_in_history(
     catalog: SessionAttachmentCatalog | None,
     last_assistant_text: str,
 ) -> list[AttachmentDescriptorEvent]:
-    """Rewrite user attachmentRef rows and tool-result media to Text; return SSE events."""
     rows = await history.load(thread_id)
     mutated: list[Message] = []
     events: list[AttachmentDescriptorEvent] = []

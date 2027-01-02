@@ -1,5 +1,3 @@
-"""Model pricing lookup and cost estimation."""
-
 from __future__ import annotations
 
 import logging
@@ -9,19 +7,13 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Literal, TypeAlias
 
+from monkeybot.core.config.store import current_env_or_none
 from monkeybot.providers.model_capabilities import BEDROCK_GEO_PREFIXES
 
 _log = logging.getLogger(__name__)
 
 Rates: TypeAlias = tuple[float, float, float, float]
 
-# USD per 1M tokens: (input, output, cache_write, cache_read)
-# Bedrock/Vertex ids are normalized onto these bare keys (see _normalize).
-# Gemini-on-Vertex uses the same gemini-* keys when the model id matches.
-# Anthropic cache_write is the 5-minute (1.25× input) rate; estimate_cost
-# upgrades Claude-family writes to 2× input when cache_retention is ``long``.
-# Built-in defaults only: deployments add models via ``pricing:`` in
-# monkeybot.yaml or :func:`register_model_pricing`.
 MODEL_PRICING: dict[str, Rates] = {
     "claude-sonnet-4": (3.00, 15.00, 3.75, 0.30),
     "claude-opus-4": (15.00, 75.00, 18.75, 1.50),
@@ -29,15 +21,12 @@ MODEL_PRICING: dict[str, Rates] = {
     "gpt-5": (1.25, 10.00, 0.00, 0.125),
     "gemini-2.5-flash": (0.30, 2.50, 0.00, 0.075),
     "gemini-3-flash-preview": (0.30, 2.50, 0.00, 0.075),
-    # Bedrock Converse models (USD/M tokens; cache columns unused today).
-    # grok-4 prefix-matches grok-4.6, grok-4.1, etc. at current list rates.
     "grok-4": (3.00, 15.00, 0.00, 0.00),
     "nova-pro": (0.80, 3.20, 0.00, 0.00),
     "nova-lite": (0.06, 0.24, 0.00, 0.00),
     "llama3-3-70b-instruct": (0.72, 0.72, 0.00, 0.00),
 }
 
-# Anthropic 1-hour ephemeral cache writes are 2× base input (docs: prompt caching).
 _ANTHROPIC_LONG_CACHE_WRITE_MULTIPLIER = 2.0
 
 _RATE_FIELDS = ("input", "output", "cache_write", "cache_read")
@@ -100,12 +89,6 @@ def _entry_aliases(model: str, raw: object) -> list[str]:
 
 
 def parse_pricing_section(section: object) -> dict[str, Rates]:
-    """Parse ``pricing:`` from monkeybot.yaml into ``{model_id: rates}``.
-
-    Each key is a model id. Values are USD per 1M tokens: ``input`` and
-    ``output`` are required, ``cache_write`` and ``cache_read`` default to 0,
-    and ``aliases`` lists extra ids priced the same way. Raises ``ValueError``.
-    """
     if section is None:
         return {}
     if not isinstance(section, Mapping):
@@ -138,12 +121,6 @@ def register_model_pricing(
     cache_read: float = 0.0,
     aliases: Iterable[str] = (),
 ) -> None:
-    """Price ``model`` and ``aliases`` (USD per 1M tokens) for this process.
-
-    Registered rates win over ``pricing:`` in monkeybot.yaml and the built-in
-    table for the same id. Subagent and scheduler workers run in their own
-    processes and only see monkeybot.yaml, so register there too or use YAML.
-    """
     name = model.strip()
     if not name:
         raise ValueError("model id must be non-empty")
@@ -157,22 +134,16 @@ def register_model_pricing(
 
 
 def unregister_model_pricing(model: str) -> None:
-    """Drop a rate added by :func:`register_model_pricing` (aliases are separate ids)."""
     _registered_pricing.pop(model.strip(), None)
 
 
 def _resolution_key() -> tuple[str, str, str]:
-    """Env that selects the config file.
-
-    The working directory is part of the key only when a path is relative or
-    nothing is pinned. Absolute pins stay valid after a worker chdirs.
-    """
     explicit = os.environ.get("MONKEYBOT_CONFIG", "").strip()
-    agent = os.environ.get("MONKEYBOT_AGENT_ROOT", "").strip()
+    agent = (
+        current_env_or_none("MONKEYBOT_AGENT_ROOT") or os.environ.get("MONKEYBOT_AGENT_ROOT", "")
+    ).strip()
     explicit_abs = bool(explicit) and Path(explicit).expanduser().is_absolute()
     agent_abs = bool(agent) and Path(agent).expanduser().is_absolute()
-    # Cwd changes which file we read when nothing is pinned, the agent root is
-    # relative, or a relative config path has no agent root to join to.
     needs_cwd = (
         (not explicit and not agent)
         or (bool(agent) and not agent_abs)
@@ -183,13 +154,7 @@ def _resolution_key() -> tuple[str, str, str]:
 
 
 def _pinned_config_appeared(key: tuple[str, str, str]) -> bool:
-    """True when a pinned config file showed up after a cached miss.
-
-    One stat, no directory walk, and no repeat of the missing-path warning.
-    Cwd discovery stays cached until the working directory changes.
-    """
     explicit, agent, _cwd = key
-    # An explicit path wins and does not fall through to the agent-root file.
     if explicit:
         path = Path(explicit).expanduser()
         if not path.is_absolute() and agent:
@@ -202,12 +167,6 @@ def _pinned_config_appeared(key: tuple[str, str, str]) -> bool:
 
 
 def _pricing_config_path() -> Path | None:
-    """The monkeybot.yaml this process should price from.
-
-    A pinned agent root or ``MONKEYBOT_CONFIG`` wins over the working directory.
-    Subagent workers chdir into the workspace after bootstrap, and that
-    workspace may contain a different ``monkeybot_config``.
-    """
     global _resolved_key, _resolved_path
     key = _resolution_key()
     if _resolved_key == key and _resolved_path is not None:
@@ -250,10 +209,6 @@ def _include_paths(primary: Path, root: Mapping[str, Any]) -> list[Path]:
 
 
 def _config_pricing() -> dict[str, Rates]:
-    """``pricing:`` from monkeybot.yaml, re-read when the file or an include changes.
-
-    Never raises. A bad ``pricing:`` block is ignored until the file changes.
-    """
     global _config_pricing_cache
     try:
         path = _pricing_config_path()
@@ -298,15 +253,9 @@ def _config_pricing() -> dict[str, Rates]:
 
 
 def normalize_model_id(model: str) -> str:
-    """Strip hosting decorations so Bedrock/Vertex ids match :data:`MODEL_PRICING` keys.
-
-    ``us.anthropic.claude-sonnet-4-6-v1:0`` -> ``claude-sonnet-4-6``.
-    """
     name = model.strip()
-    # ponytail: string surgery, not a model registry. Add a real alias map only if
-    # a provider ships an id whose bare name differs from the Anthropic/OpenAI one.
-    name = name.split("/")[-1]  # litellm-style "aws_bedrock/us.anthropic.claude-..."
-    name = name.split(":", 1)[0]  # bedrock version suffix ":0"
+    name = name.split("/")[-1]
+    name = name.split(":", 1)[0]
     for region in sorted(BEDROCK_GEO_PREFIXES, key=len, reverse=True):
         prefix = f"{region}."
         if name.startswith(prefix):
@@ -322,12 +271,6 @@ def normalize_model_id(model: str) -> str:
 
 
 def _best_rates(table: Mapping[str, Rates], model: str) -> Rates | None:
-    """Longest id that matches the raw or normalized model.
-
-    An exact id beats another id of the same length. That keeps ``org/model``
-    from sticking on a short prefix of the raw string when the normalized name
-    is priced on its own.
-    """
     candidates: list[str] = []
     for candidate in (model, normalize_model_id(model)):
         if candidate and candidate not in candidates:
@@ -346,14 +289,6 @@ def _best_rates(table: Mapping[str, Rates], model: str) -> Rates | None:
 
 
 def pricing_for(model: str) -> Rates:
-    """Return (input, output, cache_write, cache_read) $/M for ``model``.
-
-    Looks in the built-in table, ``pricing:`` in monkeybot.yaml, and
-    :func:`register_model_pricing`; for the same id the later source wins.
-    The longest matching id wins across the raw id and the normalized hosted
-    id; an exact id beats a different id of the same length. Unknown models
-    cost zero and warn once per model per process. Never raises.
-    """
     table = {**MODEL_PRICING, **_config_pricing(), **_registered_pricing}
     found = _best_rates(table, model)
     if found is not None:
@@ -377,13 +312,6 @@ def estimate_cost(
     cache_creation_tokens: int = 0,
     cache_retention: Literal["none", "short", "long"] = "short",
 ) -> float:
-    """Return estimated USD cost using :func:`pricing_for`. Unknown model → 0.0.
-
-    ``cache_retention`` selects the Anthropic cache-write tier for Claude-family
-    ids (the normalized name starts with ``claude``) when the write rate is
-    non-zero: ``short``/``none`` use the configured 5-minute rate; ``long`` uses
-    2× input for 1-hour TTL writes. Other models use ``cache_write`` as configured.
-    """
     rin, rout, rcw, rcr = pricing_for(model)
     if (
         cache_retention == "long"

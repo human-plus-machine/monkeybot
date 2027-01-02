@@ -1,5 +1,3 @@
-"""Tests for per-session model selection on POST /sessions and GatewayLoopPort."""
-
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
@@ -49,9 +47,6 @@ async def client(app) -> AsyncIterator[AsyncClient]:
         yield ac
 
 
-# --- Task 1: CreateSessionRequest model fields ---
-
-
 def test_create_session_request_model_fields_optional() -> None:
     req = CreateSessionRequest()
     assert req.model_provider is None and req.model_name is None
@@ -61,9 +56,6 @@ def test_create_session_request_accepts_model() -> None:
     req = CreateSessionRequest(model_provider="openai", model_name="gpt-5")
     assert req.model_provider == "openai"
     assert req.model_name == "gpt-5"
-
-
-# --- Task 2: SessionRegistry stores provider/model ---
 
 
 def test_registry_create_stores_provider_model() -> None:
@@ -79,9 +71,6 @@ def test_registry_create_defaults_none() -> None:
     bus = reg.create("s", agent_md=None, created_at_ms=0)
     assert bus.provider is None
     assert bus.model_name is None
-
-
-# --- Task 3: create_session route integration ---
 
 
 @pytest.mark.asyncio
@@ -134,12 +123,6 @@ async def test_create_session_with_model_passes_current_runtime_config(
     registry: SessionRegistry,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A session-level provider override must resolve against the live snapshot.
-
-    Otherwise a hot-reloaded MODEL_PROVIDER change is invisible to sessions
-    created right after the reload, since ``get_provider_config`` would fall
-    back to the stale process environment instead of ``ConfigStore.current()``.
-    """
     from monkeybot.core.config.snapshot import get_config_store
 
     sentinel_cfg = get_config_store().current_or_none()
@@ -189,9 +172,6 @@ async def test_create_session_model_unavailable_returns_400(
     assert err["code"] == "MODEL_UNAVAILABLE"
     assert "openai" in err["message"].lower()
     assert registry.get("unavail-session") is None
-
-
-# --- Task 4: GatewayLoopPort.start_turn uses session provider/model ---
 
 
 class _FakeExecutor:

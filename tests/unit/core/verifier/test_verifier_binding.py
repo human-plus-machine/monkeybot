@@ -1,5 +1,3 @@
-"""Session provider/model binding precedence for verifier jobs."""
-
 from __future__ import annotations
 
 from types import SimpleNamespace

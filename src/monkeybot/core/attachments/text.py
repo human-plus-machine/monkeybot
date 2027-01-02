@@ -1,5 +1,3 @@
-"""Frozen attachment descriptor text render/parse."""
-
 from __future__ import annotations
 
 import re
@@ -14,14 +12,9 @@ class ParsedAttachmentDescriptor:
     description: str
 
 
-# Exact current load_file wording | exact legacy read_attachment wording.
 _ATTACHMENT_LINE_RE = re.compile(
     r"^\[attachment\s+(?P<id>\S+)\s+(?P<filename>.+?)\s+\((?P<mime>[^)]+)\):\s+"
-    r"(?P<desc>.+?)\.\s+Call (?:"
-    r'load_file\(attachment_id="(?P=id)"\) to reload'
-    r"|"
-    r'read_attachment\("(?P=id)"\) to view pixels again'
-    r")\.\]$"
+    r'(?P<desc>.+?)\.\s+Call load_file\(attachment_id="(?P=id)"\) to reload\.\]$'
 )
 
 

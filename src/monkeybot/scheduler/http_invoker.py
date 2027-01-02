@@ -1,5 +1,3 @@
-"""HTTP tick invoker for standalone scheduler workers."""
-
 from __future__ import annotations
 
 import httpx
@@ -9,8 +7,6 @@ from monkeybot.scheduler.tick_result import TickInvokeResult
 
 
 class HttpTickInvoker:
-    """Call the gateway ``/scheduler/invoke-tick`` endpoint synchronously."""
-
     def __init__(self, base_url: str, *, timeout_s: float = 3600.0) -> None:
         self._base_url = base_url.rstrip("/")
         self._timeout_s = timeout_s

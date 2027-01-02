@@ -310,3 +310,121 @@ async def test_swarm_runtime_external_agents_and_allowed_enforcement(tmp_path: P
         await standalone.shutdown()
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_external_worker_second_wake_and_in_flight_catchup_do_not_loop(
+    tmp_path: Path,
+) -> None:
+    conn = await open_connection("sqlite:///:memory:")
+    external_wakes: list[dict[str, Any]] = []
+
+    async def resolve_external(
+        agent_id: str,
+        model: str | None,
+        thinking_level: str | None,
+        cwd: str | None,
+    ) -> dict[str, Any]:
+        return {
+            "agent_kind": "coding-agent",
+            "agent_id": agent_id,
+            "agent_label": "Grok Build",
+            "model_provider": "grok-build",
+            "model_name": model or "grok-code",
+            "thinking_level": thinking_level,
+            "resolved_cwd": cwd,
+        }
+
+    async def wake_external(
+        swarm: Any, member: Any, message: str, peers: list[Any], head_seq: int
+    ) -> None:
+        del swarm, peers
+        external_wakes.append(
+            {
+                "member": member.name,
+                "message": message,
+                "head_seq": head_seq,
+            }
+        )
+
+    try:
+        await apply_schema(conn)
+        store = SQLiteSwarmStore(conn, lock=TaskReentrantLock())
+        rt = SwarmRuntime(
+            store=store,
+            default_workspace_root=tmp_path,
+            resolve_external_agent=resolve_external,
+            wake_external_member=wake_external,
+            stall_tick_s=999.0,
+        )
+        swarm = await rt.ensure_swarm(
+            coordinator_session_id="coord-loop",
+            workspace_root=tmp_path,
+            title="External Wake Cursor Test",
+            allowed_agents=["coding-agent:grok-build"],
+        )
+
+        await rt.add_members(
+            swarm.swarm_id,
+            caller="coordinator",
+            name="test-dev",
+            agent="coding-agent:grok-build",
+            brief="Write T3 tests",
+        )
+        assert len(external_wakes) == 1
+
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "started"})
+        await rt.post_message(
+            swarm.swarm_id, sender="test-dev", text="@coordinator [done] wrote T3"
+        )
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "finished"})
+        assert len(external_wakes) == 1
+
+        second_mention = await rt.post_message(
+            swarm.swarm_id, sender="coordinator", text="@test-dev run your tests now"
+        )
+        assert len(external_wakes) == 2
+        assert "run your tests now" in external_wakes[-1]["message"]
+        after_second_wake = await store.get_member(swarm.swarm_id, "test-dev")
+        assert after_second_wake is not None
+        assert after_second_wake.last_read_seq == second_mention.seq
+
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "started"})
+        await rt.post_message(
+            swarm.swarm_id, sender="test-dev", text="@coordinator [done] 63 tests passed"
+        )
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "finished"})
+        assert len(external_wakes) == 2
+
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "started"})
+        in_flight_1 = await rt.post_message(
+            swarm.swarm_id, sender="coordinator", text="@test-dev also check edge case A"
+        )
+        in_flight_2 = await rt.post_message(
+            swarm.swarm_id, sender="coordinator", text="@test-dev and edge case B"
+        )
+        assert len(external_wakes) == 2
+
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "finished"})
+        assert len(external_wakes) == 3
+        catchup_msg = external_wakes[-1]["message"]
+        assert "read_board" not in catchup_msg
+        assert f"#{in_flight_1.seq}" in catchup_msg
+        assert "also check edge case A" in catchup_msg
+        assert f"#{in_flight_2.seq}" in catchup_msg
+        assert "and edge case B" in catchup_msg
+
+        after_catchup = await store.get_member(swarm.swarm_id, "test-dev")
+        assert after_catchup is not None
+        assert after_catchup.last_read_seq == in_flight_2.seq
+
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "started"})
+        await rt.post_message(
+            swarm.swarm_id, sender="test-dev", text="@coordinator [done] checked A and B"
+        )
+        await rt.handle_external_turn_event(swarm.swarm_id, "test-dev", {"event": "finished"})
+        assert len(external_wakes) == 3
+
+        await rt.shutdown()
+    finally:
+        await conn.close()

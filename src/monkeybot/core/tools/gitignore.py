@@ -1,13 +1,3 @@
-"""Minimal ``.gitignore`` matching for the Python grep walker.
-
-Mirrors what ripgrep applies with ``--no-require-git --no-ignore-global
---no-ignore-parent --no-ignore-dot --no-ignore-exclude``: only ``.gitignore``
-files inside the searched tree, each scoped to its own directory, last match
-wins, ``!`` re-includes. Not a full git implementation (no ``core.excludesFile``,
-no ``.git/info/exclude``) — that is the point: the rg and Python engines must
-agree, and neither reads per-user state.
-"""
-
 from __future__ import annotations
 
 import re
@@ -32,7 +22,7 @@ def _glob_to_regex(pattern: str) -> str:
             if pattern.startswith("**", i):
                 i += 2
                 if pattern.startswith("/", i):
-                    out.append("(?:.*/)?")  # ``**/`` — zero or more leading directories
+                    out.append("(?:.*/)?")
                     i += 1
                 else:
                     out.append(".*")
@@ -85,14 +75,10 @@ def _parse_line(raw: str) -> _Rule | None:
 
 
 class GitignoreRules:
-    """Ordered ``.gitignore`` rules in effect at one directory (root first)."""
-
     def __init__(self, scoped: tuple[tuple[str, tuple[_Rule, ...]], ...] = ()) -> None:
-        # Each entry: (directory of the .gitignore relative to the walk anchor, rules).
         self._scoped = scoped
 
     def with_directory(self, directory: Path, rel_dir: str) -> GitignoreRules:
-        """Rules including ``directory/.gitignore`` (if any); ``rel_dir`` is its anchor-relative path."""
         try:
             text = (directory / ".gitignore").read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -103,7 +89,6 @@ class GitignoreRules:
         return GitignoreRules((*self._scoped, (rel_dir, rules)))
 
     def is_ignored(self, rel_path: str, *, is_dir: bool) -> bool:
-        """``rel_path`` is relative to the walk anchor, posix-separated."""
         ignored = False
         for scope, rules in self._scoped:
             if scope:

@@ -1,24 +1,7 @@
-"""Per-model sampling capability table.
-
-Newer Claude models (Sonnet 5, Opus 4.7+) reject non-default ``temperature``
-and manual extended-thinking ``budget_tokens`` with HTTP 400. xAI Grok on
-Bedrock rejects ``temperature``. This table is the fast path: known prefixes
-are gated here so no failed request is needed. For models not yet listed,
-the retry-and-strip fallback in :func:`iter_stream_with_param_retry
-<monkeybot.providers._utils.iter_stream_with_param_retry>` is the safety net —
-this table does not need to be exhaustive to stay correct, only to stay fast.
-
-Param names match the request kwargs the providers build (``temperature``,
-``thinking``) so the table and the fallback speak one vocabulary.
-"""
-
 from __future__ import annotations
 
 import re
 
-# Sampling/thinking kwargs each model prefix is known to reject with HTTP 400.
-# Default for an unlisted prefix: supports everything (matches every Claude
-# model before Sonnet 5 / Opus 4.7).
 UNSUPPORTED_SAMPLING_PARAMS: dict[str, frozenset[str]] = {
     "claude-haiku-5": frozenset({"temperature", "thinking"}),
     "claude-sonnet-5": frozenset({"temperature", "thinking"}),
@@ -28,11 +11,22 @@ UNSUPPORTED_SAMPLING_PARAMS: dict[str, frozenset[str]] = {
     "amazon.ergo-1.0": frozenset({"temperature"}),
 }
 
-# Bedrock ids: optional ``bedrock/``, geo inference-profile prefix, then
-# ``anthropic.`` for Claude. Vertex ids are already bare (``claude-sonnet-5@…``).
 BEDROCK_GEO_PREFIXES: frozenset[str] = frozenset(
     {"us", "eu", "apac", "ap", "global", "au", "jp", "ca", "us-gov"}
 )
+GLOBAL_VERTEX_MODEL_IDS: frozenset[str] = frozenset({"gemini-3-flash-preview"})
+REALTIME_SUPPORTED_PROVIDERS: frozenset[str] = frozenset({"google_vertexai", "google_genai"})
+
+
+def supports_realtime(provider: str) -> bool:
+    return provider.strip().lower() in REALTIME_SUPPORTED_PROVIDERS
+
+
+def requires_global_vertex_location(model: str) -> bool:
+    tail = model.split("/")[-1].strip().lower()
+    return tail in GLOBAL_VERTEX_MODEL_IDS
+
+
 _BEDROCK_SLASH = re.compile(r"^bedrock/", re.IGNORECASE)
 _BEDROCK_GEO = re.compile(
     r"^(?:"
@@ -43,14 +37,11 @@ _ANTHROPIC_NS = re.compile(r"^anthropic\.")
 
 
 def normalize_model(model: str) -> str:
-    """Strip provider-specific namespacing so prefix keys match everywhere."""
     name = _BEDROCK_SLASH.sub("", model.strip())
     name = _BEDROCK_GEO.sub("", name)
     return _ANTHROPIC_NS.sub("", name)
 
 
-# Published maximum output tokens. Longest prefix wins, same as supports_param.
-# An unlisted model returns None: the harness does not raise that model's cap.
 MAX_OUTPUT_TOKENS: dict[str, int] = {
     "claude-fable-5": 128_000,
     "claude-opus-5": 128_000,
@@ -67,7 +58,6 @@ MAX_OUTPUT_TOKENS: dict[str, int] = {
 
 
 def max_output_tokens(model: str) -> int | None:
-    """Published output-token limit for ``model``, or None when it is unknown."""
     name = normalize_model(model)
     best_key: str | None = None
     best: int | None = None
@@ -79,11 +69,6 @@ def max_output_tokens(model: str) -> int | None:
 
 
 def supports_param(model: str, param: str) -> bool:
-    """True unless ``model`` is a known prefix match that rejects ``param``.
-
-    Exact-prefix, longest-match wins — same lookup shape as
-    :func:`monkeybot.providers.pricing.pricing_for`.
-    """
     name = normalize_model(model)
     best_key: str | None = None
     for key in UNSUPPORTED_SAMPLING_PARAMS:
@@ -92,3 +77,39 @@ def supports_param(model: str, param: str) -> bool:
     if best_key is None:
         return True
     return param not in UNSUPPORTED_SAMPLING_PARAMS[best_key]
+
+
+TEXT_ONLY_MODEL_PREFIXES: tuple[str, ...] = (
+    "deepseek-chat",
+    "deepseek-reasoner",
+    "deepseek-r1",
+    "deepseek-v3",
+    "deepseek-coder",
+    "o1-mini",
+    "o1-preview",
+    "o3-mini",
+    "gpt-3.5",
+    "gpt-oss",
+    "codestral",
+    "llama-3.1",
+    "llama-3.3",
+    "llama-3.2-1b",
+    "llama-3.2-3b",
+    "qwen-2.5-coder",
+    "qwen2.5-coder",
+)
+
+_VISION_MODEL_TOKENS: tuple[str, ...] = ("-vl", "vision", "pixtral", "multimodal")
+
+
+def _normalize_model_tail(model: str) -> str:
+    return normalize_model(model).rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
+
+
+def supports_vision(model: str) -> bool:
+    tail = _normalize_model_tail(model)
+    if not tail:
+        return True
+    if any(token in tail for token in _VISION_MODEL_TOKENS):
+        return True
+    return not any(tail.startswith(prefix) for prefix in TEXT_ONLY_MODEL_PREFIXES)

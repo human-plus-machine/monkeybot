@@ -1,5 +1,3 @@
-"""Wire ``monkeybot talk`` (text or audio) through the shared Chat TUI / plain renderer."""
-
 from __future__ import annotations
 
 import asyncio
@@ -29,7 +27,11 @@ from monkeybot_cli.config_resolve import (
     resolve_config,
 )
 from monkeybot_cli.gateway_health import health_ok, wait_for_health
-from monkeybot_cli.process_tree import popen_kwargs_for_platform, stop_process_group
+from monkeybot_cli.process_tree import (
+    assign_process_to_job,
+    popen_kwargs_for_platform,
+    stop_process_group,
+)
 from monkeybot_cli.realtime.session_controller import RealtimeSessionController
 from monkeybot_cli.runtime_python import (
     COMBINED_GATEWAY_MODULE,
@@ -98,6 +100,7 @@ def _spawn_combined_gateway(
         stderr=log_file,
         **popen_kwargs_for_platform(),
     )
+    assign_process_to_job(proc)
     return _SpawnedGateway(proc=proc, log_path=Path(log_file.name), log_file=log_file)
 
 
@@ -169,7 +172,6 @@ def run_talk_ui_session(
     audio_player: Any | None = None,
     push_to_talk: Any | None = None,
 ) -> int:
-    """Run talk via ChatApp (TTY) or plain renderer, with optional audio I/O."""
     cwd = Path.cwd()
     config_path = resolve_config(None, cwd=cwd)
     load_agent_dotenv(cwd=cwd, config_path=config_path)
@@ -227,20 +229,3 @@ def run_talk_ui_session(
         return 130
     finally:
         _cleanup_gateway(spawned)
-
-
-def run_talk_text_session(
-    *,
-    gateway_url: str,
-    session_id: str | None = None,
-    start_gateway: bool = True,
-    verbose: bool = False,
-) -> int:
-    """Backward-compatible text-only entry."""
-    return run_talk_ui_session(
-        gateway_url=gateway_url,
-        session_id=session_id,
-        start_gateway=start_gateway,
-        verbose=verbose,
-        audio_enabled=False,
-    )

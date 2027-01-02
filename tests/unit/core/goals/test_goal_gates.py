@@ -1,5 +1,3 @@
-"""Completion audit, budget pause, wake, and waiting for native goals."""
-
 from __future__ import annotations
 
 import asyncio

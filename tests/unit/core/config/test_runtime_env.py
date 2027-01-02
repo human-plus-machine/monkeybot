@@ -1,5 +1,3 @@
-"""Tests for ``monkeybot.core.config.runtime_env``."""
-
 from __future__ import annotations
 
 import os
@@ -15,11 +13,7 @@ from monkeybot.core.config import runtime_env
 def _reset_runtime_env(monkeypatch: pytest.MonkeyPatch) -> None:
     runtime_env.reset_runtime_env_state_for_tests()
     monkeypatch.delenv("MONKEYBOT_CONFIG", raising=False)
-    # Snapshot all env vars that apply_monkeybot_runtime_env() may set so we can
-    # restore them after the test. monkeypatch.delenv is a no-op (no undo registered)
-    # when the key is absent, so direct os.environ writes inside the tested function
-    # would otherwise leak across tests.
-    env_before = {k: os.environ.get(k) for k in runtime_env._ENV_MAP.values()}
+    env_before = {k: os.environ.get(k) for k in runtime_env.ENV_MAP.values()}
     for key in runtime_env.YAML_ONLY_ENV_KEYS:
         os.environ.pop(key, None)
     yield
@@ -387,11 +381,6 @@ def test_model_summarization_model_is_retired(
 
 
 def test_paths_agent_id_sets_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``paths.agent_id`` maps to MONKEYBOT_AGENT_ID as a plain passthrough
-    (not path-anchored, unlike workspace_root/db_url) — the durable identity
-    operators set for relocatable agents or multi-replica deployments (PR #179
-    review: the default path-based identity strands history on a move).
-    """
     monkeypatch.chdir(tmp_path)
     cfg_dir = tmp_path / "monkeybot_config"
     cfg_dir.mkdir()
@@ -463,15 +452,12 @@ def test_tools_budget_env_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.delenv(key, raising=False)
     runtime_env.reset_runtime_env_state_for_tests()
     runtime_env.apply_monkeybot_runtime_env()
-    # read_* / spill_* are no longer env-mapped (YAML-only max lines, or retired).
     assert os.environ.get("MONKEYBOT_READ_MAX_LINES") is None
     assert os.environ.get("MONKEYBOT_READ_DEFAULT_LINES") is None
     assert os.environ.get("MONKEYBOT_SPILL_READ_MAX_LINES") is None
     assert os.environ.get("MONKEYBOT_SPILL_MIN_CHARS") is None
-    # Result-budget / compression ratios are harness-fixed (not YAML/env knobs).
     assert os.environ.get("MONKEYBOT_RESULT_BUDGET_FRACTION") is None
     assert os.environ.get("MONKEYBOT_RESULT_BUDGET_FLOOR_TOKENS") is None
-    # Retired tools keys warn but do not reject.
     found = runtime_env.warn_retired_tools_keys(
         {
             "tools": {

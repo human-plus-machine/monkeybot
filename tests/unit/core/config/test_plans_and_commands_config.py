@@ -1,5 +1,3 @@
-"""T1-CFG-08: YAML-only plans, commands, and writable_paths configuration validation."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -109,7 +107,6 @@ def test_plans_commands_and_writable_paths_validation_errors() -> None:
         }
     )
 
-    # Reserved slash collision
     for reserved in ("help", "mode", "plans", "new", "clear", "status"):
         with pytest.raises(ConfigError, match="collides with a built-in slash command"):
             commands_config_from_section(
@@ -117,33 +114,28 @@ def test_plans_commands_and_writable_paths_validation_errors() -> None:
                 modes=modes,
             )
 
-    # Bad command name
     with pytest.raises(ConfigError):
         commands_config_from_section(
             [{"name": "bad name", "description": "x", "prompt": "hi"}],
             modes=modes,
         )
 
-    # Missing prompt
     with pytest.raises(ConfigError, match="prompt"):
         commands_config_from_section(
             [{"name": "review", "description": "x", "prompt": "   "}],
             modes=modes,
         )
 
-    # Unknown mode reference
     with pytest.raises(ConfigError, match="unknown mode"):
         commands_config_from_section(
             [{"name": "start-work", "description": "x", "mode": "nope", "prompt": "go"}],
             modes=modes,
         )
 
-    # Plan directory traversal / absolute rejected
     for bad_dir in ("../outside", "/abs/plans", "~/plans"):
         with pytest.raises(ConfigError):
             plans_config_from_section({"enabled": True, "directory": bad_dir})
 
-    # Writable path traversal / absolute rejected
     with pytest.raises(ConfigError):
         modes_config_from_section(
             {
@@ -158,7 +150,6 @@ def test_plans_commands_and_writable_paths_validation_errors() -> None:
             }
         )
 
-    # Anti-escalation: read_only mode with allow_task cannot delegate to subagent with writable_paths
     with pytest.raises(ConfigError, match="cannot allow non-read-only subagent"):
         modes_config_from_section(
             {
@@ -208,7 +199,6 @@ def test_plans_and_commands_diff_tiers_and_zero_env_vars(tmp_path: Path) -> None
     )
     snap1 = build_runtime_config(config_path=cfg_path, agent_root=tmp_path, revision=1)
 
-    # Commands change is HOT
     cfg_path.write_text(
         "model:\n  provider: fake\n  name: fake\n"
         "plans:\n  enabled: false\n"
@@ -221,7 +211,6 @@ def test_plans_and_commands_diff_tiers_and_zero_env_vars(tmp_path: Path) -> None
     assert ConfigTier.HOT in diff_hot.tiers
     assert ConfigTier.REBUILD not in diff_hot.tiers
 
-    # Plans change is REBUILD
     cfg_path.write_text(
         "model:\n  provider: fake\n  name: fake\n"
         "plans:\n  enabled: true\n  directory: .monkeybot/plans\n"

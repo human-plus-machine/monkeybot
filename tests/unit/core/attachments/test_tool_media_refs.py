@@ -1,5 +1,3 @@
-"""Tool-result media is stored as a reference and resolved on the way out."""
-
 from __future__ import annotations
 
 import base64

@@ -1,13 +1,11 @@
-"""Declarative per-persona / per-mode tool scoping."""
-
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from pathlib import PurePosixPath
-import re
 from typing import Any, Literal
 
 from monkeybot.core.types.types_tools import ToolDef
@@ -19,25 +17,15 @@ _WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 @dataclass(frozen=True)
 class ToolScope:
-    """Restricts which tools a turn exposes and allows at dispatch time.
-
-    - ``mode == "all"``: unrestricted (default when ``tools`` is omitted).
-    - ``mode == "read_only"``: only tools with ``ToolDef.read_only == True`` (plus
-      ``write_file`` / ``replace_in_file`` when ``writable_paths`` is non-empty).
-    - ``mode == "allowlist"``: only tools matching ``fnmatchcase`` patterns in ``allowlist``.
-    """
-
     mode: ScopeMode = "all"
     allowlist: tuple[str, ...] = ()
     writable_paths: tuple[str, ...] = ()
 
     @property
     def is_unrestricted(self) -> bool:
-        """True when no tool or writable-path filtering is active."""
         return self.mode == "all" and not self.writable_paths
 
     def to_json_value(self) -> str | list[str] | None:
-        """Serialize to compact JSON-compatible config value (``None`` for ``all``)."""
         if self.mode == "all":
             return None
         if self.mode == "read_only":
@@ -53,7 +41,6 @@ class ToolScope:
         forbid_tools: Collection[str] = (),
         error_cls: type[Exception] = ValueError,
     ) -> ToolScope:
-        """Parse from JSON/YAML representation."""
         return parse_tool_scope(
             raw,
             field_path=field_path,
@@ -73,11 +60,6 @@ def parse_tool_scope(
     forbid_tools: Collection[str] = (),
     error_cls: type[Exception] = ValueError,
 ) -> ToolScope:
-    """Parse YAML/JSON ``tools`` spec into a :class:`ToolScope`.
-
-    Accepts ``None`` (unrestricted), ``"read_only"``, or a non-empty list of
-    non-empty tool names / ``fnmatch`` patterns.
-    """
     if raw is None:
         return ALL_TOOLS
 
@@ -119,7 +101,6 @@ def validate_writable_paths(
     field_path: str = "writable_paths",
     error_cls: type[Exception] = ValueError,
 ) -> tuple[str, ...]:
-    """Parse and validate workspace-relative write-path glob patterns."""
     if raw is None:
         return ()
     if not isinstance(raw, (list, tuple)):
@@ -153,7 +134,6 @@ def validate_writable_paths(
 
 @lru_cache(maxsize=256)
 def _compile_glob_pattern(pattern: str) -> re.Pattern[str]:
-    """Compile a POSIX path glob (supporting ``*``, ``?``, and ``**``) into an anchored regex."""
     norm = pattern.replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
@@ -182,7 +162,6 @@ def _compile_glob_pattern(pattern: str) -> re.Pattern[str]:
 
 
 def matches_writable_path(rel_posix_path: str, patterns: Sequence[str]) -> bool:
-    """Return True when normalized workspace-relative ``rel_posix_path`` matches any glob in ``patterns``."""
     clean = rel_posix_path.replace("\\", "/")
     while clean.startswith("./"):
         clean = clean[2:]
@@ -197,14 +176,6 @@ def filter_tools(
     *,
     preserve_names: Collection[str] = (),
 ) -> list[ToolDef]:
-    """Filter ``tools`` according to ``scope``, preserving input order.
-
-    ``preserve_names`` keeps explicit tools during ``read_only`` mode (e.g. ``task``
-    delegation to read-only subagents). When ``writable_paths`` is non-empty on a
-    ``read_only`` scope, ``write_file`` and ``replace_in_file`` are also kept so
-    ``WritablePathsInspector`` can permit scoped writes while ``run_command`` and
-    ``apply_patch`` remain excluded.
-    """
     if scope.mode == "all":
         return list(tools)
     if scope.mode == "read_only":
@@ -220,7 +191,6 @@ def filter_tools(
 
 
 def is_scope_read_only(scope: ToolScope, tools: Sequence[ToolDef] | None = None) -> bool:
-    """Return True when ``scope`` guarantees only read-only tools are exposed."""
     if scope.writable_paths:
         return False
     if scope.mode == "read_only":

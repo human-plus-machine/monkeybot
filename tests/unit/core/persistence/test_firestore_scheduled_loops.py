@@ -1,5 +1,3 @@
-"""Unit tests for scheduled-loop document mapping and Firestore claim races."""
-
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -16,9 +14,10 @@ from monkeybot.core.persistence.firestore_scheduled_loops import (
 
 
 class _FakeSnapshot:
-    def __init__(self, doc_id: str, data: dict[str, Any] | None) -> None:
+    def __init__(self, doc_id: str, data: dict[str, Any] | None, *, reference: Any = None) -> None:
         self.id = doc_id
         self._data = data
+        self.reference = reference
 
     @property
     def exists(self) -> bool:
@@ -68,6 +67,10 @@ class _FakeDocRef:
             self._get_in_txn_hook()
         data = self._store.get(self.id)
         return _FakeSnapshot(self.id, None if data is None else dict(data))
+
+    async def update(self, fields: dict[str, Any]) -> None:
+        if self.id in self._store:
+            self._store[self.id].update(fields)
 
 
 class _FakeQuery:
@@ -135,6 +138,10 @@ class _FakeCollection:
 
     def order_by(self, field: str, direction: Any = None) -> _FakeQuery:
         return _FakeQuery(self._store, []).order_by(field, direction)
+
+    async def stream(self):
+        for doc_id, data in list(self._store.items()):
+            yield _FakeSnapshot(doc_id, dict(data), reference=self.document(doc_id))
 
 
 class _FakeClient:
@@ -280,7 +287,6 @@ async def test_firestore_defer_tick_rejects_invalid_interval(
 async def test_firestore_release_stale_skips_renewed_heartbeat(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Query sees stale claimed_at; transactional re-check sees renewed lease."""
     _install_fake_transactional(monkeypatch)
     client = _FakeClient()
     _seed_in_flight(client, worker_id="worker-a", claimed_at_ms=1)
@@ -288,7 +294,6 @@ async def test_firestore_release_stale_skips_renewed_heartbeat(
 
     import monkeybot.core.persistence.firestore_scheduled_loops as mod
 
-    # now_ms = 100_000; cutoff = 99_000 → claimed_at_ms=1 matches the query.
     cutoff = 99_000
     monkeypatch.setattr(mod.time, "time", lambda: 100.0)
     client.get_in_txn_hooks["loop-1"] = lambda: client.docs["loop-1"].__setitem__(
@@ -333,9 +338,6 @@ def _seed_due(
 
 @pytest.mark.asyncio
 async def test_firestore_list_due_skips_malformed_doc() -> None:
-    """A single doc with an invalid interval_ms must not stall list_due for
-    every other loop (would otherwise raise inside the scheduler poll loop
-    before any due loop gets claimed)."""
     client = _FakeClient()
     _seed_due(client, "loop-good")
     _seed_due(client, "loop-bad", interval_ms=0)
@@ -494,10 +496,13 @@ async def test_firestore_list_kind_returns_only_goals(
 
 
 @pytest.mark.asyncio
-async def test_firestore_list_kind_loop_includes_legacy_docs_without_kind() -> None:
+async def test_firestore_list_kind_loop_uses_indexed_kind_after_backfill() -> None:
     client = _FakeClient()
     _seed_due(client, "legacy-loop")
     store = FirestoreScheduledLoopStore(client, prefix="t")  # type: ignore[arg-type]
+    assert await store.list_kind("loop") == []
+    assert await store.backfill_missing_kind() == 1
+    assert await store.backfill_missing_kind() == 0
     loops = await store.list_kind("loop")
     assert [row.loop_id for row in loops] == ["legacy-loop"]
 

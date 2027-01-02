@@ -1,13 +1,6 @@
-"""Storage backend protocols and factory for monkeybot persistence.
-
-``backends.py`` is protocol-only — no implementation code is imported at module
-level. Both ``SQLiteStorageBackend`` and ``PostgresStorageBackend`` are lazy-
-imported inside :func:`create_storage_backend` so that neither SQLite nor
-Postgres implementation code loads until the factory is actually called.
-"""
-
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Collection
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
@@ -30,15 +23,6 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class ArchivedRow:
-    """A history row removed by compaction or the load-max truncation.
-
-    ``created_at``, ``turn_id``, and ``message_id`` are the values the live row
-    had when it was removed. ``archive_id`` is shared by every row of one
-    rewrite. ``summary_row_id`` is the summary that replaced the row, or
-    ``None`` when the rewrite was the load-max truncation. ``position`` is the
-    row's index in the thread before the rewrite.
-    """
-
     message: Message
     created_at: int
     turn_id: str | None
@@ -52,8 +36,6 @@ class ArchivedRow:
 
 @runtime_checkable
 class HistoryStore(Protocol):
-    """Protocol for conversation history persistence."""
-
     async def load(self, thread_id: str, limit: int | None = None) -> list[Message]: ...
 
     async def append(
@@ -74,38 +56,42 @@ class HistoryStore(Protocol):
         *,
         reason: str,
         summary_row_id: str | None,
-    ) -> int:
-        """Replace the thread, copying rows that do not survive into the archive.
+    ) -> int: ...
 
-        Returns how many rows were archived. A stored row is dropped when its
-        loaded ``row_id`` has no remaining match among ``messages``, counted
-        per id, so one kept copy of a duplicated id still archives the other.
-        """
-        ...
+    async def load_archive(self, thread_id: str) -> list[ArchivedRow]: ...
 
-    async def load_archive(self, thread_id: str) -> list[ArchivedRow]:
-        """Archived rows for this thread, oldest rewrite first, then position."""
-        ...
+    async def delete_archive(self, thread_id: str) -> int: ...
 
-    async def delete_archive(self, thread_id: str) -> int:
-        """Delete this thread's archived rows. Returns how many were deleted."""
-        ...
+    async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int: ...
 
-    async def delete_rows(self, thread_id: str, row_ids: Collection[str]) -> int:
-        """Delete the rows whose loaded ``row_id`` is in ``row_ids``; return the count."""
-        ...
-
-    async def last_row(self, thread_id: str) -> tuple[int, str] | None:
-        """Message count and the newest row's content JSON, or ``None`` if empty."""
-        ...
+    async def last_row(self, thread_id: str) -> tuple[int, str] | None: ...
 
     async def list_threads(self, limit: int = 50) -> list[ChatThreadSummary]: ...
 
 
+class _ThreadMutationTracker:
+    __slots__ = ("_thread_versions", "_thread_locks")
+
+    def __init__(self) -> None:
+        self._thread_versions: dict[str, int] = {}
+        self._thread_locks: dict[str, asyncio.Lock] = {}
+
+    def thread_version(self, thread_id: str) -> int:
+        return self._thread_versions.get(thread_id, 0)
+
+    def _bump_thread_version(self, thread_id: str) -> None:
+        self._thread_versions[thread_id] = self._thread_versions.get(thread_id, 0) + 1
+
+    def thread_write_lock(self, thread_id: str) -> asyncio.Lock:
+        lock = self._thread_locks.get(thread_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._thread_locks[thread_id] = lock
+        return lock
+
+
 @runtime_checkable
 class UsageStore(Protocol):
-    """Protocol for per-turn token/cost accounting."""
-
     async def record(
         self,
         thread_id: str,
@@ -132,8 +118,6 @@ class UsageStore(Protocol):
 
 @runtime_checkable
 class RunStore(Protocol):
-    """Protocol for subagent run lifecycle tracking."""
-
     async def record_started(
         self,
         run_id: str,
@@ -175,8 +159,6 @@ class RunStore(Protocol):
 
 @runtime_checkable
 class ScheduledLoopStore(Protocol):
-    """Protocol for prompt-first scheduled agent loops."""
-
     async def create(self, spec: ScheduledLoopCreate) -> ScheduledLoopRow: ...
 
     async def get(self, loop_id: str) -> ScheduledLoopRow | None: ...
@@ -257,8 +239,6 @@ class ScheduledLoopStore(Protocol):
 
 @runtime_checkable
 class SessionTurnLockStore(Protocol):
-    """Exclusive turn lock per session for multi-replica gateways."""
-
     async def try_acquire(self, session_id: str, request_id: str) -> bool: ...
 
     async def release(self, session_id: str, request_id: str) -> None: ...
@@ -269,9 +249,16 @@ class SessionTurnLockStore(Protocol):
 
 
 @runtime_checkable
-class StorageBackend(Protocol):
-    """Owns a storage connection lifecycle and vends all stores."""
+class SessionFlagsStore(Protocol):
+    async def get_flag(self, session_id: str, key: str) -> bool: ...
 
+    async def set_flag(self, session_id: str, key: str, value: bool) -> None: ...
+
+    async def delete_session(self, session_id: str) -> None: ...
+
+
+@runtime_checkable
+class StorageBackend(Protocol):
     async def open(self, *, run_schema: bool = True) -> None: ...
 
     async def close(self) -> None: ...
@@ -290,6 +277,8 @@ class StorageBackend(Protocol):
 
     def session_turns(self) -> SessionTurnLockStore: ...
 
+    def session_flags(self) -> SessionFlagsStore: ...
+
     def branches(self) -> BranchStore: ...
 
     def outbox(self) -> Any: ...
@@ -299,19 +288,12 @@ class StorageBackend(Protocol):
 
 @dataclass(frozen=True)
 class FirestoreConfig:
-    """Parsed ``firestore://`` storage URL."""
-
     project: str
     database: str
     prefix: str = ""
 
 
 def _normalize_postgres_db_url(db_url: str) -> str | None:
-    """Return a ``postgresql://`` URL for Postgres backends, or ``None`` if not Postgres.
-
-    Accepts both ``postgresql://`` (SQLAlchemy/asyncpg style) and ``postgres://``
-    (common alias, e.g. Heroku-style URLs). asyncpg expects ``postgresql://``.
-    """
     stripped = db_url.strip()
     if stripped.startswith("postgresql://"):
         return stripped
@@ -321,7 +303,6 @@ def _normalize_postgres_db_url(db_url: str) -> str | None:
 
 
 def _parse_firestore_config(db_url: str) -> FirestoreConfig | None:
-    """Return Firestore settings for ``firestore://`` URLs, or ``None`` if not Firestore."""
     stripped = db_url.strip()
     if not stripped.startswith("firestore://"):
         return None
@@ -337,34 +318,6 @@ def _parse_firestore_config(db_url: str) -> FirestoreConfig | None:
 def create_storage_backend(
     db_url: str, *, agent_scope: str = "", agent_root: Path | None = None
 ) -> StorageBackend:
-    """Factory that returns the right backend for ``db_url``.
-
-    Neither SQLite nor Postgres implementation code is imported until this
-    function is called with a matching URL scheme.
-
-    - ``sqlite://...`` → :class:`~monkeybot.core.persistence.sqlite_backend.SQLiteStorageBackend`
-      (zero extra deps beyond core)
-    - ``postgresql://...`` or ``postgres://...`` → :class:`~monkeybot.core.persistence.postgres.PostgresStorageBackend`
-      (requires ``pip install 'monkeybot[postgres]'``)
-    - ``firestore://PROJECT/DATABASE`` → :class:`~monkeybot.core.persistence.firestore.FirestoreStorageBackend`
-      (requires ``pip install 'monkeybot[firestore]'``)
-
-    ``agent_scope`` namespaces conversation history so gateways for different
-    agent roots that happen to share one ``db_url`` (a shared Postgres/Firestore
-    backend, or an explicit shared SQLite path) can't read or resume each
-    other's threads via ``list_threads``/``load``. Callers that own a single
-    gateway process should pass the resolved agent root; leaving it unset keeps
-    the previous unscoped (single-tenant) behavior.
-
-    ``agent_root``, SQLite only: when the resolved db file lives under this
-    path (the default deployment — ``paths.db_url`` left relative, anchored by
-    :func:`~monkeybot.core.layout.resolve_sqlite_url`), ownership is
-    unambiguous by construction, so a first-time migration to ``agent_scope``
-    safely claims that file's pre-existing rows instead of stranding them (see
-    ``docs/migrations/agent-scope-namespacing.md``). Ignored for Postgres/
-    Firestore and for an explicit absolute SQLite path outside ``agent_root``
-    — those may be genuinely shared, where auto-claiming is not safe.
-    """
     if db_url.startswith("sqlite://"):
         from monkeybot.core.persistence.sqlite_backend import SQLiteStorageBackend
 

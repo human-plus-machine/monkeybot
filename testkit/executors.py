@@ -1,5 +1,3 @@
-"""Scripted tool executor shared by loop tests."""
-
 from __future__ import annotations
 
 import asyncio
@@ -22,11 +20,6 @@ def _tool_result(
 
 
 def _parallel_overlap_cap() -> int | None:
-    """Cap from ``MONKEYBOT_PARALLEL_TOOL_CONCURRENCY``, or None when unset.
-
-    Unset keeps ``execute`` synchronous. A set cap yields once so concurrent
-    calls overlap, and a call that sees more than the cap in flight fails.
-    """
     raw = os.environ.get("MONKEYBOT_PARALLEL_TOOL_CONCURRENCY")
     if raw is None or not raw.strip():
         return None
@@ -63,12 +56,6 @@ class RecordingExecutor:
             self._in_flight -= 1
 
     def running_background_jobs(self) -> list[object]:
-        """Empty unless the scenario asks the job check to fail closed.
-
-        The loop calls this when the executor has it. Unset, the check sees no
-        jobs. ``MONKEYBOT_TEST_BACKGROUND_JOBS_RAISE=1`` raises so a scenario
-        can observe the fail-closed error without a product change.
-        """
         raw = os.environ.get("MONKEYBOT_TEST_BACKGROUND_JOBS_RAISE", "").strip().lower()
         if raw in {"1", "true", "yes"}:
             raise RuntimeError("background job check failed")

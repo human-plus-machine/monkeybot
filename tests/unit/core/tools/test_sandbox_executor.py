@@ -1,16 +1,3 @@
-"""Tests for SandboxConfig and SandboxExecutor.
-
-All tests mock opensandbox.Sandbox — the SDK does not need to be installed to
-run this suite. Tests are structured to catch real failure points:
-
-- Security: binary allowlist must fire BEFORE sandbox creation
-- Config: bad env values must raise, not silently produce wrong state
-- Lifecycle: sandbox is lazy-created and reused; aclose() is idempotent
-- Result mapping: non-zero exit does not raise; None exit_code defaults to 0
-- Cleanup: kill() errors are swallowed so gateway finally blocks always complete
-- Workspace: absolute path is passed to the container mount
-"""
-
 from __future__ import annotations
 
 import re
@@ -29,15 +16,6 @@ from testkit.sandbox import (
     _mock_sandbox,
     _opensandbox_sys_modules,
 )
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
-# SandboxConfig.from_env()
-# ---------------------------------------------------------------------------
 
 
 class TestSandboxConfigFromEnv:
@@ -96,8 +74,6 @@ class TestSandboxConfigFromEnv:
         assert SandboxConfig.from_env().enabled is False
 
     def test_enabled_1_is_not_true(self, monkeypatch):
-        # Only the exact string "true" (case-insensitive) enables sandbox.
-        # "1" is truthy in Python but must NOT enable it to avoid accidental activation.
         monkeypatch.setenv("SANDBOX_ENABLED", "1")
         assert SandboxConfig.from_env().enabled is False
 
@@ -134,7 +110,6 @@ class TestSandboxConfigFromEnv:
         assert cfg.shared_filesystem is False
 
     def test_invalid_ttl_raises_value_error(self, monkeypatch):
-        # Bad config must fail loudly at startup, not silently default to 0.
         monkeypatch.setenv("SANDBOX_TTL_SECONDS", "notanint")
         with pytest.raises(ValueError, match="SANDBOX_TTL_SECONDS"):
             SandboxConfig.from_env()
@@ -161,11 +136,6 @@ class TestSandboxConfigFromEnv:
         reset_runtime_env_state_for_tests()
 
 
-# ---------------------------------------------------------------------------
-# SandboxExecutor — security: allowlist before sandbox creation
-# ---------------------------------------------------------------------------
-
-
 class TestSandboxExecutorAllowlist:
     def _executor(self, tmp_path):
         cfg = SandboxConfig(
@@ -187,7 +157,6 @@ class TestSandboxExecutorAllowlist:
             with pytest.raises(SecurityError, match="not allowed"):
                 await executor.execute("rm", ["-rf", "/"])
 
-        # Sandbox.create must never have been called
         mock_cls.create.assert_not_called()
 
     @pytest.mark.asyncio
@@ -239,11 +208,6 @@ class TestSandboxExecutorAllowlist:
         mock_cls.create.assert_not_called()
 
 
-# ---------------------------------------------------------------------------
-# SandboxExecutor — lazy creation and sandbox reuse
-# ---------------------------------------------------------------------------
-
-
 class TestSandboxExecutorLazyCreation:
     def _executor(self, tmp_path):
         cfg = SandboxConfig(
@@ -276,7 +240,6 @@ class TestSandboxExecutorLazyCreation:
             await executor.execute("echo", ["first"])
             await executor.execute("echo", ["second"])
 
-        # Only one container created across both calls
         mock_cls.create.assert_called_once()
 
     @pytest.mark.asyncio
@@ -286,7 +249,7 @@ class TestSandboxExecutorLazyCreation:
         osb = _make_opensandbox_module(mock_cls)
 
         with patch.dict(sys.modules, _opensandbox_sys_modules(osb)):
-            await executor.aclose()  # no sandbox yet — must not raise
+            await executor.aclose()
 
         mock_cls.create.assert_not_called()
 
@@ -314,10 +277,6 @@ class TestSandboxExecutorLayoutMounts:
 
     @pytest.mark.asyncio
     async def test_mounts_artifacts_rw_when_declared(self, tmp_path):
-        """artifacts_path is a writable extra root (like skills, but not read-only) —
-        the sandbox must actually see it, or run_command inside a shared
-        sandbox can't reach files write_file already wrote on the host.
-        """
         workspace = tmp_path / "workspace"
         skills = tmp_path / "skills"
         artifacts = tmp_path / "artifacts"
@@ -379,18 +338,22 @@ class TestSandboxExecutorLayoutMounts:
         assert sandbox.commands.run.call_args.kwargs["opts"].working_directory == "/tmp"
 
     @pytest.mark.asyncio
-    async def test_remote_compute_mode_allows_default_workspace_cwd(self, tmp_path):
+    async def test_remote_compute_mode_allows_none_cwd_and_rejects_workspace_cwd(self, tmp_path):
         workspace = tmp_path / "workspace"
         workspace.mkdir()
         cfg = SandboxConfig(
             True, "https://remote.example", None, "test", 30, shared_filesystem=False
         )
         executor = SandboxExecutor(cfg, workspace)
+        assert executor.shared_filesystem is False
         mock_cls, sandbox = _make_create_mock()
         osb = _make_opensandbox_module(mock_cls)
 
         with patch.dict(sys.modules, _opensandbox_sys_modules(osb)):
-            result = await executor.execute("python3", ["--version"], cwd=workspace)
+            with pytest.raises(SecurityError, match="compute-only"):
+                await executor.execute("python3", ["--version"], cwd=workspace)
+            mock_cls.create.assert_not_called()
+            result = await executor.execute("python3", ["--version"], cwd=None)
 
         assert result.exit_code == 0
         mock_cls.create.assert_called_once()
@@ -443,18 +406,12 @@ class TestSandboxExecutorLayoutMounts:
         )
 
 
-# ---------------------------------------------------------------------------
-# Volume names — valid DNS labels, unique per path
-# ---------------------------------------------------------------------------
-
 _DNS_LABEL = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
 _SF_WORKSPACE = "/tmp/sf-workspaces/routine-06ae18c8-48d8-73b2-8000-411c94a86dc2"
 
 
 class TestVolumeNames:
     def test_sf_routine_paths_are_valid_dns_labels(self):
-        """The 63rd char of the SF workspace path is the '/' before ``.turns``;
-        it used to survive truncation as a trailing '-' and OpenSandbox 422'd."""
         run_id = "0f1e2d3c"
         for path in (
             _SF_WORKSPACE,
@@ -504,11 +461,6 @@ class TestVolumeNames:
         assert re.fullmatch(r"a-b-[0-9a-f]{8}", _volume_name("/a//..__b", "workspace"))
 
 
-# ---------------------------------------------------------------------------
-# SandboxExecutor — SDK not installed
-# ---------------------------------------------------------------------------
-
-
 class TestSandboxExecutorSdkNotInstalled:
     @pytest.mark.asyncio
     async def test_missing_sdk_raises_runtime_error_with_install_hint(self, tmp_path):
@@ -521,7 +473,6 @@ class TestSandboxExecutorSdkNotInstalled:
         )
         executor = SandboxExecutor(cfg, tmp_path)
 
-        # Simulate opensandbox not being installed (all sub-modules also absent)
         with (
             patch.dict(
                 sys.modules,
@@ -539,11 +490,6 @@ class TestSandboxExecutorSdkNotInstalled:
         msg = str(exc_info.value)
         assert "pip install" in msg
         assert "[sandbox]" in msg
-
-
-# ---------------------------------------------------------------------------
-# SandboxExecutor — execution result mapping
-# ---------------------------------------------------------------------------
 
 
 class TestSandboxExecutorResultMapping:
@@ -574,8 +520,6 @@ class TestSandboxExecutorResultMapping:
 
     @pytest.mark.asyncio
     async def test_nonzero_exit_does_not_raise(self, tmp_path):
-        # A failed command must return a result, not raise an exception.
-        # If this regresses, any failed shell command crashes the turn.
         executor = self._executor(tmp_path)
         execution = _make_execution(exit_code=1, stderr_text="oops")
         mock_cls, _ = _make_create_mock(_mock_sandbox(execution))
@@ -590,7 +534,7 @@ class TestSandboxExecutorResultMapping:
     @pytest.mark.asyncio
     async def test_empty_stdout_list_does_not_crash(self, tmp_path):
         executor = self._executor(tmp_path)
-        execution = _make_execution(exit_code=0)  # empty stdout/stderr lists
+        execution = _make_execution(exit_code=0)
         mock_cls, _ = _make_create_mock(_mock_sandbox(execution))
         osb = _make_opensandbox_module(mock_cls)
 
@@ -602,7 +546,6 @@ class TestSandboxExecutorResultMapping:
 
     @pytest.mark.asyncio
     async def test_none_exit_code_defaults_to_zero(self, tmp_path):
-        # Defensive: same pattern as TerminalExecutor's `process.returncode or 0`.
         executor = self._executor(tmp_path)
         execution = _make_execution(exit_code=None)
         mock_cls, _ = _make_create_mock(_mock_sandbox(execution))
@@ -625,11 +568,6 @@ class TestSandboxExecutorResultMapping:
 
         assert result.stdout == "out"
         assert result.stderr == "err"
-
-
-# ---------------------------------------------------------------------------
-# SandboxExecutor — cleanup / aclose()
-# ---------------------------------------------------------------------------
 
 
 class TestSandboxExecutorCleanup:
@@ -660,8 +598,6 @@ class TestSandboxExecutorCleanup:
 
     @pytest.mark.asyncio
     async def test_aclose_is_idempotent(self, tmp_path):
-        # aclose() is called from error paths as well as normal paths.
-        # Calling it twice must not double-kill or raise.
         executor = self._executor(tmp_path)
         sandbox = _mock_sandbox()
         mock_cls, _ = _make_create_mock(sandbox)
@@ -670,14 +606,12 @@ class TestSandboxExecutorCleanup:
         with patch.dict(sys.modules, _opensandbox_sys_modules(osb)):
             await executor.execute("echo", [])
             await executor.aclose()
-            await executor.aclose()  # second call — must be a no-op
+            await executor.aclose()
 
         sandbox.kill.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_aclose_swallows_kill_exception(self, tmp_path):
-        # If kill() raises, the exception must NOT propagate.
-        # Gateway finally blocks must always complete cleanly.
         executor = self._executor(tmp_path)
         sandbox = _mock_sandbox()
         sandbox.kill = AsyncMock(side_effect=RuntimeError("container gone"))
@@ -686,14 +620,9 @@ class TestSandboxExecutorCleanup:
 
         with patch.dict(sys.modules, _opensandbox_sys_modules(osb)):
             await executor.execute("echo", [])
-            await executor.aclose()  # must not raise even though kill() failed
+            await executor.aclose()
 
         assert executor._sandbox is None
-
-
-# ---------------------------------------------------------------------------
-# SandboxExecutor — workspace mount
-# ---------------------------------------------------------------------------
 
 
 class TestSandboxExecutorWorkspaceMount:
@@ -791,9 +720,6 @@ class TestSandboxExecutorWorkspaceMount:
 
     @pytest.mark.asyncio
     async def test_relative_workspace_resolved_to_absolute(self, tmp_path, monkeypatch):
-        # Relative paths passed to the constructor must be resolved before
-        # being handed to Sandbox.create — a relative path in the container
-        # would cause all file operations to fail silently.
         monkeypatch.chdir(tmp_path)
         cfg = SandboxConfig(
             enabled=True,
@@ -815,8 +741,6 @@ class TestSandboxExecutorWorkspaceMount:
 
     @pytest.mark.asyncio
     async def test_server_url_forwarded_as_connection_config_domain(self, tmp_path):
-        # SANDBOX_SERVER_URL must reach the SDK via ConnectionConfig(domain=...).
-        # This was previously broken — server_url was stored but never forwarded.
         cfg = SandboxConfig(
             enabled=True,
             server_url="http://custom-server:9999",
@@ -831,7 +755,6 @@ class TestSandboxExecutorWorkspaceMount:
         with patch.dict(sys.modules, patches):
             await executor.execute("echo", [])
 
-        # ConnectionConfig must have been constructed with the correct domain
         osb.config.ConnectionConfig.assert_called_once()
         _, cc_kwargs = osb.config.ConnectionConfig.call_args
         assert cc_kwargs.get("domain") == "custom-server:9999"
@@ -898,9 +821,6 @@ class TestSandboxExecutorWorkspaceMount:
 
     @pytest.mark.asyncio
     async def test_cwd_forwarded_as_working_directory_in_shared_filesystem_mode(self, tmp_path):
-        # Only the remote compute-only branch (working_directory == "/tmp") was
-        # covered before; the default shared-filesystem branch that forwards a
-        # resolved cwd straight through to RunCommandOpts had zero coverage.
         subdir = tmp_path / "subdir"
         subdir.mkdir()
         cfg = SandboxConfig(
@@ -939,3 +859,49 @@ class TestSandboxExecutorWorkspaceMount:
         _, cc_kwargs = osb.config.ConnectionConfig.call_args
         assert cc_kwargs.get("api_key") is None
         assert cc_kwargs.get("use_server_proxy") is True
+
+
+@pytest.mark.asyncio
+async def test_slow_get_status_does_not_block_kill(tmp_path: Path) -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    from monkeybot.core.tools.background_jobs import JobStatus
+
+    cfg = SandboxConfig(
+        enabled=True,
+        server_url="http://localhost:8080",
+        api_key=None,
+        image="python:3.12",
+        ttl_seconds=1800,
+    )
+    executor = SandboxExecutor(cfg, tmp_path)
+    job = executor._jobs.allocate(
+        "sleep", ["60"], effective=60, hit_ceiling=False, log_dir=tmp_path
+    )
+    job.remote_id = "remote-1"
+
+    poll_started = asyncio.Event()
+    interrupted = asyncio.Event()
+
+    class _SlowDriver:
+        async def status(self, _remote_id: str) -> object:
+            poll_started.set()
+            await asyncio.sleep(30)
+            return SimpleNamespace(running=True, exit_code=None, error=None)
+
+        async def pull_logs(self, _job: object) -> None:
+            return None
+
+        async def interrupt(self, _remote_id: str) -> None:
+            interrupted.set()
+
+    await executor._jobs.adopt_remote(job, _SlowDriver(), poll_interval=60.0)
+    status_task = asyncio.create_task(executor.get_status(job.job_id))
+    await asyncio.wait_for(poll_started.wait(), timeout=2.0)
+
+    killed = await asyncio.wait_for(executor.kill(job.job_id), timeout=2.0)
+    await asyncio.wait_for(status_task, timeout=2.0)
+
+    assert interrupted.is_set()
+    assert killed.status is JobStatus.KILLED

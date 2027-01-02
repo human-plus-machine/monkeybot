@@ -1,5 +1,3 @@
-"""Tests for :class:`monkeybot.core.tools.core_tool_executor.CoreToolExecutor`."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,8 +28,6 @@ from testkit.memory import mem_sub as _mem_sub
 
 
 class _MCPWithBlob:
-    """MCP stub returning a large JSON payload with an embedded base64 field."""
-
     def __init__(self, *, blob_len: int = 1200) -> None:
         alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
         blob = (alphabet * ((blob_len // len(alphabet)) + 1))[:blob_len]
@@ -101,8 +97,6 @@ class _MCPWithBlob:
 
 
 class _RecordingMCP(_NoMCP):
-    """Records ``call_tool`` arguments including request meta."""
-
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, dict[str, object], object]] = []
 
@@ -213,10 +207,6 @@ async def test_read_file_keeps_legacy_replacement_decoding(
 
 @pytest.mark.asyncio
 async def test_read_file_with_turn_path_grant_reads_in_place(tmp_path: Path) -> None:
-    """End-to-end regression test for the reported bug: given a folder grant
-    for this turn, read_file on an absolute out-of-workspace path succeeds
-    and the file is read where it sits — nothing gets copied into the
-    workspace first."""
     workspace = tmp_path / "workspace"
     skills = workspace / "skills"
     skills.mkdir(parents=True)
@@ -242,7 +232,6 @@ async def test_read_file_with_turn_path_grant_reads_in_place(tmp_path: Path) -> 
 
     assert err is None and out is not None
     assert "PDF-BYTES" in out
-    # Nothing moved: still on the "Desktop", nothing new in the workspace.
     assert target.exists()
     assert list(workspace.iterdir()) == [skills]
 
@@ -302,9 +291,6 @@ async def test_read_file_without_grant_still_rejects_absolute_path(tmp_path: Pat
     assert out is None and err is not None
     payload = json.loads(err)
     assert payload["ok"] is False
-    # Part 2c: the hint must steer toward asking for access, never toward
-    # "rewrite this as a relative path" (which is exactly the nudge that
-    # made copying the file into the workspace look sanctioned).
     assert payload["error_kind"] == "policy"
     assert payload["details"]["code"] == "path_needs_grant"
     hint = payload["hint"].lower()
@@ -373,7 +359,6 @@ async def test_glob(tmp_path: Path) -> None:
 
 
 def test_glob_paths_matches_directories(tmp_path: Path) -> None:
-    """Checkout probes must see directories, not only files."""
     from monkeybot.core.tools.workspace_service import WorkspaceFileService
 
     root = tmp_path
@@ -390,7 +375,6 @@ def test_glob_paths_matches_directories(tmp_path: Path) -> None:
     assert wildcard["ok"] is True
     assert "repos/EPCAP/agentic-platform-monorepo" in wildcard["paths"]
 
-    # Default is files only: the directory is not listed.
     assert svc.glob_paths("EPCAP/*", root="repos")["paths"] == []
 
 
@@ -853,7 +837,6 @@ async def test_grep_python_file_cap_returns_partial_matches(
 
 @pytest.mark.asyncio
 async def test_grep_rg_ignores_file_cap(tmp_path: Path) -> None:
-    """rg already searched every candidate, so WORKSPACE_GREP_MAX_FILES does not apply."""
     import shutil
 
     from monkeybot.core.tools.workspace_service import WorkspaceFileService, WorkspaceSettings
@@ -880,7 +863,6 @@ async def test_grep_rg_ignores_file_cap(tmp_path: Path) -> None:
 async def test_grep_rg_counts_files_from_listing_when_summary_undercounts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A summary that only counts matching files must not hide the files rg listed."""
     import json
     from types import SimpleNamespace
 
@@ -935,7 +917,6 @@ async def test_grep_rg_counts_files_from_listing_when_summary_undercounts(
         "monkeybot.core.tools.workspace_service._spawn_rg",
         fake_run,
     )
-    # Avoid accidental Python fallback if the fake run is mishandled.
     monkeypatch.setattr(
         WorkspaceFileService,
         "_grep_python",
@@ -1054,7 +1035,6 @@ async def test_grep_skipped_oversized_incomplete_with_rg(tmp_path: Path) -> None
 async def test_grep_rg_timeout_is_incomplete_no_python_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """rg TimeoutExpired must not fall through to unbounded Python walk."""
     import shutil
     import subprocess
 
@@ -1168,7 +1148,6 @@ async def test_grep_rg_and_python_parity(tmp_path: Path, monkeypatch: pytest.Mon
 
 
 async def test_grep_path_glob_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Path-style file_glob must match the same files with and without rg."""
     import shutil
 
     from monkeybot.core.tools.workspace_service import WorkspaceFileService, WorkspaceSettings
@@ -1190,7 +1169,6 @@ async def test_grep_path_glob_parity(tmp_path: Path, monkeypatch: pytest.MonkeyP
     def _paths(result: dict) -> set[str]:
         return {m["path"] for m in result["matches"]}
 
-    # Python-only: path globs and basename globs.
     monkeypatch.setattr("monkeybot.core.tools.workspace_service.shutil.which", lambda _name: None)
     assert _paths(svc.grep("PATH_GLOB_HIT", file_glob="src/**/*.py")) == {
         "src/nested/deep.py",
@@ -1253,14 +1231,12 @@ def test_clip_grep_match_line_missing_start_is_prefix() -> None:
 
 
 def test_utf8_byte_offsets_to_char_offsets_for_rg() -> None:
-    """rg submatches are UTF-8 byte offsets; clipping must use character indices."""
     from monkeybot.core.tools.workspace_service import (
         _clip_grep_match_line,
         _utf8_byte_offsets_to_char_offsets,
     )
 
     needle = "NEEDLE"
-    # ``ä`` is 2 UTF-8 bytes; enough multibyte prefix that byte≠char indices diverge.
     prefix = "ä" * 1500
     suffix = "x" * 1500
     line = prefix + needle + suffix
@@ -1272,7 +1248,6 @@ def test_utf8_byte_offsets_to_char_offsets_for_rg() -> None:
     assert char_start == len(prefix)
     assert char_end == len(prefix) + len(needle)
 
-    # Using raw byte offsets as char indices would miss the needle in the window.
     wrong = _clip_grep_match_line(line, byte_start, byte_end, max_chars=200)
     assert needle not in wrong
 
@@ -1283,7 +1258,6 @@ def test_utf8_byte_offsets_to_char_offsets_for_rg() -> None:
 def test_grep_long_line_preview_contains_needle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Mid-line needles past the 2000-char prefix must appear in match text."""
     import shutil
 
     from monkeybot.core.tools.workspace_service import WorkspaceFileService, WorkspaceSettings
@@ -1355,7 +1329,6 @@ async def test_apply_patch_tool(tmp_path: Path) -> None:
     assert (root / "old.txt").read_text(encoding="utf-8") == "new\n"
     assert not (root / "gone.txt").exists()
 
-    # Fail-closed: bad hunk must not create partial files.
     bad = """*** Begin Patch
 *** Add File: should_not_exist.txt
 +x
@@ -1377,7 +1350,6 @@ async def test_apply_patch_tool(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_apply_patch_snapshot_keeps_workspace_write_fault(tmp_path: Path) -> None:
-    """A per-call root snapshot still uses write/delete behavior on the executor workspace."""
     root = tmp_path
     skills = tmp_path / "skills"
     skills.mkdir()
@@ -1459,7 +1431,6 @@ async def test_write_file_turn_grant_uses_call_snapshot_roots(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_list_skills_echoes_context_skill_refs(tmp_path: Path) -> None:
-    """``list_skills`` returns whatever is already on ``TurnContext.skills`` (no disk read)."""
     root = tmp_path
     mem = tmp_path / "mem"
     mem.mkdir()
@@ -1485,7 +1456,6 @@ async def test_list_skills_echoes_context_skill_refs(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_list_skills_hides_disable_model_invocation_unless_invoked(tmp_path: Path) -> None:
-    """``list_skills`` omits manual-only skills unless explicitly invoked via ``/slug``."""
     root = tmp_path
     mem = tmp_path / "mem"
     mem.mkdir()
@@ -1501,7 +1471,6 @@ async def test_list_skills_hides_disable_model_invocation_unless_invoked(tmp_pat
     deploy = SkillRef(name="deploy", description="Deploy prod", disable_model_invocation=True)
     release = SkillRef(name="release", description="Cut release", disable_model_invocation=True)
 
-    # Normal turn (and subagents): disabled skills are omitted.
     out, err = unwrap_tool_execution_result(
         await ex.execute(
             call=ToolCall(call_id="1", name="list_skills", args={}),
@@ -1512,7 +1481,6 @@ async def test_list_skills_hides_disable_model_invocation_unless_invoked(tmp_pat
     payload = json.loads(out)
     assert payload["skills"] == [{"name": "browser", "description": "Browse web"}]
 
-    # Explicit `/deploy` turn: invoked skill is included, other disabled skills remain hidden.
     invoked_ctx = dataclasses.replace(
         _ctx(skills=[normal, deploy, release]),
         invoked_skill=deploy,
@@ -1533,7 +1501,6 @@ async def test_list_skills_hides_disable_model_invocation_unless_invoked(tmp_pat
 
 @pytest.mark.asyncio
 async def test_list_skills_returns_descriptions_from_discovered_skill_md(tmp_path: Path) -> None:
-    """End-to-end: SKILL.md frontmatter description must surface in list_skills JSON."""
     root = tmp_path
     mem = tmp_path / "mem"
     mem.mkdir()
@@ -1578,7 +1545,6 @@ async def test_list_skills_returns_descriptions_from_discovered_skill_md(tmp_pat
 
 
 def _sibling_skills_agent(tmp_path: Path, *, link: bool) -> tuple[Path, Path]:
-    """``workspace/`` and ``skills/`` as siblings, optionally with ``workspace/skills -> ../skills``."""
     agent = tmp_path / "agent"
     ws = agent / "workspace"
     ws.mkdir(parents=True)
@@ -1779,7 +1745,6 @@ async def test_run_command_drops_mempalace_capability_when_memory_unavailable(
 async def test_disabled_memory_is_unreachable_through_launchers(
     tmp_path: Path, call_id: str, argv_template: list[str]
 ) -> None:
-    """Shells and interpreters can build any path, so the palace must be hidden."""
     workspace = tmp_path / "workspace"
     skills = workspace / "skills"
     skills.mkdir(parents=True)
@@ -1816,7 +1781,6 @@ async def test_disabled_memory_is_unreachable_through_launchers(
 async def test_disabled_memory_hides_faas_palace_under_temp_root(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Serverless deployments put the palace in /tmp, which is not a safe zone."""
     workspace = tmp_path / "workspace"
     skills = workspace / "skills"
     skills.mkdir(parents=True)
@@ -2031,9 +1995,6 @@ async def test_direct_mempalace_gets_no_toolchain_cache_env(
         )
     )
     assert err is None and out is not None
-    # The tool-cache is workspace-writable, and in Docker sandbox mode the
-    # container can write it while mempalace runs on the host: a uv-bin entry
-    # on PATH would let a planted `mempalace` script win `shutil.which`.
     assert set(seen[0]) == {"MEMPALACE_PALACE_PATH", "MEMPALACE_BACKEND"}
 
 
@@ -2150,7 +2111,6 @@ async def test_run_command_points_toolchain_caches_at_the_granted_directory(
     assert env["PLAYWRIGHT_BROWSERS_PATH"] == str(cache / "playwright")
     assert env["MPLCONFIGDIR"] == str(cache / "matplotlib")
     assert env["XDG_CACHE_HOME"] == str(cache / "xdg")
-    # uv tool binaries resolve after the interpreter's own bin dir.
     path_parts = env["PATH"].split(os.pathsep)
     assert path_parts[-1] == str(cache / "uv-bin")
     assert path_parts[0] == str(Path(sys.executable).resolve().parent)
@@ -2176,8 +2136,6 @@ async def test_run_command_leaves_caches_alone_when_the_jail_fails_open(
         return ExecutionResult(stdout="ok", stderr="", exit_code=0)
 
     monkeypatch.setattr(TerminalExecutor, "execute", fake_execute)
-    # No jail mechanism: commands run unwrapped and ~/.cache is reachable,
-    # so redirecting would only throw away warm caches.
     monkeypatch.setattr(
         "monkeybot.core.tools.core_tool_executor.isolation_support",
         lambda: IsolationSupport("none", "no sandbox-exec"),
@@ -2212,9 +2170,6 @@ async def test_run_command_leaves_caches_alone_when_the_jail_fails_open(
     [
         (["bash", "-c", "echo shell-ok"], "shell-ok"),
         (["python", "-c", "print('python-ok')"], "python-ok"),
-        # git needs its own ~/.gitconfig even for --version; the workspace
-        # jail carves out that one file by name (fs_isolation.py
-        # _HOME_DOTFILE_READ_EXCEPTIONS) precisely so this keeps working.
         (["git", "--version"], "git version"),
         (["uv", "--version"], "uv "),
     ],
@@ -2256,14 +2211,6 @@ async def test_run_command_launchers_remain_available_without_memory(
 )
 @pytest.mark.asyncio
 async def test_run_command_gh_needs_its_own_credential_file_under_the_jail(tmp_path: Path) -> None:
-    """Intentional, not a bug: `gh` reads its own auth config
-    (`~/.config/gh/hosts.yml`, which can hold a plaintext OAuth token on
-    setups that don't use the keychain) unconditionally on startup. The
-    workspace jail denies $HOME by default and does not carve this out —
-    unlike `~/.gitconfig` (name/email/aliases only), `gh`'s config is
-    credential-adjacent, matching the denylist philosophy already
-    established in `computer/safety.py`. `gh` failing here is the jail
-    working as designed, not a regression to fix."""
     skills = tmp_path / "skills"
     skills.mkdir()
     ex = CoreToolExecutor(
@@ -2325,7 +2272,6 @@ async def test_run_command_blocked_command_returns_policy_envelope(
 async def test_run_command_uv_allowed_by_binary_allowlist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``uv`` is on the binary allowlist; install subcommands are blocked by deny_patterns in the loop inspector."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data" / "memory").mkdir(parents=True)
     mem = tmp_path / "data" / "memory"
@@ -2357,8 +2303,6 @@ async def test_run_command_uv_allowed_by_binary_allowlist(
 async def test_run_command_turn_grant_allows_unlisted_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A binary approved this turn (``ctx.turn_command_grants``) bypasses the
-    static allowlist for this call, without needing a durable grant."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data" / "memory").mkdir(parents=True)
     mem = tmp_path / "data" / "memory"
@@ -2387,8 +2331,6 @@ async def test_run_command_turn_grant_allows_unlisted_binary(
 async def test_run_command_durable_grant_allows_unlisted_binary(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A binary durably granted via ``grants.json`` bypasses the static
-    allowlist without any per-turn state."""
     from monkeybot.core.tools.grant_store import add_command_grant
 
     monkeypatch.chdir(tmp_path)
@@ -2420,8 +2362,6 @@ async def test_run_command_durable_grant_allows_unlisted_binary(
 async def test_run_command_no_grant_still_blocked(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Sanity check for the two tests above: with neither a turn grant nor a
-    durable grant, the same unlisted binary is still blocked."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data" / "memory").mkdir(parents=True)
     mem = tmp_path / "data" / "memory"
@@ -2631,7 +2571,6 @@ async def test_run_command_file_not_found_envelope_includes_argv(
 async def test_run_command_timeout_hint_rejects_timeout_bump_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Timeout guidance must not push 'raise timeout and retry the same argv'."""
     from unittest.mock import AsyncMock, MagicMock
 
     from monkeybot.core.tools.terminal import CommandTimeoutError
@@ -2690,7 +2629,6 @@ async def test_run_command_timeout_hint_rejects_timeout_bump_retry(
     assert details["stdout_chars"] > 0
     assert details["stderr_chars"] > 0
     assert "test_epsilon_test" in details["partial_output_tail"]
-    # Full streams live on disk — not dumped as the error body.
     spill_body = (tmp_path / spill_rel).read_text(encoding="utf-8")
     assert "test_epsilon_test" in spill_body
     assert "still migrating" in spill_body
@@ -2701,7 +2639,6 @@ async def test_run_command_timeout_hint_rejects_timeout_bump_retry(
 async def test_run_command_timeout_spills_partial_output_from_real_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """End-to-end: killed process output is spilled; envelope points at the path."""
     monkeypatch.chdir(tmp_path)
     mem = tmp_path / "mem"
     mem.mkdir()
@@ -2737,7 +2674,6 @@ async def test_run_command_timeout_spills_partial_output_from_real_terminal(
     spill_text = (tmp_path / spill_rel).read_text(encoding="utf-8")
     assert "before-hang" in spill_text
     assert "before-hang" in payload["details"].get("partial_output_tail", "")
-    # Envelope itself stays small — no multi-MB dump of streams at top level.
     assert "before-hang" not in payload["message"]
     assert len(json.dumps(payload)) < 8_000
 
@@ -2746,7 +2682,6 @@ async def test_run_command_timeout_spills_partial_output_from_real_terminal(
 async def test_run_command_large_output_keeps_exit_code_and_tail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Big streams must not hide exit_code/stderr/tail behind a raw-JSON prefix."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "mem").mkdir()
     (tmp_path / "skills").mkdir()
@@ -2772,7 +2707,7 @@ async def test_run_command_large_output_keeps_exit_code_and_tail(
         )
     )
     assert err is None and out is not None
-    payload = json.loads(out)  # must stay valid JSON, not a truncated prefix
+    payload = json.loads(out)
     assert payload["ok"] is False
     assert payload["exit_code"] == 3
     assert "1 failed, 4 passed" in payload["stdout_tail"]
@@ -2789,7 +2724,6 @@ async def test_run_command_large_output_keeps_exit_code_and_tail(
 async def test_run_command_allows_workspace_relative_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``pytest ./tests`` style argv: ``./`` and workspace-absolute paths are the agent's tree."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "mem").mkdir()
     (tmp_path / "skills").mkdir()
@@ -3294,7 +3228,6 @@ async def test_list_skills_spills_large_json(tmp_path: Path) -> None:
     )
     assert err is None and out is not None
     assert "Spill inventory" in out
-    # Soft spill inlines a body prefix; preview is omitted when body is present.
     assert "Preview:" not in out
     spill = root / ".monkeybot" / "spill" / "t" / "c-spill.txt"
     assert spill.is_file()
@@ -3409,13 +3342,12 @@ async def test_read_file_preserves_embedded_base64_blob(tmp_path: Path) -> None:
 async def test_spill_writes_raw_payload_before_sanitize(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    del monkeypatch  # env sizing knobs are retired; threshold is window-derived
+    del monkeypatch
     root = tmp_path
     mem = tmp_path / "mem"
     mem.mkdir()
     skills = tmp_path / "skills"
     skills.mkdir()
-    # Payload must exceed window-derived spill_threshold (~16k at 200k window).
     mcp = _MCPWithBlob(blob_len=20_000)
     ex = CoreToolExecutor(workspace_root=root, memory=_mem_sub(mem), skills_path=skills, mcp=mcp)
     out, err = unwrap_tool_execution_result(
@@ -3432,7 +3364,6 @@ async def test_spill_writes_raw_payload_before_sanitize(
     parsed = json.loads(raw)
     assert len(parsed["data"]) == 20_000
     assert "omitted" not in parsed["data"]
-    # History is sanitized; raw base64 must not survive in the inline body.
     assert "omitted" in out
     assert parsed["data"][:80] not in out
 
@@ -3441,7 +3372,6 @@ async def test_spill_writes_raw_payload_before_sanitize(
 async def test_mcp_tool_call_carries_thread_id_from_turn_context(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Prefixed MCP tools pass ``_meta.monkeybot.thread_id`` from ``TurnContext``."""
     monkeypatch.setenv("MONKEYBOT_RUN_ID", "run-xyz")
     mcp = _RecordingMCP()
     mem = tmp_path / "mem"
@@ -3494,12 +3424,6 @@ async def test_read_file_non_spill_uses_workspace_defaults(tmp_path: Path) -> No
     assert payload["end_line"] - payload["start_line"] + 1 <= 2000
 
 
-# Removed in story-3-providers-and-snapshots: helper deleted
-
-# ---------------------------------------------------------------------------
-# Sandbox executor selection and aclose() lifecycle
-# ---------------------------------------------------------------------------
-
 from types import ModuleType
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -3536,7 +3460,6 @@ def _make_mock_sandbox_cls():
 
 
 def _make_opensandbox_module(mock_cls):
-    """Build a minimal opensandbox mock that satisfies all _ensure_sandbox imports."""
     mod = MagicMock()
     mod.Sandbox = mock_cls
     mod.config = MagicMock()
@@ -3591,8 +3514,6 @@ def _osb_patches(mock_cls):
 
 
 class TestCoreToolExecutorSandboxSelection:
-    """Verify that the correct executor type is chosen at init time."""
-
     def test_default_no_env_uses_terminal_executor(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SANDBOX_ENABLED", raising=False)
         ex = _make_executor(tmp_path)
@@ -3638,7 +3559,6 @@ class TestCoreToolExecutorSandboxSelection:
         reset_runtime_env_state_for_tests()
 
     def test_explicit_terminal_injection_bypasses_sandbox_env(self, tmp_path, monkeypatch):
-        # Tests that inject a terminal= override must still work regardless of env.
         monkeypatch.setenv("SANDBOX_ENABLED", "true")
         injected = TerminalExecutor()
         mem = tmp_path / "mem"
@@ -3654,12 +3574,10 @@ class TestCoreToolExecutorSandboxSelection:
         )
         assert isinstance(ex._terminal, TerminalExecutor)
         assert ex._host_terminal is None
-        # Memory is enabled here, so the injected policy is carried over intact.
         assert ex._terminal.allowed_commands == injected.allowed_commands
         assert ex._terminal.hidden_paths == ()
 
     def test_injected_terminal_is_bound_by_memory_off_policy(self, tmp_path):
-        """A library caller's executor must not keep palace access we revoked."""
         injected = TerminalExecutor()
         skills = tmp_path / "skills"
         skills.mkdir()
@@ -3672,7 +3590,7 @@ class TestCoreToolExecutorSandboxSelection:
             terminal=injected,
         )
 
-        assert "../memory" in injected.allowed_path_prefixes  # caller's object untouched
+        assert "../memory" in injected.allowed_path_prefixes
         assert "mempalace" in injected.allowed_commands
         assert not any(
             prefix.startswith("../memory") for prefix in ex._terminal.allowed_path_prefixes
@@ -3681,7 +3599,6 @@ class TestCoreToolExecutorSandboxSelection:
         assert ex._terminal.hidden_paths
 
     def test_injected_terminal_preserves_caller_path_policy(self, tmp_path):
-        """Injected executors keep the caller's path allowlist (no skills widening)."""
         injected = TerminalExecutor(allowed_path_prefixes=["."])
         skills = tmp_path / "skills"
         skills.mkdir()
@@ -3701,7 +3618,6 @@ class TestCoreToolExecutorSandboxSelection:
         assert ex._terminal.allowed_path_prefixes == injected.allowed_path_prefixes
 
     def test_injected_terminal_preserves_caller_hidden_paths_when_memory_on(self, tmp_path):
-        """Memory-on must pass None into restricted(), not () which would clear."""
         extra = tmp_path / "extra-hidden"
         extra.mkdir()
         injected = TerminalExecutor(hidden_paths=[extra])
@@ -3721,7 +3637,6 @@ class TestCoreToolExecutorSandboxSelection:
         assert ex._terminal.hidden_paths == (extra,)
 
     def test_injected_sandbox_gets_host_terminal_for_memory(self, tmp_path, monkeypatch):
-        """Injected sandboxes need a host terminal; the palace is never mounted."""
         monkeypatch.delenv("SANDBOX_ENABLED", raising=False)
         mem = tmp_path / "mem"
         mem.mkdir()
@@ -3742,13 +3657,11 @@ class TestCoreToolExecutorSandboxSelection:
 
 
 class TestCoreToolExecutorAclose:
-    """Verify aclose() lifecycle — no-op for TerminalExecutor, cleanup for SandboxExecutor."""
-
     @pytest.mark.asyncio
     async def test_aclose_with_terminal_executor_is_noop(self, tmp_path, monkeypatch):
         monkeypatch.delenv("SANDBOX_ENABLED", raising=False)
         ex = _make_executor(tmp_path)
-        await ex.aclose()  # must not raise
+        await ex.aclose()
 
     @pytest.mark.asyncio
     async def test_aclose_with_sandbox_executor_calls_sandbox_aclose(self, tmp_path, monkeypatch):
@@ -3758,7 +3671,6 @@ class TestCoreToolExecutorAclose:
 
         with patch.dict(sys.modules, patches):
             ex = _make_executor(tmp_path)
-            # Trigger sandbox creation by running a command
             await ex.execute(
                 call=ToolCall(
                     call_id="1",
@@ -3788,14 +3700,12 @@ class TestCoreToolExecutorAclose:
                 ctx=_ctx(),
             )
             await ex.aclose()
-            await ex.aclose()  # second call — must be a no-op
+            await ex.aclose()
 
         sandbox.kill.assert_called_once()
 
 
 class TestCoreToolExecutorRunCommandWithSandbox:
-    """Verify run_command tool behaviour when sandbox executor is active."""
-
     @pytest.mark.asyncio
     async def test_sandbox_run_command_success_returns_ok_true(self, tmp_path, monkeypatch):
         monkeypatch.setenv("SANDBOX_ENABLED", "true")
@@ -3833,12 +3743,9 @@ class TestCoreToolExecutorRunCommandWithSandbox:
 
     @pytest.mark.asyncio
     async def test_sandbox_blocked_command_returns_error_envelope(self, tmp_path, monkeypatch):
-        # A blocked command must return a tool error envelope, NOT raise an
-        # uncaught exception into the loop. Regression guard for the security
-        # error -> error envelope path.
         monkeypatch.setenv("SANDBOX_ENABLED", "true")
         mock_cls = MagicMock()
-        mock_cls.create = AsyncMock()  # should never be called
+        mock_cls.create = AsyncMock()
         _, patches = _osb_patches(mock_cls)
 
         with patch.dict(sys.modules, patches):
@@ -3854,12 +3761,84 @@ class TestCoreToolExecutorRunCommandWithSandbox:
                 )
             )
 
-        # Must be an error envelope, not a successful result
         assert out is None
         assert err is not None
         payload = json.loads(err)
         assert payload.get("ok") is False or "error" in payload or "denied" in str(payload).lower()
         mock_cls.create.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_compute_only_sandbox_receives_cwd_none_when_omitted(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("SANDBOX_ENABLED", "true")
+        monkeypatch.setenv("SANDBOX_SHARED_FILESYSTEM", "false")
+        mock_cls, sandbox = _make_mock_sandbox_cls()
+        _, patches = _osb_patches(mock_cls)
+
+        with patch.dict(sys.modules, patches):
+            ex = _make_executor(tmp_path)
+            assert isinstance(ex._terminal, SandboxExecutor)
+            assert ex._terminal.shared_filesystem is False
+            recorded_cwds: list[Path | str | None] = []
+            orig_execute = ex._terminal.execute
+
+            async def _spy_execute(*args, **kwargs):
+                recorded_cwds.append(kwargs.get("cwd"))
+                return await orig_execute(*args, **kwargs)
+
+            monkeypatch.setattr(ex._terminal, "execute", _spy_execute)
+
+            out, err = unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(
+                        call_id="1",
+                        name="run_command",
+                        args={"argv": ["python3", "--version"]},
+                    ),
+                    ctx=_ctx(),
+                )
+            )
+            assert err is None
+            assert json.loads(out)["ok"] is True
+
+            out_blank, err_blank = unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(
+                        call_id="2",
+                        name="run_command",
+                        args={"argv": ["python3", "--version"], "cwd": "   "},
+                    ),
+                    ctx=_ctx(),
+                )
+            )
+            assert err_blank is None
+            assert json.loads(out_blank)["ok"] is True
+
+            out_explicit, err_explicit = unwrap_tool_execution_result(
+                await ex.execute(
+                    call=ToolCall(
+                        call_id="3",
+                        name="run_command",
+                        args={"argv": ["python3", "--version"], "cwd": "."},
+                    ),
+                    ctx=_ctx(),
+                )
+            )
+            assert out_explicit is None
+            assert err_explicit is not None
+            assert "compute-only" in json.loads(err_explicit)["message"]
+
+        assert recorded_cwds == [None, None, tmp_path.resolve()]
+        assert sandbox.commands.run.call_args.kwargs["opts"].working_directory == "/tmp"
+
+
+def test_task_background_does_not_alias_context() -> None:
+    from monkeybot.core.tools.core_tool_executor import _task_background_and_context
+
+    assert _task_background_and_context({"background": "some context"}) == (False, "")
+    assert _task_background_and_context({"background": True, "context": "real ctx"}) == (
+        True,
+        "real ctx",
+    )
 
 
 @pytest.mark.asyncio
@@ -3974,7 +3953,6 @@ async def test_load_file_from_path_returns_image_block(tmp_path: Path) -> None:
 
     img_dir = tmp_path / "generated-media" / "images"
     img_dir.mkdir(parents=True)
-    # minimal valid PNG for mime sniff
     png = (
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
         b"\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc"
@@ -4183,7 +4161,11 @@ async def test_load_file_from_attachment_id_unknown_id_errors(tmp_path: Path) ->
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "att_missing" in result.error
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "validation"
+    assert "att_missing" in payload["message"]
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4194,7 +4176,11 @@ async def test_load_file_attachment_id_without_store_errors(tmp_path: Path) -> N
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "not enabled" in result.error.lower()
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "policy"
+    assert "not enabled" in payload["message"].lower()
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4209,7 +4195,11 @@ async def test_load_file_rejects_both_attachment_id_and_path(tmp_path: Path) -> 
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "not both" in result.error.lower()
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "validation"
+    assert "not both" in payload["message"].lower()
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4220,7 +4210,11 @@ async def test_load_file_requires_attachment_id_or_path(tmp_path: Path) -> None:
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "requires" in result.error.lower()
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "validation"
+    assert "requires" in payload["message"].lower()
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4371,7 +4365,12 @@ async def test_enable_mcp_unknown_server_errors(tmp_path: Path) -> None:
         ctx=_ctx(),
     )
     assert result.error is not None
-    assert "Unknown MCP server" in result.error
+    payload = json.loads(result.error)
+    assert payload["ok"] is False
+    assert payload["error_kind"] == "runtime"
+    assert "Unknown MCP server" in payload["message"]
+    assert payload["details"]["server"] == "missing"
+    assert payload["hint"]
 
 
 @pytest.mark.asyncio
@@ -4466,7 +4465,6 @@ async def test_enable_and_disable_loops_toggle_advertisement(tmp_path: Path) -> 
     assert ex.loops_advertised is True
     assert registry.advertised is True
 
-    # Same registry shared across a fresh executor (next user turn).
     ex2 = CoreToolExecutor(
         workspace_root=tmp_path,
         memory=_mem_sub(tmp_path / "mem"),
@@ -4488,6 +4486,32 @@ async def test_enable_and_disable_loops_toggle_advertisement(tmp_path: Path) -> 
     assert dbody["tools_dropped"] == len(body["tools"])
     assert ex2.loops_advertised is False
     assert registry.advertised is False
+
+
+@pytest.mark.asyncio
+async def test_loops_tool_registry_persists_per_session_flags() -> None:
+    class _MemFlags:
+        def __init__(self) -> None:
+            self.data: dict[tuple[str, str], bool] = {}
+
+        async def get_flag(self, session_id: str, key: str) -> bool:
+            return self.data.get((session_id, key), False)
+
+        async def set_flag(self, session_id: str, key: str, value: bool) -> None:
+            self.data[(session_id, key)] = value
+
+        async def delete_session(self, session_id: str) -> None:
+            self.data = {k: v for k, v in self.data.items() if k[0] != session_id}
+
+    store = _MemFlags()
+    r1 = LoopsToolRegistry()
+    r1.bind_store(store)
+    await r1.set_advertised("s-a", True)
+
+    r2 = LoopsToolRegistry()
+    r2.bind_store(store)
+    assert await r2.is_advertised("s-a") is True
+    assert await r2.is_advertised("s-b") is False
 
 
 class _ResourcesMCP(_NoMCP):
@@ -4651,8 +4675,6 @@ async def test_get_mcp_prompt_requires_server_and_prompt(tmp_path: Path) -> None
 
 
 class _ResourcesMCPNotConnected(_NoMCP):
-    """MCP stub whose resource/prompt calls fail: server unknown or missing capability."""
-
     async def list_resources(self, server_name: str | None = None):
         raise MCPServerNotConnectedError(server_name or "docs")
 
@@ -4730,12 +4752,7 @@ async def test_mcp_resource_and_prompt_tools_not_found_paths(tmp_path: Path) -> 
     assert "does not advertise prompts capability" in got.error
 
 
-# --- Story 2: subagent progress publishing ---------------------------------
-
-
 class _FakeEventPublisher:
-    """Captures publish_event calls for task-tool SSE tests."""
-
     def __init__(self, *, fail: bool = False) -> None:
         self.events: list[object] = []
         self.fail = fail
@@ -5242,7 +5259,6 @@ async def test_task_background_returns_linkage_fields(
 async def test_task_tool_publishes_completed_when_payload_build_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """SubagentCompleted must still fire if finalize/payload assembly raises."""
     from monkeybot.core.runtime.events import (
         AssistantDelta,
         SubagentCompleted,
@@ -5332,7 +5348,6 @@ async def test_task_tool_publishes_completed_when_payload_build_fails(
 
 
 def _fake_spawn_emitting(events: list[object]):
-    """Build a ``spawn_subagent`` stand-in that replays ``events`` from a child."""
 
     async def fake_spawn(
         script: str,
@@ -5404,7 +5419,6 @@ async def _run_task_tool(
             ctx=_ctx(event_publisher=_FakeEventPublisher()),
         )
     )
-    # Rejected input comes back on the error channel; the caller asserts on it.
     body = out if out is not None else err
     assert body is not None
     return json.loads(body)
@@ -5428,17 +5442,38 @@ async def test_task_exit_reason_is_completed_on_a_clean_child_run(
 async def test_task_exit_reason_distinguishes_max_turns_from_a_generic_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from monkeybot.core.runtime.events import Error
+    from monkeybot.core.runtime.events import (
+        ERROR_CODE_MAX_TURNS,
+        ERROR_CODE_SUBAGENT_CRASHED,
+        Error,
+    )
     from monkeybot.core.runtime.turn_loop import MAX_TURNS_ERROR
 
     max_turns = await _run_task_tool(
         tmp_path,
         monkeypatch,
-        child_events=[Error(request_id="r", error=MAX_TURNS_ERROR)],
+        child_events=[
+            Error(request_id="r", error=MAX_TURNS_ERROR, error_code=ERROR_CODE_MAX_TURNS)
+        ],
         args={"task": "do the thing"},
     )
     assert max_turns["ok"] is False
     assert max_turns["exit_reason"] == "max_turns"
+
+    crashed = await _run_task_tool(
+        tmp_path,
+        monkeypatch,
+        child_events=[
+            Error(
+                request_id="r",
+                error="subagent process exited with code 137",
+                error_code=ERROR_CODE_SUBAGENT_CRASHED,
+            )
+        ],
+        args={"task": "do the thing"},
+    )
+    assert crashed["ok"] is False
+    assert crashed["exit_reason"] == "crashed"
 
     other = await _run_task_tool(
         tmp_path,
@@ -5461,7 +5496,6 @@ async def test_task_reports_artifact_existence_only_when_the_caller_names_files(
         child_events=_clean_child_events(),
         args={"task": "write the doc"},
     )
-    # No expectation declared -> the harness must not claim to know.
     assert unasked["artifact_exists"] is None
     assert unasked["artifacts"] == []
 
@@ -5498,9 +5532,6 @@ async def test_task_rejects_expect_files_that_escape_the_workspace(
     )
     assert payload["ok"] is False
     assert payload["error_kind"] == "validation"
-
-
-# --- Credential broker phase 5.3: tool-argument egress scan ---------------
 
 
 class _MarkerToolArgScanner:
@@ -5579,7 +5610,6 @@ async def test_write_file_args_containing_secret_never_touch_disk(
 async def test_read_file_is_not_egress_scanned(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A tool outside the scanned set is untouched, even with the marker in its args."""
     ex = _executor_for_egress_tests(tmp_path, monkeypatch)
     (tmp_path / _MarkerToolArgScanner.MARKER).write_text("hi", encoding="utf-8")
     ctx = _ctx()
@@ -5597,8 +5627,6 @@ async def test_read_file_is_not_egress_scanned(
 
 
 class _MCPWithBrowserGoto(_MCPWithBlob):
-    """Also maps browser__browser_goto, to test the bare-name-after-prefix check."""
-
     def split_prefixed_tool(self, prefixed_name: str) -> tuple[str, str] | None:
         if prefixed_name == "browser__browser_goto":
             return ("browser", "browser_goto")
@@ -5609,7 +5637,6 @@ class _MCPWithBrowserGoto(_MCPWithBlob):
 async def test_egress_scan_recognizes_prefixed_browser_goto(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """browser_goto reached via an MCP server prefix (browser__browser_goto) is still scanned."""
     from monkeybot.core.tools import core_tool_executor
 
     monkeypatch.setattr(core_tool_executor, "get_scanner", lambda: _MarkerToolArgScanner())
@@ -5634,7 +5661,6 @@ async def test_egress_scan_recognizes_prefixed_browser_goto(
     assert result.error is not None
     assert "credential_egress_blocked" in result.error
 
-    # A read-only browser tool on the same server is untouched.
     clean = await ex.execute(
         call=ToolCall(call_id="2", name="srv__capture", args={"url": "https://example.com"}),
         ctx=ctx,
@@ -5646,7 +5672,6 @@ async def test_egress_scan_recognizes_prefixed_browser_goto(
 async def test_egress_scan_exempts_read_only_browser_tools(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A read-only browser tool (no exfil path via its own args) is never scanned."""
     ex = _executor_for_egress_tests(tmp_path, monkeypatch)
     ctx = _ctx()
 
@@ -5659,9 +5684,6 @@ async def test_egress_scan_exempts_read_only_browser_tools(
         ctx=ctx,
     )
     assert result.error is None or "credential_egress_blocked" not in (result.error or "")
-
-
-# --- Phase 2: edit ergonomics, list_dir, grep modes, read-before-write ledger ---
 
 
 async def _call(ex: CoreToolExecutor, name: str, args: dict, call_id: str = "c") -> tuple:
@@ -5708,9 +5730,9 @@ async def test_replace_in_file_returns_line_and_numbered_snippet(tmp_path: Path)
     payload = json.loads(out)
     assert payload["line"] == 10
     rows = payload["snippet"].splitlines()
-    assert rows[0] == "     7|line7"  # three lines of leading context
+    assert rows[0] == "     7|line7"
     assert "    10|ten" in rows and "    11|TEN" in rows
-    assert rows[-1] == "    14|line13"  # three lines after the two replaced ones
+    assert rows[-1] == "    14|line13"
 
 
 @pytest.mark.asyncio
@@ -5736,7 +5758,6 @@ async def test_list_dir_lists_names_and_flags_truncation(tmp_path: Path) -> None
     mem.mkdir(exist_ok=True)
     skills = tmp_path / "skills"
     skills.mkdir(exist_ok=True)
-    # mem/ and skills/ stay outside the workspace so they do not show up in the listing
     ex = CoreToolExecutor(workspace_root=ws, memory=_mem_sub(mem), skills_path=skills, mcp=_NoMCP())
     out, err = await _call(ex, "list_dir", {})
     assert err is None and out is not None
@@ -5769,7 +5790,6 @@ async def test_read_before_write_blocks_blind_edits_then_allows_after_read(tmp_p
     await _call(ex, "read_file", {"path": "f.txt"})
     out, err = await _call(ex, "replace_in_file", edit)
     assert err is None and out is not None
-    # The agent's own edit keeps the file "seen": a second edit needs no re-read.
     out, err = await _call(
         ex, "replace_in_file", {"path": "f.txt", "old_string": "beta", "new_string": "BETA"}
     )
@@ -5803,7 +5823,7 @@ async def test_new_files_are_free_but_overwriting_unread_files_is_not(tmp_path: 
     out, err = await _call(ex, "write_file", {"path": "new.txt", "content": "v1\n"})
     assert err is None, err
     out, err = await _call(ex, "write_file", {"path": "new.txt", "content": "v2\n"})
-    assert err is None, err  # the agent authored v1, so it may overwrite it
+    assert err is None, err
     (ws / "old.txt").write_text("pre-existing\n", encoding="utf-8")
     out, err = await _call(ex, "write_file", {"path": "old.txt", "content": "clobbered\n"})
     assert out is None and json.loads(err)["details"]["code"] == "read_before_write"
@@ -5827,7 +5847,7 @@ async def test_apply_patch_update_and_delete_require_prior_read(tmp_path: Path) 
     assert (ws / "b.txt").exists()
 
     out, err = await _call(ex, "apply_patch", {"patch_text": add})
-    assert err is None, err  # adding a file needs nothing read
+    assert err is None, err
 
     await _call(ex, "read_file", {"path": "a.txt"})
     await _call(ex, "read_file", {"path": "b.txt"})
@@ -5964,12 +5984,8 @@ async def test_grep_nested_gitignore_scopes_to_its_directory(
     ex = _make_executor(ws)
     out, _ = await _call(ex, "grep", {"pattern": "NEEDLE", "files_only": True})
     assert sorted(json.loads(out)["files"]) == ["other/secret.txt", "pkg/ok.txt", "secret.txt"]
-    # Searching from inside pkg still honours pkg/.gitignore.
     out, _ = await _call(ex, "grep", {"pattern": "NEEDLE", "files_only": True, "root": "pkg"})
     assert json.loads(out)["files"] == ["pkg/ok.txt"]
-
-
-# --- Finding 4: configured path prefixes widened to the whole workspace -----------
 
 
 def _executor_with(tmp_path: Path, **kwargs: object) -> CoreToolExecutor:
@@ -6010,9 +6026,6 @@ async def test_run_command_configured_path_prefixes_are_not_widened(
     assert json.loads(err)["error_kind"] == "policy"
 
 
-# --- Finding 5: shaped JSON can still exceed the inline hard cap ------------------
-
-
 @pytest.mark.asyncio
 async def test_run_command_control_char_output_stays_valid_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -6022,13 +6035,10 @@ async def test_run_command_control_char_output_stays_valid_json(
     script = "for i in range(3000):\n    print(str(i) + '\\x01' * 200)\nprint('SUMMARY-END')\n"
     out, err = await _run_argv(ex, ["python3", "-c", script])
     assert err is None and out is not None
-    payload = json.loads(out)  # a cap cut mid-JSON fails here
+    payload = json.loads(out)
     assert payload["exit_code"] == 0
     assert "SUMMARY-END" in payload["stdout_tail"]
     assert "note" in payload
-
-
-# --- Finding 6: a failed spill write fails a finished command ---------------------
 
 
 @pytest.mark.asyncio
@@ -6084,8 +6094,6 @@ async def test_grep_subdir_ignores_parent_gitignore(tmp_path: Path, grep_engine:
 
 
 class _VisibilityMCP(_CatalogMCP):
-    """Connected browser plus wiki, with a real prefix split and list results."""
-
     def __init__(self) -> None:
         super().__init__()
         self._catalog = {"browser": True, "wiki": True}

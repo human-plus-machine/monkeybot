@@ -1,5 +1,3 @@
-"""Stable ``Message.row_id`` across stores and every history rewrite path."""
-
 from __future__ import annotations
 
 import json
@@ -75,6 +73,31 @@ async def test_append_keeps_an_existing_row_id(store) -> None:
     await store.append("other", (await store.load("t"))[0])
     assert await _ids(store) == ["r-1"]
     assert await _ids(store, "other") == ["r-1"]
+
+
+@pytest.mark.asyncio
+async def test_append_assigns_fresh_row_id_on_same_thread_duplicate(store) -> None:
+    await store.append("t", Message(role="user", content=[Text(text="first")], row_id="dup"))
+    await store.append("t", Message(role="assistant", content=[Text(text="second")], row_id="dup"))
+    ids = await _ids(store)
+    assert ids[0] == "dup"
+    assert ids[1] is not None and ids[1] != "dup"
+    assert len(set(ids)) == 2
+
+
+@pytest.mark.asyncio
+async def test_reset_deduplicates_duplicate_row_ids(store) -> None:
+    await store.reset(
+        "t",
+        [
+            Message(role="user", content=[Text(text="first")], row_id="dup"),
+            Message(role="assistant", content=[Text(text="second")], row_id="dup"),
+        ],
+    )
+    ids = await _ids(store)
+    assert ids[0] == "dup"
+    assert ids[1] is not None and ids[1] != "dup"
+    assert len(set(ids)) == 2
 
 
 @pytest.mark.asyncio
@@ -264,7 +287,6 @@ async def test_compaction_keeps_head_and_tail_ids_and_adds_a_summary_row(store) 
 
 @pytest.mark.asyncio
 async def test_compaction_on_raw_rows_keeps_rows_transform_context_would_merge(store) -> None:
-    """A UI-only row between same-role rows is merged by transform_context; raw compaction keeps all."""
     for i in range(12):
         await store.append("t", _text("user" if i % 2 == 0 else "assistant", "x" * 400 + str(i)))
     await store.append(
@@ -295,7 +317,7 @@ async def test_compaction_on_raw_rows_keeps_rows_transform_context_would_merge(s
     )
     tail_ids = {m.row_id for m in raw[-3:]}
     assert tail_ids <= {m.row_id for m in rows}
-    assert {m.row_id for m in rows} - ids_before  # summary row is new
+    assert {m.row_id for m in rows} - ids_before
 
 
 @pytest.mark.asyncio
@@ -308,20 +330,23 @@ async def test_truncate_fallback_preserves_kept_row_ids(store) -> None:
     assert await _ids(store) == [m.row_id for m in truncated]
 
 
-# ---------------------------------------------------------------------------
-# Postgres and Firestore: fakes that check what the store writes and reads.
-# ---------------------------------------------------------------------------
-
-
 class _PgConn:
-    def __init__(self, rows: list[dict[str, Any]] | None = None) -> None:
+    def __init__(
+        self,
+        rows: list[dict[str, Any]] | None = None,
+        *,
+        existing_row_ids: set[str] | None = None,
+    ) -> None:
         self.rows = rows or []
+        self.existing_row_ids = set(existing_row_ids or ())
         self.executed: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(self, _query: str, *_args: Any) -> list[dict[str, Any]]:
         return self.rows
 
-    async def fetchval(self, _query: str, *_args: Any) -> None:
+    async def fetchval(self, query: str, *args: Any) -> int | None:
+        if "row_id = $3" in query and len(args) >= 3 and args[2] in self.existing_row_ids:
+            return 1
         return None
 
     async def execute(self, query: str, *args: Any) -> str:
@@ -363,6 +388,16 @@ async def test_postgres_writes_existing_or_new_row_id() -> None:
     assert all("row_id" in q for q, _ in conn.executed if "INSERT" in q)
     assert inserts[0][-1] == "keep"
     assert isinstance(inserts[1][-1], str) and inserts[1][-1] not in ("", "keep")
+
+
+@pytest.mark.asyncio
+async def test_postgres_append_deduplicates_same_thread_row_id() -> None:
+    conn = _PgConn(existing_row_ids={"dup"})
+    store = _pg_store(conn)
+    await store.append("t", Message(role="user", content=[Text(text="again")], row_id="dup"))
+    inserts = [args for query, args in conn.executed if "INSERT" in query]
+    assert len(inserts) == 1
+    assert isinstance(inserts[0][-1], str) and inserts[0][-1] not in ("", "dup")
 
 
 @pytest.mark.asyncio
@@ -465,6 +500,16 @@ async def test_firestore_append_writes_row_id() -> None:
 
 
 @pytest.mark.asyncio
+async def test_firestore_append_deduplicates_same_thread_row_id() -> None:
+    client = _FsClient(
+        [_FsDoc("doc-existing", {"role": "user", "content": _payload("first"), "row_id": "dup"})]
+    )
+    store = _fs_store(client)
+    await store.append("t", Message(role="assistant", content=[Text(text="second")], row_id="dup"))
+    assert client.added[0]["row_id"] not in ("", None, "dup")
+
+
+@pytest.mark.asyncio
 async def test_firestore_load_returns_stored_or_legacy_row_id() -> None:
     content = '[{"type":"text","text":"x"}]'
     client = _FsClient(
@@ -534,43 +579,30 @@ async def test_reset_keeps_created_at_turn_id_and_message_id(store: SQLiteHistor
 async def test_reset_matches_legacy_rows_and_duplicate_row_ids_in_order(
     store: SQLiteHistoryStore,
 ) -> None:
-    await store.append(
-        "t",
-        Message(role="user", content=[Text(text="first")], row_id="dup"),
-        turn_id="t",
-        message_id="m1",
-    )
-    await store.append(
-        "t",
-        Message(role="user", content=[Text(text="second")], row_id="dup"),
-        turn_id="t",
-        message_id="m2",
-    )
-    await store.append(
-        "t",
-        Message(role="assistant", content=[Text(text="old")]),
-        turn_id="t0",
-        message_id="m-old",
-    )
     await store._conn.execute(
-        "UPDATE conversation_history SET created_at = 1000 WHERE message_id = 'm1'"
-    )
-    await store._conn.execute(
-        "UPDATE conversation_history SET created_at = 2000 WHERE message_id = 'm2'"
-    )
-    await store._conn.execute(
-        "UPDATE conversation_history SET created_at = 3000, row_id = NULL WHERE message_id = 'm-old'"
+        """
+        INSERT INTO conversation_history
+            (thread_id, role, content, created_at, agent_scope, turn_id, message_id, row_id)
+        VALUES
+            ('t', 'user', ?, 1000, '', 't', 'm1', 'dup'),
+            ('t', 'user', ?, 2000, '', 't', 'm2', 'dup'),
+            ('t', 'assistant', ?, 3000, '', 't0', 'm-old', NULL)
+        """,
+        (_payload("first"), _payload("second"), _payload("old")),
     )
     await store._conn.commit()
     loaded = await store.load("t")
+    assert loaded[0].row_id == "dup" and loaded[1].row_id == "dup"
     assert loaded[2].row_id is not None and loaded[2].row_id.startswith(LEGACY_ROW_ID_PREFIX)
-    # Both survivors share a row_id, so they pair in stored order rather than by content.
     await store.reset("t", [loaded[1], loaded[0], loaded[2]])
     rows = await _stored(store)
     assert [json.loads(str(row[4]))[0]["text"] for row in rows] == ["second", "first", "old"]
     assert [row[2] for row in rows] == ["m1", "m2", "m-old"]
     assert [row[0] for row in rows] == [1000, 2000, 3000]
+    assert rows[0][3] == "dup"
+    assert rows[1][3] not in {None, "dup", loaded[2].row_id}
     assert rows[2][3] == loaded[2].row_id
+    assert len({row[3] for row in rows}) == 3
 
 
 @pytest.mark.asyncio

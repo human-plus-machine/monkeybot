@@ -1,12 +1,9 @@
-"""Multi-step act."""
-
 from __future__ import annotations
 
 from typing import Any
 
-from browser_mcp import actions, login, tab_ops, tabs
-from browser_mcp.app import mcp, _public_tool, prepare_action
-from browser_mcp import results
+from browser_mcp import actions, app, login, results, tab_ops, tabs
+from browser_mcp.app import prepare_action
 from browser_mcp.observe import observe_after
 
 
@@ -23,8 +20,7 @@ def _act_context(helpers: Any, handle: tabs.TabHandle) -> actions.ActContext:
     )
 
 
-@mcp.tool()
-@_public_tool
+@app.tool
 def browser_act(
     steps: list[dict[str, Any]],
     observe: str | None = None,

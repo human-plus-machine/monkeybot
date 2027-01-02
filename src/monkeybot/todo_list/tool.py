@@ -1,5 +1,3 @@
-"""CustomTool wrapper for the session-scoped todo list."""
-
 from __future__ import annotations
 
 import json
@@ -39,8 +37,6 @@ _TODO_LIST_SCHEMA: dict[str, object] = {
 
 
 class TodoListTool:
-    """Adapts a :class:`TodoListStore` to the :class:`~monkeybot.core.context.CustomTool` protocol."""
-
     def __init__(self, store: TodoListStore) -> None:
         self._store = store
         self.tool_def = ToolDef(
@@ -70,12 +66,7 @@ class TodoListTool:
             if isinstance(added_or_err, str):
                 return self._err(added_or_err)
             added = [asdict(item) for item in added_or_err]
-            # `item` only for single-add back-compat; bulk callers use `added` + `items`.
-            return self._ok(
-                action=action,
-                item=added[0] if len(added) == 1 else None,
-                added=added,
-            )
+            return self._ok(action=action, added=added)
         if action == "start":
             started = await self._store.start(str(args.get("id") or ""))
             if isinstance(started, str):
@@ -100,7 +91,6 @@ class TodoListTool:
         )
 
     def _parse_add_texts(self, raw: object) -> list[str]:
-        """Normalize ``text`` to a list; store validates emptiness / content."""
         if isinstance(raw, list):
             return [str(item) for item in raw]
         if raw is None:
@@ -124,7 +114,6 @@ class TodoListTool:
         if added is not None:
             payload["added"] = added
         if self._store.mirror_error is not None:
-            # Debug mirror is stale; the in-memory list (returned above) is still authoritative.
             payload["mirror_warning"] = (
                 "todos.json debug mirror write failed; list state is unaffected."
             )

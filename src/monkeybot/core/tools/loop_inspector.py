@@ -1,14 +1,10 @@
-"""Inspector that requires user confirmation before starting a scheduled loop."""
-
 from __future__ import annotations
 
 from monkeybot.core.context import TurnContext
-from monkeybot.core.tools.inspector import Decision, InspectorToolCall, ToolInspector
+from monkeybot.core.tools.inspector import Decision, InspectorToolCall
 
 
 class LoopStartInspector:
-    """Return ``confirm`` for ``start_loop`` so the user approves the plan before it runs."""
-
     async def check(self, call: InspectorToolCall, ctx: TurnContext) -> Decision:
         if call.name != "start_loop":
             return Decision(kind="allow")

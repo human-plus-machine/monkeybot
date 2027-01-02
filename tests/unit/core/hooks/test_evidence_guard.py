@@ -1,5 +1,3 @@
-"""Tests for Evidence path verification guard (F9 + F22)."""
-
 from __future__ import annotations
 
 import json
@@ -73,7 +71,6 @@ Evidence: unknown
 
 
 def test_extract_evidence_paths_strips_trailing_punctuation() -> None:
-    """Sentence-ending period must not become part of the path (false missing)."""
     assert extract_evidence_paths("Evidence: src/auth.ts.\n") == ["src/auth.ts"]
     assert extract_evidence_paths("Evidence: `src/auth.ts`.\n") == ["src/auth.ts"]
     assert extract_evidence_paths("Evidence: src/auth.ts,\n") == ["src/auth.ts"]
@@ -122,7 +119,6 @@ async def test_guard_injects_correction_on_pre_turn(tmp_path: Path) -> None:
     assert "`fake/path.ts`" in pre.inject_text
     assert "`ok.ts`" not in pre.inject_text
 
-    # Cleared after one inject
     pre2 = _payload(HookEvent.PRE_TURN, tmp_path)
     await guard.on_pre_turn(pre2)
     assert pre2.inject_text is None
@@ -147,7 +143,6 @@ async def test_guard_noop_when_all_paths_exist_and_read(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_guard_flags_existing_but_unread_citation(tmp_path: Path) -> None:
-    """F22: citing a real file that was only seen in a grep match line."""
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "flags.ts").write_text("x", encoding="utf-8")
     guard = EvidencePathGuard()
@@ -164,7 +159,6 @@ async def test_guard_flags_existing_but_unread_citation(tmp_path: Path) -> None:
     assert "Evidence verification required" in pre.inject_text
     assert "`src/flags.ts`" in pre.inject_text
 
-    # One-shot per path: citing the same unread path again does not re-fire
     await guard.on_after_provider(
         _payload(
             HookEvent.AFTER_PROVIDER_RESPONSE,
@@ -179,7 +173,6 @@ async def test_guard_flags_existing_but_unread_citation(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_guard_accepts_glob_confirmation_for_assets(tmp_path: Path) -> None:
-    """F22: binary assets confirmed via glob need no read_file."""
     pub = tmp_path / "public"
     pub.mkdir()
     (pub / "og-image.png").write_bytes(b"\x89PNG")
@@ -207,7 +200,6 @@ async def test_guard_accepts_glob_confirmation_for_assets(tmp_path: Path) -> Non
 
 @pytest.mark.asyncio
 async def test_guard_read_confirmation_tolerates_prefix(tmp_path: Path) -> None:
-    """Cited `repo/src/x.ts` counts as read when read_file used `src/x.ts`."""
     repo = tmp_path / "auriga-web" / "src"
     repo.mkdir(parents=True)
     (repo / "routing.ts").write_text("x", encoding="utf-8")
@@ -227,7 +219,6 @@ async def test_guard_read_confirmation_tolerates_prefix(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_guard_rejects_common_filename_suffix_collision(tmp_path: Path) -> None:
-    """Reading packages/api/src/index.ts must not confirm a bare src/index.ts cite."""
     deep = tmp_path / "packages" / "api" / "src"
     deep.mkdir(parents=True)
     (deep / "index.ts").write_text("deep", encoding="utf-8")
@@ -252,7 +243,6 @@ async def test_guard_rejects_common_filename_suffix_collision(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_guard_isolates_state_across_threads(tmp_path: Path) -> None:
-    """Concurrent SSE sessions share one guard; confirmations must not leak."""
     (tmp_path / "a.ts").write_text("1", encoding="utf-8")
     (tmp_path / "b.ts").write_text("2", encoding="utf-8")
     guard = EvidencePathGuard()
@@ -265,7 +255,6 @@ async def test_guard_isolates_state_across_threads(tmp_path: Path) -> None:
             tool_args={"path": "a.ts"},
         )
     )
-    # Session B cites a.ts without reading it — must still get verification.
     await guard.on_after_provider(
         _payload(
             HookEvent.AFTER_PROVIDER_RESPONSE,
@@ -279,7 +268,6 @@ async def test_guard_isolates_state_across_threads(tmp_path: Path) -> None:
     assert pre_b.inject_text is not None
     assert "Evidence verification required" in pre_b.inject_text
 
-    # Session A's pending must not be drained by session B's inject.
     await guard.on_after_provider(
         _payload(
             HookEvent.AFTER_PROVIDER_RESPONSE,
@@ -300,7 +288,6 @@ async def test_guard_isolates_state_across_threads(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_guard_scans_written_file_content(tmp_path: Path) -> None:
-    """F22 blind spot: Evidence lines inside a write_file deliverable are checked."""
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "read.ts").write_text("x", encoding="utf-8")
     (tmp_path / "src" / "unread.ts").write_text("y", encoding="utf-8")
@@ -333,7 +320,6 @@ async def test_guard_scans_written_file_content(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_guard_written_file_counts_as_confirmed(tmp_path: Path) -> None:
-    """A file the model wrote itself is a valid citation target."""
     guard = EvidencePathGuard()
     await guard.on_post_tool(
         _payload(
@@ -389,7 +375,6 @@ def test_format_evidence_correction_lists_paths() -> None:
 
 @pytest.mark.asyncio
 async def test_guard_puts_notice_on_the_next_provider_request(tmp_path: Path) -> None:
-    """The scan finishes before the next request, which is where the notice belongs."""
     guard = EvidencePathGuard()
     await guard.on_after_provider(
         _payload(

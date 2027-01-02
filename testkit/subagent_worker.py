@@ -1,12 +1,3 @@
-"""Scripted subagent child selected by ``MONKEYBOT_SUBAGENT_SCRIPT``.
-
-The parent writes a :class:`~monkeybot.core.subagents.subagent_proto.SubagentEnvelope`
-to stdin. ``task`` is either a tape stem
-(``regression/fixtures/subagent_tapes/<task>.ndjson``) or a directive
-(``hang``, ``exit:<code>``). The envelope has no tape field, so the stem has
-to ride in ``task``.
-"""
-
 from __future__ import annotations
 
 import json
@@ -23,7 +14,6 @@ _TAPES = _REPO / "regression" / "fixtures" / "subagent_tapes"
 
 
 def main() -> None:
-    """Read one envelope and replay its tape."""
     try:
         _run()
     except SystemExit:
@@ -46,18 +36,21 @@ def _run() -> None:
     if not isinstance(task, str) or not task.strip():
         _emit(_error_line("envelope task must be a non-empty string"))
         raise SystemExit(1)
-    task = task.strip()
-    if task == "hang":
+    directive = os.environ.get("MONKEYBOT_SUBAGENT_TAPE", "").strip()
+    if not directive:
+        _emit(_error_line("MONKEYBOT_SUBAGENT_TAPE must be set"))
+        raise SystemExit(1)
+    if directive == "hang":
         _hang(_workspace())
         return
-    if task.startswith("sleep:"):
-        _sleep(task, _workspace())
+    if directive.startswith("sleep:"):
+        _sleep(directive, _workspace())
         return
-    if task.startswith("exit:"):
-        raise SystemExit(_exit_code(task))
+    if directive.startswith("exit:"):
+        raise SystemExit(_exit_code(directive))
 
     try:
-        text = _tape_path(task).read_text(encoding="utf-8")
+        text = _tape_path(directive).read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
         _emit(_error_line(str(exc)))
         raise SystemExit(1) from exc
@@ -85,7 +78,6 @@ def _run() -> None:
 
 
 def _hang(workspace: Path | None) -> None:
-    """Stay alive until the parent times out or cancels the process group."""
     if workspace is not None:
         _write_pgid(workspace)
     while True:
@@ -93,7 +85,6 @@ def _hang(workspace: Path | None) -> None:
 
 
 def _sleep(task: str, workspace: Path | None) -> None:
-    """Sleep ``sleep:<seconds>`` then emit a short completed tape and exit 0."""
     raw = task.split(":", 1)[1]
     try:
         seconds = float(raw)
@@ -130,7 +121,6 @@ def _tape_path(task: str) -> Path:
 
 
 def _split_control(lines: list[str]) -> tuple[dict[str, Any], list[str]]:
-    """A leading ``{"control": true, ...}`` line is not printed."""
     control: dict[str, Any] = {}
     events: list[str] = []
     seen = False
@@ -229,7 +219,6 @@ def _echo(workspace: Path, envelope: dict[str, Any], name: object) -> None:
 
 
 def _probe_concurrency(workspace: Path, hold_seconds: float) -> None:
-    """Record how many siblings are alive, then hold so the cap can overlap."""
     import fcntl
 
     lock_path = workspace / ".subagent-alive.lock"
@@ -250,7 +239,6 @@ def _probe_concurrency(workspace: Path, hold_seconds: float) -> None:
 
 
 def _padded_snapshot(nbytes: int) -> str:
-    """One SystemPromptSnapshot line of at least ``nbytes`` bytes, no redaction."""
     prefix = '{"type":"SystemPromptSnapshot","request_id":"child","inner_turn":0,"text":"'
     suffix = '"}'
     filler = max(0, nbytes - len(prefix) - len(suffix))
@@ -258,7 +246,6 @@ def _padded_snapshot(nbytes: int) -> str:
 
 
 def _maybe_redact(line: str, enabled: bool) -> str:
-    """Run snapshot lines through the real pipe redaction before printing."""
     if not enabled:
         return line
     from monkeybot.core.runtime.events import EventDecodeError, event_from_json, event_to_json

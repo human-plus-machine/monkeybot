@@ -1,5 +1,3 @@
-"""monkeybot CLI entry point."""
-
 from __future__ import annotations
 
 import argparse
@@ -19,6 +17,11 @@ _COMMANDS: tuple[tuple[str, str, str], ...] = (
         "monkeybot_cli.commands.refresh",
         "Update an existing agent's packaged YAML defaults without overwriting "
         "persona, MCP, or model settings",
+    ),
+    (
+        "migrate",
+        "monkeybot_cli.commands.migrate",
+        "Run explicit on-disk layout, embedding, and session-directory migrations",
     ),
     ("validate", "monkeybot_cli.commands.validate", "Validate monkeybot.yaml and related files"),
     (

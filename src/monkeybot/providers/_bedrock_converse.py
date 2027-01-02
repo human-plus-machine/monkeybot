@@ -1,5 +1,3 @@
-"""Bedrock Converse helpers for non-Claude models (Grok, Nova, Llama, …)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -41,7 +39,13 @@ from monkeybot.providers._utils import (
     split_leading_system,
     split_system_prompt_for_cache,
 )
-from monkeybot.providers.model_capabilities import BEDROCK_GEO_PREFIXES, supports_param
+from monkeybot.providers.model_capabilities import (
+    BEDROCK_GEO_PREFIXES,
+    normalize_model,
+    supports_param,
+)
+from monkeybot.providers.rejected_sampling import was_rejected
+from monkeybot.providers.sampling import normalize_reasoning_effort
 
 _log = logging.getLogger(__name__)
 
@@ -75,12 +79,6 @@ def _strip_bedrock_prefix(model: str) -> str:
 
 
 def bedrock_vendor(model: str) -> str:
-    """Vendor token from a Bedrock model / inference-profile id.
-
-    ``us.xai.grok-4.6`` → ``xai``, ``us.anthropic.claude-…`` → ``anthropic``,
-    ``vendor/model`` and ``vendor.model`` forms, ``bedrock/`` prefix, and bare
-    ``claude-…`` (Anthropic).
-    """
     name = _strip_bedrock_prefix(model)
     if not name:
         return ""
@@ -96,12 +94,10 @@ def bedrock_vendor(model: str) -> str:
 
 
 def uses_anthropic_bedrock(model: str) -> bool:
-    """True when this id should use ``AsyncAnthropicBedrock``, not Converse."""
     return bedrock_vendor(model) == "anthropic"
 
 
 def converse_tools(tools: Sequence[ToolDef]) -> dict[str, Any] | None:
-    """Converse ``toolConfig``: ``tools[].toolSpec`` with ``inputSchema.json``."""
     if not tools:
         return None
     return {
@@ -236,7 +232,6 @@ def _converse_block(block: Any, *, names: _DocumentNames) -> dict[str, Any] | No
 
 
 def messages_to_converse(messages: Sequence[Message]) -> tuple[str, list[dict[str, Any]]]:
-    """Split leading system; map harness blocks; merge consecutive same-role turns."""
     system, rest = split_leading_system(messages)
     doc_names = _DocumentNames()
     out: list[dict[str, Any]] = []
@@ -255,7 +250,6 @@ def messages_to_converse(messages: Sequence[Message]) -> tuple[str, list[dict[st
         else:
             out.append({"role": m.role, "content": content})
     if not out or out[0]["role"] != "user":
-        # Converse requires the first message to be user (Anthropic does not).
         out.insert(0, {"role": "user", "content": [{"text": "(continued)"}]})
     return system, out
 
@@ -269,11 +263,6 @@ def _converse_system_blocks(
     *,
     cache_retention: Literal["none", "short", "long"],
 ) -> list[dict[str, Any]]:
-    """Stable prefix, then the volatile tail, as separate Converse text blocks.
-
-    One block when caching is off, when there is no volatile heading, or when
-    the stable prefix is blank. An empty text block is rejected by Converse.
-    """
     if cache_retention == "none":
         return [{"text": system}]
     stable, volatile = split_system_prompt_for_cache(system)
@@ -283,11 +272,6 @@ def _converse_system_blocks(
 
 
 def _cache_point_after_first_system_block(system: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Put the cache point after the first block, the stable prefix.
-
-    A second block, when present, is the volatile tail (skills, verifier) and
-    stays after the point, so a change there does not drop the stable checkpoint.
-    """
     copied = _copy_content_blocks(system)
     if not copied:
         return copied
@@ -312,11 +296,6 @@ def _converse_block_is_context_tail(block: object) -> bool:
 
 
 def _cache_point_before_tail(content: list[Any]) -> list[Any] | None:
-    """Insert a cache point before a trailing context tail.
-
-    ``None`` when every block is a tail, so the point stays on an earlier user
-    message whose bytes the next call will still send.
-    """
     split = len(content)
     while split > 0 and _converse_block_is_context_tail(content[split - 1]):
         split -= 1
@@ -334,8 +313,6 @@ def _append_cache_points_to_last_user_messages(
         return [
             dict(m, content=_copy_content_blocks(list(m.get("content") or []))) for m in messages
         ]
-    # Walk user messages from the end. A tail-only message is not a cache point:
-    # the next call drops that text, so a point after it would never be read.
     pending: list[int] = []
     for index in range(len(messages) - 1, -1, -1):
         if messages[index].get("role") != "user":
@@ -358,7 +335,6 @@ def _append_cache_points_to_last_user_messages(
 
 
 def _apply_cache_points(kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Insert Converse ``cachePoint`` blocks (max 4). Returns a shallow copy of ``kwargs``."""
     out = dict(kwargs)
     budget = _MAX_CONVERSE_CACHE_POINTS
 
@@ -382,7 +358,6 @@ def _apply_cache_points(kwargs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _strip_cache_points(kwargs: dict[str, Any]) -> bool:
-    """Remove every ``cachePoint`` block from kwargs. Returns True if any were removed."""
     removed = False
 
     system = kwargs.get("system")
@@ -429,6 +404,103 @@ def _exc_blames_cache(exc: BaseException) -> bool:
     return _CACHE_BLAME_RE.search(str(exc)) is not None
 
 
+_EFFORT_TO_ANTHROPIC_BUDGET: dict[str, int] = {
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+    "max": 32768,
+}
+
+
+def _effort_for_thinking_budget(thinking_budget: int | None) -> str | None:
+    if thinking_budget is None or thinking_budget < 0:
+        return None
+    if thinking_budget == 0:
+        return "none"
+    if thinking_budget <= 2048:
+        return "low"
+    if thinking_budget <= 8192:
+        return "medium"
+    return "high"
+
+
+def _normalize_standard_effort(effort: str | None) -> str | None:
+    if effort is None:
+        return None
+    if effort == "minimal":
+        return "low"
+    if effort == "max":
+        return "high"
+    if effort in {"low", "medium", "high"}:
+        return effort
+    return None
+
+
+def _converse_reasoning_fields(
+    *,
+    model: str,
+    max_tokens: int,
+    thinking_budget: int | None,
+    reasoning_effort: str | None,
+) -> tuple[dict[str, Any], bool]:
+    effort = normalize_reasoning_effort(reasoning_effort)
+    if effort is None and thinking_budget is None:
+        return {}, False
+    effective_effort = (
+        effort if effort is not None else _effort_for_thinking_budget(thinking_budget)
+    )
+    vendor = bedrock_vendor(model)
+    norm = normalize_model(model).lower()
+
+    if vendor == "anthropic":
+        if effective_effort == "none" or thinking_budget == 0:
+            return {"thinking": {"type": "disabled"}}, False
+        if (
+            thinking_budget is not None
+            and thinking_budget > 0
+            and supports_param(model, "thinking")
+        ):
+            if max_tokens <= 1024:
+                return {}, False
+            budget = max(1024, min(thinking_budget, max_tokens - 1))
+            return {"thinking": {"type": "enabled", "budget_tokens": budget}}, True
+        if effective_effort in {"low", "medium", "high", "max"}:
+            if not supports_param(model, "thinking"):
+                return {
+                    "thinking": {"type": "adaptive"},
+                    "output_config": {"effort": effective_effort},
+                }, True
+            if max_tokens <= 1024:
+                return {}, False
+            budget = max(1024, min(_EFFORT_TO_ANTHROPIC_BUDGET[effective_effort], max_tokens - 1))
+            return {"thinking": {"type": "enabled", "budget_tokens": budget}}, True
+        return {}, False
+
+    if vendor == "amazon" and "nova-2" in norm:
+        if effective_effort == "none":
+            return {"reasoningConfig": {"type": "disabled"}}, False
+        mapped = _normalize_standard_effort(effective_effort)
+        if mapped is not None:
+            return {
+                "reasoningConfig": {"type": "enabled", "maxReasoningEffort": mapped}
+            }, mapped == "high"
+        return {}, False
+
+    if vendor == "openai":
+        mapped = _normalize_standard_effort(effective_effort)
+        if mapped is not None:
+            return {"reasoning_effort": mapped}, False
+        return {}, False
+
+    if (vendor == "qwen" and "qwen3" in norm) or (vendor == "deepseek" and "v3" in norm):
+        mapped = _normalize_standard_effort(effective_effort)
+        if mapped is not None:
+            return {"reasoning_config": mapped}, False
+        return {}, False
+
+    return {}, False
+
+
 def converse_request_kwargs(
     *,
     model: str,
@@ -437,27 +509,30 @@ def converse_request_kwargs(
     max_tokens: int,
     temperature: float,
     cache_retention: Literal["none", "short", "long"] = "short",
+    thinking_budget: int | None = None,
+    reasoning_effort: str | None = None,
+    provider: str = "bedrock",
 ) -> dict[str, Any]:
-    """Build ``converse_stream`` kwargs. Always sets ``inferenceConfig.maxTokens``.
-
-    When ``cache_retention`` is not ``none``, inserts Converse ``cachePoint`` blocks
-    on tools, after the stable system prefix, and on the last two user turns
-    (Bedrock max 4). The volatile tail (skills, verifier) stays after that system
-    point. ``short`` and ``long`` both use the default 5-minute Converse cache tier.
-
-    ``thinking_budget`` is not forwarded on this path — Converse reasoning is not
-    requested via ``additionalModelRequestFields`` yet; the mapper only round-trips
-    ``reasoningContent`` when the model emits it.
-    """
     system, converse_msgs = messages_to_converse(messages)
+    extra_fields: dict[str, Any] = {}
+    drop_temperature = False
+    if not was_rejected(provider, model, "additionalModelRequestFields"):
+        extra_fields, drop_temperature = _converse_reasoning_fields(
+            model=model,
+            max_tokens=max_tokens,
+            thinking_budget=thinking_budget,
+            reasoning_effort=reasoning_effort,
+        )
     inference: dict[str, Any] = {"maxTokens": max_tokens}
-    if supports_param(model, "temperature"):
+    if not drop_temperature and supports_param(model, "temperature"):
         inference["temperature"] = temperature
     kwargs: dict[str, Any] = {
         "modelId": _strip_bedrock_prefix(model),
         "messages": converse_msgs,
         "inferenceConfig": inference,
     }
+    if extra_fields:
+        kwargs["additionalModelRequestFields"] = extra_fields
     if system:
         kwargs["system"] = _converse_system_blocks(system, cache_retention=cache_retention)
     tool_config = converse_tools(tools)
@@ -473,24 +548,36 @@ def _copy_stream_kwargs(kwargs: dict[str, Any]) -> dict[str, Any]:
     infer = out.get("inferenceConfig")
     if isinstance(infer, dict):
         out["inferenceConfig"] = dict(infer)
+    extra = out.get("additionalModelRequestFields")
+    if isinstance(extra, dict):
+        out["additionalModelRequestFields"] = dict(extra)
     return out
 
 
 def _strip_unsupported_inference(kwargs: dict[str, Any], exc: Exception) -> list[str]:
-    match = _UNSUPPORTED_FIELD_RE.search(str(exc))
-    if not match:
-        return []
-    field = match.group(1)
-    infer = kwargs.get("inferenceConfig")
-    if not isinstance(infer, dict):
-        return []
-    for key in infer:
-        if key.lower() == field.lower():
-            updated = dict(infer)
-            del updated[key]
-            kwargs["inferenceConfig"] = updated
-            return [key]
-    return []
+    text = str(exc)
+    text_lower = text.lower()
+    dropped: list[str] = []
+    extra = kwargs.get("additionalModelRequestFields")
+    if isinstance(extra, dict) and (
+        "additionalmodelrequestfields" in text_lower
+        or any(key.lower() in text_lower for key in extra)
+    ):
+        del kwargs["additionalModelRequestFields"]
+        dropped.append("additionalModelRequestFields")
+    match = _UNSUPPORTED_FIELD_RE.search(text)
+    if match:
+        field = match.group(1)
+        infer = kwargs.get("inferenceConfig")
+        if isinstance(infer, dict):
+            for key in infer:
+                if key.lower() == field.lower():
+                    updated = dict(infer)
+                    del updated[key]
+                    kwargs["inferenceConfig"] = updated
+                    dropped.append(key)
+                    break
+    return dropped
 
 
 def _tool_input_fragment(raw: Any) -> str:
@@ -511,8 +598,6 @@ def _reasoning_delta(delta: dict[str, Any]) -> ThinkingDelta | None:
             kv(provider="bedrock"),
         )
         return None
-    # ReasoningContentBlockDelta streams flat text/signature members; reasoningText
-    # is only on the non-streaming ReasoningContentBlock (outbound history mapping).
     text = rc.get("text") or ""
     signature = rc.get("signature")
     if not text and not signature:
@@ -725,7 +810,6 @@ async def iter_converse_stream(
     n_messages: int | None = None,
     n_tools: int | None = None,
 ) -> AsyncIterator[ProviderEvent]:
-    """Stream ``converse_stream``, retrying once a rejected inference field is stripped."""
     kwargs = _copy_stream_kwargs(stream_kwargs)
     model_id = str(kwargs.get("modelId") or "")
     if model_id in _CACHEPOINT_UNSUPPORTED:
@@ -736,7 +820,7 @@ async def iter_converse_stream(
             lambda kw: _stream_converse_once(client, kw, provider=provider),
             kwargs,
             strip_rejected=_strip_unsupported_inference,
-            max_attempts=2,
+            max_attempts=3,
             provider=provider,
             error_message=error_message,
             model=kwargs.get("modelId"),
@@ -775,8 +859,6 @@ def _estimate_block(block: ContentBlock) -> dict[str, Any]:
     if isinstance(block, RedactedThinking):
         return {"redactedThinking": {"chars": len(block.data)}}
     if isinstance(block, Image):
-        # No payload. ``estimate_anthropic_input_tokens`` bills each image at
-        # ``IMAGE_TOKEN_ESTIMATE`` instead of its base64 length.
         return {"type": "image"}
     if isinstance(block, File):
         return {"file": block.mime_type, "chars": len(block.data)}
@@ -796,7 +878,6 @@ def estimate_converse_input_tokens(
     messages: Sequence[Message],
     tools: Sequence[ToolDef],
 ) -> int:
-    """Character estimate from harness messages. CountTokens is Anthropic-only."""
     system, rest = split_leading_system(messages)
     serializable = [
         {"role": m.role, "content": [_estimate_block(b) for b in m.content]} for m in rest

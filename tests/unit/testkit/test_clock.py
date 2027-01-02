@@ -1,5 +1,3 @@
-"""FakeClock drives the scheduler, background summary, and stale-claim seams."""
-
 from __future__ import annotations
 
 import asyncio
@@ -159,7 +157,6 @@ async def test_stale_claim_window_follows_fake_clock(tmp_path: object) -> None:
         clock = FakeClock(claimed.claimed_at_ms)
         assert await store.release_stale_claims(1_000, now_ms=clock.now_ms()) == 0
         clock.advance(1_000)
-        # claimed_at < now - stale_after, so the exact boundary is still live.
         assert await store.release_stale_claims(1_000, now_ms=clock.now_ms()) == 0
         clock.advance(1)
         assert await store.release_stale_claims(1_000, now_ms=clock.now_ms()) == 1

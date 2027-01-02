@@ -1,5 +1,3 @@
-"""Tests for OS-level filesystem isolation used to hide disabled memory."""
-
 from __future__ import annotations
 
 import os
@@ -187,15 +185,11 @@ class TestMemoryHiddenPaths:
 class TestLinuxBootstrap:
     @pytest.fixture(autouse=True)
     def _require_live_namespace(self):
-        """Skip when this host cannot actually map a user+mount namespace.
-
-        Tests force ``IsolationSupport("namespace", ...)`` so they exercise the
-        bootstrap path, but GitHub Actions (and other locked-down hosts) often
-        reject ``uid_map`` writes. Probing first avoids false failures.
-        """
         reset_isolation_support_cache()
         support = isolation_support()
         if support.mechanism != "namespace":
+            if os.environ.get("MONKEYBOT_REQUIRE_LINUX_NS") == "1":
+                pytest.fail(f"Linux namespace jail required but unavailable: {support.detail}")
             pytest.skip(support.detail)
 
     def _run(self, hidden: list[str], inner: list[str]) -> subprocess.CompletedProcess[str]:
@@ -242,9 +236,6 @@ class TestLinuxBootstrap:
         )
 
         assert proc.returncode == 0
-        # Mount namespaces share the directory tree with the host: preparing
-        # the mount point creates secret_dir on the host. It must stay
-        # owner-writable so a later memory-on session can initialize into it.
         assert secret_dir.is_dir()
         assert secret_dir.stat().st_mode & 0o200
         (secret_dir / "init.txt").write_text("ok", encoding="utf-8")
@@ -442,9 +433,6 @@ class TestJailedArgv:
         assert "/home/x" in spec_json
 
     def test_always_deny_is_emitted_last_in_seatbelt_profile(self):
-        """`always_deny` must be able to override `read_write`/`read_only`
-        allows nested inside it — seatbelt is last-match-wins, so the deny
-        line has to come after those allows in the generated profile."""
         support = IsolationSupport("sandbox-exec", "test")
         roots = JailRoots(
             deny=(Path("/Users/x"),),
@@ -489,8 +477,6 @@ def test_seatbelt_profile_allows_headless_browser_and_child_signals():
         "(allow ipc-posix-sem)",
     ):
         assert line in profile
-    # Headless Chromium needs those two IOKit classes and its own Mach names,
-    # not every user client and every bootstrap name.
     assert "(allow iokit-open)" not in profile
     assert "(allow mach-register)" not in profile
 
@@ -498,8 +484,6 @@ def test_seatbelt_profile_allows_headless_browser_and_child_signals():
 def test_toolchain_cache_lives_in_the_workspace_even_with_monkeybot_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    # A cache shared through MONKEYBOT_HOME would let one agent plant
-    # executables (uv Pythons, the Playwright browser) that another runs.
     monkeypatch.setenv("MONKEYBOT_HOME", str(tmp_path / "app"))
     workspace = tmp_path / "workspace"
     env = fs_isolation.toolchain_cache_env(workspace, environ={})
@@ -523,14 +507,10 @@ def test_toolchain_cache_keeps_host_values_the_jail_can_use(tmp_path: Path):
         deny=(home,), read_write=(workspace,), read_only=(granted,), shared_write=(shared,)
     )
     environ = {
-        # Browsers are only read, so a read-only grant is enough.
         "PLAYWRIGHT_BROWSERS_PATH": str(granted),
-        # Readable (outside the denied home) but not writable in the jail.
         "UV_CACHE_DIR": str(tmp_path / "opt" / "uv"),
-        # Writable: inside a read_write root, and inside shared_write.
         "UV_PYTHON_INSTALL_DIR": str(workspace / "pythons"),
         "UV_TOOL_DIR": str(shared / "uv-tools"),
-        # Read-only grant, but uv writes its cache.
         "XDG_CACHE_HOME": str(granted / "xdg"),
         "MPLCONFIGDIR": str(home / ".matplotlib"),
         "UV_TOOL_BIN_DIR": "relative-bin",
@@ -551,7 +531,6 @@ def test_toolchain_cache_puts_uv_tool_bin_on_path(tmp_path: Path):
     env = fs_isolation.toolchain_cache_env(workspace, environ={"PATH": "/venv/bin:/usr/bin"})
     bin_dir = str((workspace / ".monkeybot" / "tool-cache" / "uv-bin").resolve())
     assert env["UV_TOOL_BIN_DIR"] == bin_dir
-    # Appended, so a binary planted there cannot shadow an existing command.
     assert env["PATH"] == f"/venv/bin:/usr/bin{os.pathsep}{bin_dir}"
 
 
@@ -573,17 +552,12 @@ def test_toolchain_cache_creates_its_dirs_once(tmp_path: Path, monkeypatch: pyte
 def test_toolchain_cache_skips_dirs_it_cannot_create(tmp_path: Path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    # A file where the cache root should be makes every mkdir fail.
     (workspace / ".monkeybot").write_text("not a dir", encoding="utf-8")
     assert fs_isolation.toolchain_cache_env(workspace, environ={}) == {}
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="seatbelt jail is macOS-only")
 class TestMacJailBootstrap:
-    """Real `sandbox-exec` subprocess tests — see fs_isolation.py's module
-    docstring: this exact profile shape was validated by hand against real
-    python3/git/bash invocations before being written into code."""
-
     def _run(
         self, roots: JailRoots, argv: list[str], *, cwd: Path
     ) -> subprocess.CompletedProcess[str]:
@@ -657,9 +631,6 @@ class TestMacJailBootstrap:
         assert not (outside / "pwned.txt").exists()
 
     def test_home_expansion_escape_is_closed(self, tmp_path, monkeypatch):
-        """Regression test for the exact reported bug: a shell expression that
-        only resolves `$HOME` at exec time (defeating argv-string screening)
-        must still be blocked by the OS-level jail, not by argument parsing."""
         home = tmp_path / "home"
         workspace = home / "agent" / "workspace"
         workspace.mkdir(parents=True)
@@ -687,10 +658,6 @@ class TestMacJailBootstrap:
         assert not (workspace / "secret.pdf").exists()
 
     def test_python_interpreter_starts_under_the_jail(self, tmp_path):
-        """Regression test for the interpreter-bootstrap EPERM crash found
-        while validating this profile: Python's own startup scans sys.path,
-        and denying (rather than hiding) a stray entry under `deny` must not
-        turn into an uncaught PermissionError before user code even runs."""
         home = tmp_path / "home"
         workspace = home / "agent" / "workspace"
         workspace.mkdir(parents=True)
@@ -740,8 +707,6 @@ class TestMacJailBootstrap:
         assert "sem-ok" in proc.stdout
 
     def test_parent_can_signal_its_child_process_group(self, tmp_path: Path):
-        # Playwright starts the browser detached and kills its whole process
-        # group, which includes renderer/GPU grandchildren.
         home = tmp_path / "home"
         workspace = home / "agent" / "workspace"
         workspace.mkdir(parents=True)
@@ -775,6 +740,32 @@ class TestMacJailBootstrap:
         ),
         reason="Playwright chromium-headless-shell is not installed",
     )
+    def _run_headless_chromium_html(
+        self,
+        roots: JailRoots,
+        shell: Path,
+        workspace: Path,
+        html: str,
+        *,
+        filename: str = "index.html",
+    ) -> subprocess.CompletedProcess[str]:
+        page = workspace / filename
+        page.write_text(html, encoding="utf-8")
+        return self._run(
+            roots,
+            [
+                str(shell),
+                "--headless",
+                "--no-sandbox",
+                "--enable-unsafe-swiftshader",
+                "--virtual-time-budget=2000",
+                f"--user-data-dir={workspace / 'profile'}",
+                "--dump-dom",
+                page.as_uri(),
+            ],
+            cwd=workspace,
+        )
+
     def test_headless_chromium_renders_webgl_under_the_jail(self, tmp_path: Path):
         shell = next(
             Path.home().glob(
@@ -789,28 +780,14 @@ class TestMacJailBootstrap:
                 read_only=(shell.parent,),
                 shared_write=(Path(tempfile.gettempdir()).resolve(),),
             )
-            # Chrome 145 prints nothing for a scripted data: URL, and it will
-            # not create a WebGL context unless SwiftShader is requested.
-            page = workspace / "webgl.html"
-            page.write_text(
+            proc = self._run_headless_chromium_html(
+                roots,
+                shell,
+                workspace,
                 "<body><script>"
                 "var g=document.createElement('canvas').getContext('webgl');"
                 "document.body.textContent='WEBGL='+(g?'ok':'none')</script>",
-                encoding="utf-8",
-            )
-            proc = self._run(
-                roots,
-                [
-                    str(shell),
-                    "--headless",
-                    "--no-sandbox",
-                    "--enable-unsafe-swiftshader",
-                    "--virtual-time-budget=2000",
-                    f"--user-data-dir={workspace / 'profile'}",
-                    "--dump-dom",
-                    page.as_uri(),
-                ],
-                cwd=workspace,
+                filename="webgl.html",
             )
             assert proc.returncode == 0, proc.stderr[-2000:]
             assert "WEBGL=ok" in proc.stdout
@@ -819,12 +796,6 @@ class TestMacJailBootstrap:
 
     @pytest.mark.parametrize("inherited_git_env", [None, "GIT_OBJECT_DIRECTORY", "GIT_DIR"])
     def test_git_commit_works_inside_jail(self, tmp_path, monkeypatch, inherited_git_env):
-        """Regression test: git reads ~/.gitconfig unconditionally on
-        startup; without the narrow _HOME_DOTFILE_READ_EXCEPTIONS carve-out
-        this fails even for `git --version`.
-
-        Hooks can export any GIT_* variable, not only GIT_DIR. One pointing
-        outside the workspace must not leak into the jailed git."""
         if subprocess.run(["which", "git"], capture_output=True).returncode != 0:
             pytest.skip("git not installed")
         home = tmp_path / "home"
@@ -837,9 +808,6 @@ class TestMacJailBootstrap:
             monkeypatch.setenv(inherited_git_env, str(outer))
 
         roots = JailRoots(deny=(home,), read_write=(workspace,))
-        # Hooks export GIT_DIR and other repo-local vars (git lists them).
-        # Left set, git writes to that repo instead of the temp workspace, and
-        # the jail correctly denies it.
         script = (
             "unset $(git rev-parse --local-env-vars) && "
             "git init -q && "
@@ -879,11 +847,6 @@ class TestMacJailBootstrap:
         assert (shared / "out.txt").read_text(encoding="utf-8").strip() == "x"
 
     def test_deny_root_nested_inside_shared_write_stays_hidden(self, tmp_path):
-        """Regression test: a memory palace deliberately relocated under a
-        shared_write root (e.g. a FaaS deployment putting it under /tmp)
-        must stay hidden even though the shared_write root itself is
-        writable — see JailRoots' docstring on why this is a separate
-        category from read_write."""
         home = tmp_path / "home"
         workspace = home / "agent" / "workspace"
         workspace.mkdir(parents=True)
@@ -897,7 +860,6 @@ class TestMacJailBootstrap:
         assert read.returncode != 0
         assert "PALACE-SECRET" not in read.stdout
 
-        # The rest of the shared_write root remains usable.
         write = self._run(
             roots, ["/bin/bash", "-c", f"echo x > {shared}/scratch.txt"], cwd=workspace
         )
@@ -905,13 +867,6 @@ class TestMacJailBootstrap:
         assert (shared / "scratch.txt").exists()
 
     def test_always_deny_root_nested_inside_read_write_stays_hidden(self, tmp_path):
-        """Regression test: a memory palace can be configured to live
-        *inside* the workspace (`MEMORY_PATH`/`MEMORY_STORAGE_URI` pointing
-        there). Plain `deny` is deliberately allowed to lose to `read_write`
-        when nested inside it (the common case: a workspace under the
-        denied home directory) — but `always_deny` must win regardless,
-        since it's used for paths that must never be exposed no matter
-        where they end up."""
         home = tmp_path / "home"
         workspace = home / "agent" / "workspace"
         palace = workspace / "memory-palace"
@@ -923,19 +878,12 @@ class TestMacJailBootstrap:
         assert read.returncode != 0
         assert "PALACE-SECRET" not in read.stdout
 
-        # The rest of the workspace remains usable.
         (workspace / "in.txt").write_text("workspace-content", encoding="utf-8")
         other = self._run(roots, ["/bin/cat", "in.txt"], cwd=workspace)
         assert other.returncode == 0
         assert "workspace-content" in other.stdout
 
     def test_pyinstaller_binary_under_home_can_start(self, tmp_path: Path):
-        """Onefile binaries under $HOME must be readable and may call semctl.
-
-        Bundled yt-dlp fails closed without both: file-read of its own
-        executable, and ipc-sysv-sem. Skip unless the yt-dlp on PATH lives
-        under $HOME; a system install elsewhere would not exercise either.
-        """
         home = Path.home()
         yt_dlp = shutil.which("yt-dlp")
         if yt_dlp is None or not Path(yt_dlp).resolve().is_relative_to(home.resolve()):
@@ -958,21 +906,67 @@ class TestMacJailBootstrap:
         assert proc.returncode == 0, proc.stderr
         assert proc.stdout.strip()
 
+    def test_posix_shared_memory_allowed_and_blocked_without_ipc_capability(
+        self, tmp_path: Path
+    ) -> None:
+        from monkeybot.core.tools.fs_isolation import (
+            BASE_PROCESS_CAPABILITY,
+            _seatbelt_jail_profile,
+        )
+
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        workspace.mkdir(parents=True)
+        roots = JailRoots(deny=(home,), read_write=(workspace,))
+        probe = (
+            "from multiprocessing import shared_memory; "
+            "shm = shared_memory.SharedMemory(create=True, size=16); "
+            "shm.close(); shm.unlink(); print('OK')"
+        )
+        ok = self._run(roots, [sys.executable, "-c", probe], cwd=workspace)
+        assert ok.returncode == 0, ok.stderr
+        assert "OK" in ok.stdout
+
+        restricted_profile = _seatbelt_jail_profile(roots, capabilities=(BASE_PROCESS_CAPABILITY,))
+        denied = subprocess.run(
+            ["sandbox-exec", "-p", restricted_profile, sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            cwd=str(workspace),
+        )
+        assert denied.returncode != 0
+
+    def test_sysv_semaphore_allowed_under_jail(self, tmp_path: Path) -> None:
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        workspace.mkdir(parents=True)
+        roots = JailRoots(deny=(home,), read_write=(workspace,))
+        probe = (
+            "import ctypes, os; "
+            "libc = ctypes.CDLL(None); "
+            "sid = libc.semget(0, 1, 0o1000 | 0o600); "
+            "assert sid >= 0, sid; "
+            "assert libc.semctl(sid, 0, 0) == 0; "
+            "print('OK')"
+        )
+        proc = self._run(roots, [sys.executable, "-c", probe], cwd=workspace)
+        assert proc.returncode == 0, proc.stderr
+        assert "OK" in proc.stdout
+
 
 @pytest.mark.skipif(
     not sys.platform.startswith("linux"),
     reason="namespace jail bootstrap is linux-only",
 )
 class TestLinuxJailBootstrap:
-    """Mirrors TestLinuxBootstrap's skip/probe discipline. Not exercised on
-    the darwin host this change was developed and validated on — see the
-    module docstring's fail-closed rationale."""
-
     @pytest.fixture(autouse=True)
     def _require_live_namespace(self):
         reset_isolation_support_cache()
         support = isolation_support()
         if support.mechanism != "namespace":
+            if os.environ.get("MONKEYBOT_REQUIRE_LINUX_NS") == "1":
+                pytest.fail(f"Linux namespace jail required but unavailable: {support.detail}")
             pytest.skip(support.detail)
 
     def _run(
@@ -1024,3 +1018,45 @@ class TestLinuxJailBootstrap:
 
         assert proc.returncode != 0
         assert not (outside / "pwned.txt").exists()
+
+    def test_read_only_root_allows_read_and_denies_write(self, tmp_path):
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        ro = home / "ro"
+        workspace.mkdir(parents=True)
+        ro.mkdir(parents=True)
+        (ro / "data.txt").write_text("READ-ONLY", encoding="utf-8")
+
+        roots = JailRoots(deny=(home,), read_write=(workspace,), read_only=(ro,))
+        read_proc = self._run(roots, ["/bin/cat", str(ro / "data.txt")], cwd=workspace)
+        assert read_proc.returncode == 0
+        assert "READ-ONLY" in read_proc.stdout
+        write_proc = self._run(
+            roots, ["/bin/bash", "-c", f"echo nope > {ro}/bad.txt"], cwd=workspace
+        )
+        assert write_proc.returncode != 0
+
+    def test_always_deny_nested_under_read_write_is_blocked(self, tmp_path):
+        home = tmp_path / "home"
+        workspace = home / "ws"
+        secret_dir = workspace / "creds"
+        secret_dir.mkdir(parents=True)
+        (secret_dir / "key.txt").write_text("TOP-SECRET", encoding="utf-8")
+
+        roots = JailRoots(deny=(home,), read_write=(workspace,), always_deny=(secret_dir,))
+        proc = self._run(roots, ["/bin/cat", str(secret_dir / "key.txt")], cwd=workspace)
+        assert proc.returncode != 0
+        assert "TOP-SECRET" not in proc.stdout
+
+    def test_deny_nested_under_shared_write_is_re_denied(self, tmp_path):
+        shared = tmp_path / "shared"
+        hidden = shared / "palace"
+        workspace = tmp_path / "ws"
+        hidden.mkdir(parents=True)
+        workspace.mkdir(parents=True)
+        (hidden / "mem.txt").write_text("PRIVATE-MEM", encoding="utf-8")
+
+        roots = JailRoots(deny=(hidden,), read_write=(workspace,), shared_write=(shared,))
+        proc = self._run(roots, ["/bin/cat", str(hidden / "mem.txt")], cwd=workspace)
+        assert proc.returncode != 0
+        assert "PRIVATE-MEM" not in proc.stdout

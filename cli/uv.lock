@@ -13,9 +13,6 @@ resolution-markers = [
     "(python_full_version < '3.12' and sys_platform == 'emscripten') or (python_full_version < '3.13' and sys_platform != 'emscripten' and sys_platform != 'win32')",
 ]
 
-[manifest]
-overrides = [{ name = "pillow", specifier = ">=13" }]
-
 [[package]]
 name = "aiosqlite"
 version = "0.22.1"
@@ -67,7 +64,7 @@ wheels = [
 
 [[package]]
 name = "browser-harness"
-version = "0.1.6"
+version = "0.1.16"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cdp-use" },
@@ -75,9 +72,9 @@ dependencies = [
     { name = "pillow" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a3/bc/a3aefcad0df4450f560969f64a1fab86d1b3cf0e1ec66ce3bd55aa63ece3/browser_harness-0.1.6.tar.gz", hash = "sha256:90c0c019e0bc0a1f189da28592abf4e7b4e3ebfb0d530ea173c0432829dba882", size = 94229, upload-time = "2026-07-17T05:03:31.632Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b3/49/186dcc421a30b0bcf58120c330a7cee3faa85247f44227539907528298e1/browser_harness-0.1.16.tar.gz", hash = "sha256:37c5027f0ddec2f6c4be5accacf26e38d3d676be6b813dcaff7b2f39ca96802b", size = 156318, upload-time = "2026-12-07T04:48:50.054Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/24/d5/78013b7229843880d7f18945022662793eb00daeec2e5d2ea62687bc00c9/browser_harness-0.1.6-py3-none-any.whl", hash = "sha256:65d92ac05b71b5702ab734a389d4142dd749eb1f005d71792106c5da8e8eddca", size = 99498, upload-time = "2026-07-17T05:03:30.142Z" },
+    { url = "https://files.pythonhosted.org/packages/d5/d9/3aea21d0ade254dfebdc93f0200b20599fd782048d0b1fae67c99ef24409/browser_harness-0.1.16-py3-none-any.whl", hash = "sha256:60a7b4212bcb5ffaf5d269fb6a05688e53076046e1b023e1beb3873f90ede418", size = 161560, upload-time = "2026-12-07T04:48:48.566Z" },
 ]
 
 [[package]]
@@ -390,15 +387,15 @@ wheels = [
 
 [[package]]
 name = "google-auth"
-version = "2.55.0"
+version = "2.63.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "pyasn1-modules" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/81/1c/70b23fc52b2bb3c70b379f3bd05c4a60ab3a873e30c6bd21c57e0154848a/google_auth-2.55.0.tar.gz", hash = "sha256:fcd3a130f575fa36403d38774af1c64a4fbfbca09215f0589d2372b5119697cb", size = 349379, upload-time = "2026-06-15T22:33:16.466Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/26/2b/92aed12f9db3d91370db1d0b6245f13a98154a1606080fdf97c6cdca41dc/google_auth-2.63.7.tar.gz", hash = "sha256:98b2b03bdd951e643512e34d3da528c1a7af85d4d2fead61512c3f5a89a3b944", size = 450861, upload-time = "2026-12-15T19:15:48.526Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/44/71/c0321dc6d63d99946da45f7c06299b934e4f7f7da5c4f14d101bcb39adf1/google_auth-2.55.0-py3-none-any.whl", hash = "sha256:a17cef9dedf98c4ebae2fb0c48c8f75952c877cbc2efe09f329ef16c2783d88a", size = 252400, upload-time = "2026-06-15T22:33:14.992Z" },
+    { url = "https://files.pythonhosted.org/packages/7a/f0/f735cbd6be62225e1ad0672eb96840dee2513dbe3ade2b69d69050abf0de/google_auth-2.63.7-py3-none-any.whl", hash = "sha256:f16b9bebc3ce358cbc1196d2ce052c8aad0742a0ab869ec07f85de586abb6058", size = 283441, upload-time = "2026-12-15T19:15:47.048Z" },
 ]
 
 [package.optional-dependencies]
@@ -408,13 +405,13 @@ requests = [
 
 [[package]]
 name = "google-genai"
-version = "2.10.0"
+version = "3.12.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
     { name = "distro" },
     { name = "google-auth", extra = ["requests"] },
-    { name = "httpx" },
+    { name = "httpx2" },
     { name = "pydantic", version = "2.13.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15'" },
     { name = "pydantic", version = "2.14.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.15'" },
     { name = "requests" },
@@ -423,9 +420,9 @@ dependencies = [
     { name = "typing-extensions" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/cd/fe/b796087493c3c55371aa58b9f264841ace5bfdf8c668cafa7afa33c44bec/google_genai-2.10.0.tar.gz", hash = "sha256:77912cd558cd7dfd5b75c25fd1c609e78d7954dde583331104022a46ea90f9ee", size = 600039, upload-time = "2026-06-24T01:33:18.157Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/8c/47/e6300a3eacb9fe8bae0e275f588feeee9437975e6287e6cc3443a8c1b95b/google_genai-3.12.0.tar.gz", hash = "sha256:e233c0abebb06674a3f6f93ba1c98c6886f98b515e68b254a3f5a7d71962dd78", size = 939684, upload-time = "2026-12-18T16:51:05.432Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e0/39/00bcfd94de255d24249401efff4f48d77bf6066b46447e519fa193c0c299/google_genai-2.10.0-py3-none-any.whl", hash = "sha256:d5350311567ae660c24cbc1752aee4b3d660f89c0106d2dcd2a69978c35afe1e", size = 957974, upload-time = "2026-06-24T01:33:16.296Z" },
+    { url = "https://files.pythonhosted.org/packages/02/3a/48e21f0b28e4d7d6583bb2a8ce11a0d140a76f65defd0ddaf5c0cca2c66e/google_genai-3.12.0-py3-none-any.whl", hash = "sha256:5e4568139b26829212b5925462a3d3d17d76f68958289b44575a9c80fb01103c", size = 1581887, upload-time = "2026-12-18T16:51:03.161Z" },
 ]
 
 [[package]]
@@ -685,7 +682,7 @@ wheels = [
 
 [[package]]
 name = "monkeybot"
-version = "3.21.2"
+version = "3.22.0"
 source = { editable = "../" }
 dependencies = [
     { name = "aiosqlite" },
@@ -802,7 +799,7 @@ dev = [
 
 [[package]]
 name = "monkeybot-browser-mcp"
-version = "0.8.3"
+version = "0.8.4"
 source = { editable = "../integrations/browser-mcp" }
 dependencies = [
     { name = "browser-harness" },
@@ -815,7 +812,7 @@ dependencies = [
 requires-dist = [
     { name = "bedrock-agentcore", marker = "extra == 'agentcore'" },
     { name = "boto3", marker = "extra == 'agentcore'" },
-    { name = "browser-harness", specifier = ">=0.1.3" },
+    { name = "browser-harness", specifier = ">=0.1.16" },
     { name = "mcp", specifier = ">=2.4.0,<3" },
     { name = "pillow", specifier = ">=13" },
     { name = "playwright", marker = "extra == 'agentcore'" },
@@ -828,7 +825,7 @@ dev = [{ name = "pytest", specifier = ">=8.0.0" }]
 
 [[package]]
 name = "monkeybot-cli"
-version = "0.16.3"
+version = "0.16.4"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

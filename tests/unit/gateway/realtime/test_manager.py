@@ -1,5 +1,3 @@
-"""Tests for the realtime session manager and concurrency guardrails."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -57,7 +55,6 @@ async def test_remove_only_drops_matching_connection() -> None:
     first = object()
     second = object()
     manager.register("s1", first)  # type: ignore[arg-type]
-    # Stale close for a replaced connection must not clear the live entry.
     manager.remove("s1", second)  # type: ignore[arg-type]
     assert manager.get("s1") is first
     manager.remove("s1", first)  # type: ignore[arg-type]
@@ -94,7 +91,6 @@ async def test_concurrent_acquire_respects_limit() -> None:
 
 @pytest.mark.asyncio
 async def test_get_or_create_todo_store_reuses_while_session_live(tmp_path: Path) -> None:
-    """While a session is cached, repeated lookups must return the same store."""
     manager = RealtimeSessionManager(_make_config(5))
     store1 = await manager.get_or_create_todo_store("s1", workspace_root=tmp_path)
     await store1.add("First task")
@@ -106,8 +102,6 @@ async def test_get_or_create_todo_store_reuses_while_session_live(tmp_path: Path
 
 @pytest.mark.asyncio
 async def test_remove_evicts_todo_store_and_reconnect_rehydrates(tmp_path: Path) -> None:
-    """remove() must drop the cached store (no unbounded growth). A reconnect on
-    the same session id reloads from todos.json when disk mirroring is on."""
     manager = RealtimeSessionManager(_make_config(5))
     await manager.acquire_slot("s1")
     state = object()
@@ -131,3 +125,46 @@ async def test_get_or_create_todo_store_is_per_session(tmp_path: Path) -> None:
     store1 = await manager.get_or_create_todo_store("s1", workspace_root=tmp_path)
     store2 = await manager.get_or_create_todo_store("s2", workspace_root=tmp_path)
     assert store1 is not store2
+
+
+@pytest.mark.asyncio
+async def test_manager_uses_injected_coordinator() -> None:
+    calls: list[str] = []
+
+    class _Coordinator:
+        async def acquire_slot(self, session_id: str) -> bool:
+            calls.append(f"acquire:{session_id}")
+            return True
+
+        def release_slot(self, session_id: str) -> None:
+            calls.append(f"release:{session_id}")
+
+        def claim(self, session_id: str) -> bool:
+            calls.append(f"claim:{session_id}")
+            return True
+
+        def unclaim(self, session_id: str) -> None:
+            calls.append(f"unclaim:{session_id}")
+
+        def begin_rewrite(self, session_id: str, *, active: bool) -> bool:
+            calls.append(f"begin:{session_id}:{active}")
+            return not active
+
+        def end_rewrite(self, session_id: str) -> None:
+            calls.append(f"end:{session_id}")
+
+    manager = RealtimeSessionManager(_make_config(2), coordinator=_Coordinator())
+    assert await manager.acquire_slot("s1") is True
+    assert manager.claim("s1") is True
+    assert manager.begin_rewrite("s1") is True
+    manager.end_rewrite("s1")
+    manager.unclaim("s1")
+    manager.release_slot("s1")
+    assert calls == [
+        "acquire:s1",
+        "claim:s1",
+        "begin:s1:False",
+        "end:s1",
+        "unclaim:s1",
+        "release:s1",
+    ]

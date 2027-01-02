@@ -1,5 +1,3 @@
-"""§5.2 scenario schema: legal keys per mode, ids, events, and step models."""
-
 from __future__ import annotations
 
 from pathlib import Path
@@ -434,7 +432,6 @@ def test_hooks_policy_memory_and_history(tmp_path: Path, mode: str) -> None:
               - secret_scanner
               - verifier
               - git_context
-              - read_ledger_compaction
               - memory
             policy:
               command_allowlist: strict
@@ -460,7 +457,6 @@ def test_hooks_policy_memory_and_history(tmp_path: Path, mode: str) -> None:
         "secret_scanner",
         "verifier",
         "git_context",
-        "read_ledger_compaction",
         "memory",
     ]
     assert scenario.policy is not None

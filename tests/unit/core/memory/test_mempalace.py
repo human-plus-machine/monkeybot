@@ -1,5 +1,3 @@
-"""MemPalace outbox, writer, and wake-up tests."""
-
 from __future__ import annotations
 
 import asyncio
@@ -262,17 +260,14 @@ def test_palace_uri_rejects_object_store() -> None:
         palace_path_from_uri("s3://bucket/prefix")
 
 
-def test_layout_falls_back_from_object_store_uri(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_layout_rejects_object_store_uri(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from monkeybot.core.layout import AgentLayout, resolve_memory_storage_uri
 
-    uri = resolve_memory_storage_uri("gcs://bucket/mem", tmp_path)
-    assert uri.startswith("local://")
-    assert uri.endswith("memory/mempalace")
+    with pytest.raises(ValueError, match="unsupported memory URI"):
+        resolve_memory_storage_uri("gcs://bucket/mem", tmp_path)
     monkeypatch.setenv("MEMORY_STORAGE_URI", "s3://bucket/mem")
-    layout = AgentLayout.from_environment(agent_root=tmp_path)
-    assert layout.memory_storage_uri.startswith("local://")
+    with pytest.raises(ValueError, match="unsupported memory URI"):
+        AgentLayout.from_environment(agent_root=tmp_path)
 
 
 def test_create_palace_requires_memory_extra(

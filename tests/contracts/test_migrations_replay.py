@@ -1,21 +1,3 @@
-"""Schema replay and startup migrations (T1-STORE-20 … 25).
-
-Legacy fixtures and the schema commit each was built from:
-
-* ``pre_row_id`` — b4378f48eb50969d5d1900ba071ab7a2271a8457
-* ``pre_agent_scope`` — 16a9f637e343a7c99efe5b567c69862abd95d1f9
-* ``pre_usage_cache_cols`` — 3d1e4f488c6bb038928fdcbc8451708ca94a2cb0
-  (parent of df9d4212eb3badbdedb0def5f44d95b087be9f19)
-* ``pre_branch_pk`` — 164b76cdc3708ad573e993cb24aa725e2bb13cca
-
-``sqlite.py`` at 4f48fe13c06522c1449cd7be9bba107996c6f51a, 3d973e99fe8a311b0621b0f861eec9f3f17bb393,
-and 164b76cdc3708ad573e993cb24aa725e2bb13cca already has
-``PRIMARY KEY (agent_scope, session_id, branch_id)``. 164b76cd is the last of those whose tree
-still records the previous DDL, in ``tests/core/test_session_branches_migration.py``:
-``PRIMARY KEY (session_id, branch_id)`` with ``fork_row_index`` and ``fork_fingerprint``.
-The ``pre_branch_pk`` fixture uses that DDL.
-"""
-
 from __future__ import annotations
 
 import fcntl
@@ -101,13 +83,13 @@ def _schema_snapshot(path: Path) -> list[tuple[str, str, str]]:
     return [(str(kind), str(name), " ".join(str(sql).split())) for kind, name, sql in rows]
 
 
-def _create_schema_main() -> Any:
+def _create_schema_async() -> Any:
     path = Path(__file__).resolve().parents[2] / "scripts" / "create_schema.py"
     spec = importlib.util.spec_from_file_location("monkeybot_create_schema", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.main
+    return module.apply_schema_cli_async
 
 
 def _write_agent(root: Path, model: str, *, identity: str | None) -> None:
@@ -167,7 +149,7 @@ async def test_create_schema_matches_apply_schema(tmp_path: Path) -> None:
     finally:
         await conn.close()
     scripted = tmp_path / "script.sqlite"
-    assert _create_schema_main()(["--db", str(scripted)]) == 0
+    assert await _create_schema_async()(["--db", str(scripted)]) == 0
     assert _schema_snapshot(applied) == _schema_snapshot(scripted)
 
 

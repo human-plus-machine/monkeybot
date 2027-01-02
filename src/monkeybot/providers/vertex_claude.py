@@ -1,11 +1,10 @@
-"""Anthropic Claude on Vertex AI (ADC)."""
-
 from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Sequence
 from typing import Any, cast
 
+from monkeybot.core.config.store import current_env
 from monkeybot.core.llm.provider import Message, ProviderCallHints, ProviderEvent
 from monkeybot.core.logging_utils import kv
 from monkeybot.core.types.types_tools import ToolDef
@@ -30,8 +29,6 @@ _log = logging.getLogger(__name__)
 
 
 class VertexClaudeProvider:
-    """Claude on Vertex AI — ADC, no ``ANTHROPIC_API_KEY``."""
-
     @property
     def name(self) -> str:
         return "vertex-claude"
@@ -49,8 +46,6 @@ class VertexClaudeProvider:
         max_tokens: int | None = None,
         reasoning_effort: str | None = None,
     ) -> None:
-        from monkeybot.core.config.snapshot import current_env
-
         self._project_id = (project_id or "").strip() or current_env(
             "ANTHROPIC_VERTEX_PROJECT_ID", ""
         ).strip()
@@ -175,7 +170,6 @@ class VertexClaudeProvider:
             yield event
 
     def _sdk_client(self) -> Any:
-        """One Vertex Claude client for this project and region."""
         from anthropic import AsyncAnthropicVertex  # noqa: PLC0415
 
         from monkeybot.providers._sdk_client import cached_sdk_client, sdk_env
@@ -185,6 +179,5 @@ class VertexClaudeProvider:
         return cached_sdk_client(
             ("vertex-claude", project_id, region),
             lambda: AsyncAnthropicVertex(project_id=project_id, region=region),
-            # ANTHROPIC_VERTEX_BASE_URL is read by the constructor.
             fingerprint=sdk_env("ANTHROPIC_VERTEX_"),
         )

@@ -1,11 +1,3 @@
-"""Push-to-talk key gate for the realtime CLI.
-
-Hold the configured modifier (Command on macOS by default) to unmute the
-microphone. Requires ``pynput`` (installed via ``monkeybot[cli-realtime]``).
-On macOS, grant Accessibility permission to the terminal app if key events
-are not detected.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -23,13 +15,10 @@ except ImportError:
     _HAS_PYNPUT = False
 
 
-class PushToTalkError(Exception):
-    """Push-to-talk setup failed."""
+class PushToTalkError(Exception): ...
 
 
 class PushToTalkGate:
-    """Tracks whether the push-to-talk key is currently held."""
-
     def __init__(self, *, key_name: str = "cmd") -> None:
         if not _HAS_PYNPUT:
             raise PushToTalkError(

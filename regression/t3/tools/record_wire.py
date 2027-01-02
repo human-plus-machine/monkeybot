@@ -1,14 +1,3 @@
-"""Record T3b wire cassettes at the httpx transport (§5.5.2).
-
-Runs only when ``MONKEYBOT_RECORD_CASSETTES=1``. Drives ``OllamaProvider``
-(ollama-cloud / glm-5.3-flash) and writes the request plus the raw response
-chunks. Secrets are scrubbed before the file is written. This does not start
-a gateway and does not use port 8787.
-
-The replay test imports the scenarios below so it sends the same request the
-recording sent.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -65,8 +54,6 @@ _PROJECT_ENV = (
 
 
 class WireRequest(BaseModel):
-    """The HTTP request the adapter sent, with secrets removed from the body."""
-
     model_config = ConfigDict(extra="forbid")
 
     method: str
@@ -75,8 +62,6 @@ class WireRequest(BaseModel):
 
 
 class WireResponse(BaseModel):
-    """Raw response status, kept headers, and the response body split as it arrived."""
-
     model_config = ConfigDict(extra="forbid")
 
     status: int
@@ -85,8 +70,6 @@ class WireResponse(BaseModel):
 
 
 class WireCassette(BaseModel):
-    """One §5.5.2 provider wire cassette."""
-
     model_config = ConfigDict(extra="forbid")
 
     schema_version: Literal[1]
@@ -101,8 +84,6 @@ class WireCassette(BaseModel):
 
 @dataclass(frozen=True)
 class WireScenario:
-    """One live call. The replay test builds the same provider request."""
-
     filename: str
     prompt: str
     tool_name: str | None
@@ -134,7 +115,6 @@ SCENARIOS = (TOOL_TURN, THINKING_ONLY)
 
 
 def event_to_wire(event: Any) -> dict[str, Any]:
-    """One provider event as the cassette's ``expected_events`` object."""
     from monkeybot.core.llm.provider import Done, TextDelta, ThinkingDelta, ToolCall, UsageEvent
 
     if isinstance(event, TextDelta):
@@ -169,7 +149,6 @@ def event_to_wire(event: Any) -> dict[str, Any]:
 
 
 def scrub_recorded(text: str) -> str:
-    """§5.5.2 scrub, plus a literal remove of the Ollama key if it is set."""
     cleaned = scrub(text)
     key = (os.environ.get("OLLAMA_API_KEY") or "").strip()
     if len(key) >= 8:
@@ -181,10 +160,6 @@ def scrub_recorded(text: str) -> str:
 
 
 def secret_shapes(text: str) -> list[str]:
-    """Descriptions of anything in ``text`` that still looks like a secret.
-
-    Lengths and pattern names only. The match text is not returned.
-    """
     found: list[str] = []
     key = (os.environ.get("OLLAMA_API_KEY") or "").strip()
     if len(key) >= 8 and key in text:
@@ -199,8 +174,6 @@ def secret_shapes(text: str) -> list[str]:
 
 
 class _CapturingStream(httpx.AsyncByteStream):
-    """Yields the inner stream and keeps every chunk that passed through."""
-
     def __init__(self, inner: httpx.AsyncByteStream, sink: list[bytes]) -> None:
         self._inner = inner
         self._sink = sink
@@ -226,18 +199,20 @@ class _Exchange:
 
 
 class RecordingTransport(httpx.AsyncBaseTransport):
-    """Forwards to the real transport and keeps the request and response bytes."""
-
     def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
         self._inner = inner
         self.exchanges: list[_Exchange] = []
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
-        # aread() leaves a ByteStream already consumed. Put the bytes back so
-        # the real transport sends the same body.
-        request.stream = httpx.ByteStream(body)
-        response = await self._inner.handle_async_request(request)
+        forwarded = httpx.Request(
+            method=request.method,
+            url=request.url,
+            headers=request.headers,
+            content=body,
+            extensions=dict(request.extensions),
+        )
+        response = await self._inner.handle_async_request(forwarded)
         exchange = _Exchange()
         exchange.method = request.method
         exchange.path = request.url.path
@@ -257,7 +232,6 @@ class RecordingTransport(httpx.AsyncBaseTransport):
 
 
 def _install_recording_transport() -> list[RecordingTransport]:
-    """Wrap the httpx client ``OllamaProvider`` builds. Returns the transports."""
     import monkeybot.providers._openai_compat as compat
 
     original = compat._keepalive_http_client
@@ -366,8 +340,6 @@ def _cassette_text(
     if not isinstance(body, dict):
         raise RuntimeError(f"{scenario.filename}: request body was not a JSON object")
     chunks = [scrub_recorded(chunk) for chunk in _chunks_as_text(exchange.chunks)]
-    # A secret split across two chunks survives per-chunk scrub. Scrub the join
-    # and, when that changes it, store one chunk so the secret is gone.
     joined = scrub_recorded("".join(chunks))
     if joined != "".join(chunks):
         chunks = [joined]
@@ -456,10 +428,6 @@ async def _record_one(scenario: WireScenario, transports: list[RecordingTranspor
 
 
 async def record_all(names: tuple[str, ...] = ()) -> None:
-    """Record the Ollama cassettes. The key must already be in the environment.
-
-    ``names`` limits the run to those filenames. An empty tuple records both.
-    """
     chosen = [scenario for scenario in SCENARIOS if not names or scenario.filename in names]
     if names and len(chosen) != len(names):
         known = ", ".join(scenario.filename for scenario in SCENARIOS)

@@ -1,5 +1,3 @@
-"""T1-OPS-02. Span names and the attributes each opener always sets."""
-
 from __future__ import annotations
 
 import ast
@@ -129,7 +127,6 @@ def _commit(text: str, *, update: bool) -> None:
 
 @pytest.mark.case("T1-OPS-02")
 def test_span_names_match_committed_list(request: pytest.FixtureRequest) -> None:
-    """Span names and required attributes for run/turn/llm/tool/summarize/subagent."""
     text = _contract()
     names = {line.strip() for line in text.splitlines() if line and not line.startswith(" ")}
     assert names == {

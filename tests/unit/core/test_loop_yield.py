@@ -1,5 +1,3 @@
-"""LoopYield hands the loop back on a time budget, and not before."""
-
 from __future__ import annotations
 
 import asyncio

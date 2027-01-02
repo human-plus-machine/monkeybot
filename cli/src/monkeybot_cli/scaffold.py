@@ -1,5 +1,3 @@
-"""Workspace scaffolding from CLI-packaged ``scaffold_defaults``."""
-
 from __future__ import annotations
 
 import re
@@ -14,21 +12,17 @@ from monkeybot_cli.compat import COMPATIBLE_CORE_RANGE
 from monkeybot_cli.extras_catalog import normalize_extra_token, provider_extra_name
 
 _DEFAULTS_PKG: Final = "monkeybot_cli.scaffold_defaults"
-# Matches packaged monkeybot.example.yaml default when ``--provider`` is omitted.
 _DEFAULT_PROVIDER: Final = "gemini"
 
 TEMPLATES: Final[tuple[str, ...]] = ("default", "coding")
 DEFAULT_TEMPLATE: Final = "default"
 _TEMPLATES_DIR: Final = "templates"
 _OVERRIDES_FILE: Final = "monkeybot.overrides.yaml"
-# Files a template replaces in the base bundle (same output names).
 _TEMPLATE_FILES: Final[tuple[str, ...]] = ("AGENT.md", "command_allowlist.yaml", "permissions.yaml")
-# Extra packaged directories copied under monkeybot_config/ (coding personas and modes).
 _TEMPLATE_CONFIG_DIRS: Final[dict[str, tuple[str, ...]]] = {
     "coding": ("modes", "agents"),
 }
 
-# (filename in packaged defaults, output name under <dest>/monkeybot_config/)
 _CONFIG_BUNDLE: Final[tuple[tuple[str, str], ...]] = (
     ("monkeybot.example.yaml", "monkeybot.example.yaml"),
     ("mcp.json", "mcp.json"),
@@ -39,7 +33,6 @@ _CONFIG_BUNDLE: Final[tuple[tuple[str, str], ...]] = (
     ("opensandbox.docker.toml", "opensandbox.docker.toml"),
 )
 
-# Reference copies — safe to overwrite on refresh. Live security/persona files are not.
 _REFRESH_OVERWRITE: Final[tuple[str, ...]] = (
     "monkeybot.example.yaml",
     "otel-collector.example.yaml",
@@ -61,7 +54,6 @@ def _template_resource(template: str, name: str) -> Traversable:
 
 
 def _config_bundle(template: str = DEFAULT_TEMPLATE) -> tuple[tuple[Traversable, str], ...]:
-    """``(source, output name)`` pairs for ``monkeybot_config/``, with template overlays applied."""
     _validate_template(template)
     out: list[tuple[Traversable, str]] = []
     for src_name, dest_name in _CONFIG_BUNDLE:
@@ -94,7 +86,6 @@ def _template_overrides(template: str) -> dict[str, Any]:
 
 
 def _install_file(dest: Path, src: Traversable, *, force: bool) -> str:
-    # ponytail: read_bytes() avoids resources.as_file() temp-file lifetime issue in zip distributions
     if dest.exists() and not force:
         return "skipped"
     existed = dest.exists()
@@ -103,7 +94,6 @@ def _install_file(dest: Path, src: Traversable, *, force: bool) -> str:
 
 
 def _install_template_config_dirs(cfg_dir: Path, template: str, *, force: bool) -> list[str]:
-    """Copy a template's extra config directories, skipping existing files unless ``force``."""
     lines: list[str] = []
     for dirname in _TEMPLATE_CONFIG_DIRS.get(template, ()):
         src = _template_resource(template, dirname)
@@ -124,7 +114,6 @@ def _install_template_config_dirs(cfg_dir: Path, template: str, *, force: bool) 
 def install_config_bundle(
     cfg_dir: Path, *, force: bool, template: str = DEFAULT_TEMPLATE
 ) -> list[str]:
-    """Copy packaged defaults (with ``template`` overlays) into ``cfg_dir``; return report lines."""
     cfg_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = []
     for source, dest_name in _config_bundle(template):
@@ -142,11 +131,6 @@ def write_active_config(
     force: bool = False,
     template: str = DEFAULT_TEMPLATE,
 ) -> str:
-    """Create or update ``monkeybot.yaml`` from the packaged example.
-
-    A non-default ``template`` deep-merges its ``monkeybot.overrides.yaml`` over the example
-    when the file is (re)created; an existing config is never re-templated.
-    """
     _validate_template(template)
     active = cfg_dir / "monkeybot.yaml"
     if active.exists() and not force:
@@ -201,7 +185,6 @@ def ensure_memory(dest: Path, *, force: bool) -> list[str]:
 
 
 def ensure_workspace(dest: Path, *, force: bool) -> list[str]:
-    """Create the writable workspace and a separate trusted skills root."""
     lines: list[str] = []
     workspace = dest / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
@@ -229,7 +212,6 @@ def ensure_workspace(dest: Path, *, force: bool) -> list[str]:
 
 
 def ensure_coding_plan_dir(dest: Path) -> list[str]:
-    """Create the durable plan directory the coding template writes into."""
     plans = dest / "workspace" / ".monkeybot" / "plans"
     plans.mkdir(parents=True, exist_ok=True)
     gitkeep = plans / ".gitkeep"
@@ -240,7 +222,6 @@ def ensure_coding_plan_dir(dest: Path) -> list[str]:
 
 
 def install_browser_skill(dest: Path, *, force: bool) -> str:
-    """Install the bundled, trusted browser procedure into ``skills/browser``."""
     target = dest / "skills" / "browser" / "SKILL.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     return _install_file(
@@ -249,7 +230,6 @@ def install_browser_skill(dest: Path, *, force: bool) -> str:
 
 
 def install_image_generator_skill(dest: Path, *, force: bool) -> list[str]:
-    """Install the Vertex image-generator skill (SKILL.md + generate_image.py)."""
     skill_dir = dest / "skills" / "image-generator"
     skill_dir.mkdir(parents=True, exist_ok=True)
     src = resources.files(_DEFAULTS_PKG) / "image-generator"
@@ -261,14 +241,12 @@ def install_image_generator_skill(dest: Path, *, force: bool) -> list[str]:
 
 
 def install_loop_skill(dest: Path, *, force: bool) -> str:
-    """Install the bundled, trusted scheduled-loop procedure into ``skills/loop``."""
     target = dest / "skills" / "loop" / "SKILL.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     return _install_file(target, resources.files(_DEFAULTS_PKG) / "loop" / "SKILL.md", force=force)
 
 
 def install_goal_skill(dest: Path, *, force: bool) -> str:
-    """Install the bundled native-goal procedure into ``skills/goal``."""
     target = dest / "skills" / "goal" / "SKILL.md"
     target.parent.mkdir(parents=True, exist_ok=True)
     return _install_file(target, resources.files(_DEFAULTS_PKG) / "goal" / "SKILL.md", force=force)
@@ -300,7 +278,6 @@ def install_env_example(dest: Path, *, force: bool) -> str:
 
 
 def install_container_files(dest: Path, *, force: bool) -> list[str]:
-    """Install a deployable agent image definition, never the repo demo image."""
     files = (("Dockerfile", "Dockerfile"), ("dockerignore", ".dockerignore"))
     lines: list[str] = []
     for source, target_name in files:
@@ -320,7 +297,6 @@ def collect_extras(
     provider: str | None = None,
     extras: list[str] | None = None,
 ) -> list[str]:
-    """Return unique package extras: primary provider first, then extras."""
     ordered: list[str] = []
     seen: set[str] = set()
 
@@ -344,16 +320,10 @@ def monkeybot_requirement(
     provider: str | None = None,
     extras: list[str] | None = None,
 ) -> str:
-    """Return a PyPI ``monkeybot`` / ``monkeybot[a,b]`` requirement string."""
     ordered = collect_extras(provider=provider, extras=extras)
     if ordered:
         return f"monkeybot[{','.join(ordered)}]{COMPATIBLE_CORE_RANGE}"
     return f"monkeybot{COMPATIBLE_CORE_RANGE}"
-
-
-def monkeybot_dep_for_provider(provider: str | None) -> str:
-    """Backward-compatible wrapper: provider-only requirement."""
-    return monkeybot_requirement(provider=provider)
 
 
 def write_agent_pyproject(
@@ -363,12 +333,10 @@ def write_agent_pyproject(
     extras: list[str] | None = None,
     force: bool = False,
 ) -> str:
-    """Write agent-project ``pyproject.toml`` with a PyPI ``monkeybot[…]`` dep."""
     path = dest / "pyproject.toml"
     if path.exists() and not force:
         return "skipped"
     existed = path.exists()
-    # Sandbox + web search ship enabled in every generated agent config.
     dep = monkeybot_requirement(
         provider=provider,
         extras=["sandbox", "web-search", "memory", *(extras or [])],
@@ -386,8 +354,6 @@ def write_agent_pyproject(
             "]\n"
             "\n[tool.uv]\n"
             "package = false\n"
-            "# browser-harness pins Pillow 12.3.0; 13 is the patched release.\n"
-            'override-dependencies = ["pillow>=13"]\n'
         ),
         encoding="utf-8",
     )
@@ -410,17 +376,10 @@ def _list_extras(existing: list[str], template: list[str]) -> list[str]:
     return [item for item in existing if item not in present]
 
 
-# Convenience prefixes written on first scaffold only; refresh must not re-add them
-# to a file whose operator removed them.
 _CREATE_ONLY_PREFIXES = frozenset({"./tests/", "./src/"})
 
 
 def refresh_command_allowlist(cfg_dir: Path) -> str:
-    """Rewrite from the packaged template, then re-append agent-only extras.
-
-    Refresh always rewrites this file. Comments in a customized live copy are
-    not preserved; agent-only list entries are merged onto the current template.
-    """
     dest = cfg_dir / "command_allowlist.yaml"
     template = (resources.files(_DEFAULTS_PKG) / "command_allowlist.yaml").read_text(
         encoding="utf-8"
@@ -457,7 +416,6 @@ def refresh_command_allowlist(cfg_dir: Path) -> str:
 
 
 def refresh_permissions_if_default(cfg_dir: Path) -> str:
-    """Overwrite permissions.yaml only when it still has the empty default ruleset."""
     dest = cfg_dir / "permissions.yaml"
     label = "monkeybot_config/permissions.yaml"
     src = resources.files(_DEFAULTS_PKG) / "permissions.yaml"
@@ -474,7 +432,6 @@ def refresh_permissions_if_default(cfg_dir: Path) -> str:
 
 
 def refresh_monkeybot_yaml(cfg_dir: Path) -> str:
-    """Append top-level keys that exist in the example but are missing from the live file."""
     dest = cfg_dir / "monkeybot.yaml"
     label = "monkeybot_config/monkeybot.yaml"
     if not dest.exists():
@@ -501,12 +458,6 @@ def refresh_monkeybot_yaml(cfg_dir: Path) -> str:
 
 
 def run_refresh(*, dest: Path) -> list[str]:
-    """Bring an existing agent up to date with packaged CLI defaults.
-
-    Additive for live YAML: never deletes user entries, never rewrites AGENT.md
-    or mcp.json, never overwrites model settings. Reference example files are
-    replaced with the current packaged copies.
-    """
     cfg_dir = dest / "monkeybot_config"
     active = cfg_dir / "monkeybot.yaml"
     if not active.is_file():
@@ -539,19 +490,6 @@ def run_new(
     extras: list[str] | None = None,
     template: str = DEFAULT_TEMPLATE,
 ) -> list[str]:
-    """Full scaffold: config bundle, empty skills root, writable state, and image files.
-
-    ``template`` selects the persona/policy overlay: ``default`` (general agent) or ``coding``
-    (repo workflow: modes, personas, plans, slash commands, verification gate,
-    toolchain allowlist, ask-before-push rules).
-
-    Optional capability skills (``browser``, ``image-generator``, ``loop``) are packaged
-    under ``scaffold_defaults`` but not installed into new agents for now —
-    the Mac Main Agent loads them from ``~/.monkeybot/.internal/skills``
-    instead. Re-enable via ``install_*_skill`` when custom agents should get
-    them again. The ``goal`` skill is installed because native goal tools are
-    intentionally exposed only for explicit ``/goal`` invocations.
-    """
     _validate_template(template)
     cfg_dir = dest / "monkeybot_config"
     report = install_config_bundle(cfg_dir, force=force, template=template)
